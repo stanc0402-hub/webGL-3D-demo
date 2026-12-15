@@ -1,0 +1,145 @@
+:root {
+  color-scheme: dark;
+  --bg: #0d1117;
+  --panel: rgba(17, 23, 32, 0.82);
+  --border: rgba(148, 163, 184, 0.22);
+  --text: #e6edf3;
+  --muted: #8b98a9;
+  --accent: #4ade80;
+  --warn: #fbbf24;
+  --bad: #f87171;
+  font-family: 'Inter', 'SF Mono', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  background: var(--bg);
+  color: var(--text);
+  overflow: hidden;
+}
+
+#app {
+  position: relative;
+  width: 100%;
+  height: 100%;
+}
+
+#scene-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+}
+
+.hud {
+  position: absolute;
+  top: 16px;
+  left: 16px;
+  width: 268px;
+  padding: 14px 16px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel);
+  backdrop-filter: blur(8px);
+  font-size: 12px;
+  line-height: 1.45;
+  user-select: none;
+}
+
+.hud__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.hud__dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--warn);
+  box-shadow: 0 0 8px currentColor;
+}
+
+.hud__dot[data-state='ready'] {
+  background: var(--accent);
+}
+
+.hud__title {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--text);
+}
+
+.hud__metrics {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 3px 10px;
+  margin: 0 0 12px;
+}
+
+.hud__metrics dt {
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.hud__metrics dd {
+  margin: 0;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  font-family: 'SF Mono', 'JetBrains Mono', ui-monospace, monospace;
+}
+
+.hud__quality {
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.hud__label {
+  display: block;
+  margin-bottom: 6px;
+  color: var(--muted);
+}
+
+.hud__buttons {
+  display: flex;
+  gap: 6px;
+}
+
+.hud__buttons button {
+  flex: 1;
+  padding: 5px 0;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 11px;
+  letter-spacing: 0.03em;
+  cursor: pointer;
+}
+
+.hud__buttons button:hover {
+  color: var(--text);
+  border-color: rgba(148, 163, 184, 0.5);
+}
+
+.hud__buttons button[aria-pressed='true'] {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: rgba(74, 222, 128, 0.1);
+}
+
+.hud__status {
+  margin: 10px 0 0;
+  color: var(--muted);
+  font-size: 11px;
+}
