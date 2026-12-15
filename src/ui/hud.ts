@@ -1,0 +1,130 @@
+import { type QualityTier } from '../quality/quality';
+import type { PerfSnapshot } from '../perf/api';
+
+export interface HudOptions {
+  onQualityChange: (tier: QualityTier) => void;
+}
+
+export interface Hud {
+  update(snapshot: PerfSnapshot): void;
+  setTier(tier: QualityTier): void;
+  setStatus(text: string): void;
+  setReady(ready: boolean): void;
+  dispose(): void;
+}
+
+interface MetricRow {
+  key: string;
+  label: string;
+  format: (snapshot: PerfSnapshot) => string;
+}
+
+const ROWS: readonly MetricRow[] = [
+  { key: 'fps', label: 'FPS 平均', format: (s) => `${s.fpsAvg}` },
+  { key: 'p50', label: '帧时间 P50', format: (s) => `${s.frameMsP50} ms` },
+  { key: 'p95', label: '帧时间 P95', format: (s) => `${s.frameMsP95} ms` },
+  { key: 'max', label: '帧时间 Max', format: (s) => `${s.frameMsMax} ms` },
+  {
+    key: 'long',
+    label: '>100ms 卡顿帧',
+    format: (s) => `${s.longFrames}`,
+  },
+  { key: 'calls', label: 'Draw call', format: (s) => `${s.drawCalls}` },
+  {
+    key: 'tris',
+    label: '三角形',
+    format: (s) => (s.triangles >= 1000 ? `${(s.triangles / 1000).toFixed(1)}k` : `${s.triangles}`),
+  },
+  {
+    key: 'tti',
+    label: '首屏可交互',
+    format: (s) => (s.firstInteractiveMs === null ? '—' : `${s.firstInteractiveMs} ms`),
+  },
+  {
+    key: 'window',
+    label: '采样窗口',
+    format: (s) => `${(s.spanMs / 1000).toFixed(0)}s / ${s.windowMs / 1000}s`,
+  },
+  { key: 'dpr', label: 'DPR', format: (s) => `${s.dpr}` },
+  { key: 'shadow', label: '阴影贴图', format: (s) => `${s.shadowMapSize}²` },
+  { key: 'labels', label: '标签上限', format: (s) => `${s.labelMax}` },
+  { key: 'buildings', label: '建筑实例', format: (s) => `${s.renderedBuildings}` },
+  {
+    key: 'dem',
+    label: 'DEM 分辨率',
+    format: (s) => {
+      const tile = s.assets.dem[s.assets.activeDemLevel];
+      return `${tile.gridSize}×${tile.gridSize}`;
+    },
+  },
+];
+
+export function createHud(options: HudOptions): Hud {
+  const root = document.querySelector<HTMLElement>('#hud');
+  const metricsRoot = document.querySelector<HTMLElement>('#hud-metrics');
+  const statusEl = document.querySelector<HTMLElement>('#hud-status');
+  const dotEl = document.querySelector<HTMLElement>('#hud-dot');
+  const buttons = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-quality]'));
+  const valueEls = new Map<string, HTMLElement>();
+
+  if (metricsRoot) {
+    metricsRoot.textContent = '';
+    for (const row of ROWS) {
+      const dt = document.createElement('dt');
+      dt.textContent = row.label;
+
+      const dd = document.createElement('dd');
+      dd.textContent = '—';
+      dd.dataset.metric = row.key;
+
+      metricsRoot.append(dt, dd);
+      valueEls.set(row.key, dd);
+    }
+  }
+
+  const handleClick = (event: Event): void => {
+    const button = event.currentTarget as HTMLButtonElement;
+    const tier = button.dataset.quality;
+    if (tier === 'high' || tier === 'mid' || tier === 'low') {
+      options.onQualityChange(tier);
+    }
+  };
+
+  for (const button of buttons) {
+    button.addEventListener('click', handleClick);
+  }
+
+  function setTier(tier: QualityTier): void {
+    for (const button of buttons) {
+      const active = button.dataset.quality === tier;
+      button.setAttribute('aria-pressed', active ? 'true' : 'false');
+    }
+    root?.setAttribute('data-tier', tier);
+  }
+
+  setTier('mid');
+
+  return {
+    update(snapshot: PerfSnapshot): void {
+      for (const row of ROWS) {
+        const el = valueEls.get(row.key);
+        if (el) el.textContent = row.format(snapshot);
+      }
+    },
+    setTier,
+    setStatus(text: string): void {
+      if (statusEl) statusEl.textContent = text;
+    },
+    setReady(ready: boolean): void {
+      dotEl?.setAttribute('data-state', ready ? 'ready' : 'loading');
+      if (ready) {
+        document.documentElement.dataset.appReady = '1';
+      } else {
+        delete document.documentElement.dataset.appReady;
+      }
+    },
+    dispose(): void {
+      for (const button of buttons) button.removeEventListener('click', handleClick);
+    },
+  };
+}
