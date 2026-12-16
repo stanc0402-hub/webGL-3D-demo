@@ -1,0 +1,389 @@
+{
+  "version": "m0-bench-3",
+  "mode": "cycle",
+  "startedAt": "2026-12-16T05:28:45.301Z",
+  "tier": "mid",
+  "tierAtStart": "high",
+  "tierAtEnd": "high",
+  "durationSeconds": 20,
+  "stats": {
+    "raw": {
+      "frames": 25,
+      "p50": 883.3,
+      "p95": 1166.6,
+      "p99": 1466.6,
+      "max": 1466.6,
+      "avg": 834.63,
+      "avgFps": 1.2,
+      "longFrames": 25
+    },
+    "steady": {
+      "frames": 18,
+      "p50": 933.3,
+      "p95": 1466.6,
+      "p99": 1466.6,
+      "max": 1466.6,
+      "avg": 874.96,
+      "avgFps": 1.1,
+      "longFrames": 18
+    },
+    "warmup": {
+      "frames": 7,
+      "totalMs": 633.3,
+      "maxFrameMs": 1066.7
+    }
+  },
+  "rendererStats": {
+    "avgDrawCalls": 21.2,
+    "maxDrawCalls": 25,
+    "avgTriangles": 62311,
+    "maxTriangles": 84947
+  },
+  "rendererStatsRaw": {
+    "avgDrawCalls": 21.1,
+    "maxDrawCalls": 25,
+    "avgTriangles": 63547,
+    "maxTriangles": 84947
+  },
+  "budget": {
+    "tier": "high",
+    "drawCalls": 25,
+    "triangles": 84947,
+    "pass": true,
+    "checks": [
+      {
+        "id": "drawCalls",
+        "label": "draw call",
+        "actual": 25,
+        "limit": 30,
+        "unit": "",
+        "pass": true
+      },
+      {
+        "id": "triangles",
+        "label": "三角形",
+        "actual": 84947,
+        "limit": 500000,
+        "unit": "",
+        "pass": true
+      },
+      {
+        "id": "assets",
+        "label": "首屏资产",
+        "actual": 282116,
+        "limit": 1048576,
+        "unit": "B",
+        "pass": true
+      }
+    ]
+  },
+  "heapUsedMB": 26,
+  "heapSeries": [
+    {
+      "atMs": 0,
+      "usedMB": 26.2
+    },
+    {
+      "atMs": 10833,
+      "usedMB": 27.2
+    },
+    {
+      "atMs": 20233,
+      "usedMB": 26
+    }
+  ],
+  "heapSummary": {
+    "samples": 3,
+    "firstMB": 26.2,
+    "lastMB": 26,
+    "deltaMB": -0.2,
+    "slopeMBPerMinute": -0.44
+  },
+  "segments": [
+    {
+      "index": 0,
+      "tier": "high",
+      "startMs": 0,
+      "endMs": 5000,
+      "settleMs": 0,
+      "stats": {
+        "raw": {
+          "frames": 5,
+          "p50": 1116.6,
+          "p95": 1466.6,
+          "p99": 1466.6,
+          "max": 1466.6,
+          "avg": 953.28,
+          "avgFps": 1,
+          "longFrames": 5
+        },
+        "steady": {
+          "frames": 4,
+          "p50": 1116.6,
+          "p95": 1466.6,
+          "p99": 1466.6,
+          "max": 1466.6,
+          "avg": 1033.28,
+          "avgFps": 1,
+          "longFrames": 4
+        },
+        "warmup": {
+          "frames": 1,
+          "totalMs": 0,
+          "maxFrameMs": 633.3
+        }
+      },
+      "rendererStats": {
+        "avgDrawCalls": 25,
+        "maxDrawCalls": 25,
+        "avgTriangles": 82515,
+        "maxTriangles": 84947
+      },
+      "switch": null
+    },
+    {
+      "index": 1,
+      "tier": "mid",
+      "startMs": 5000,
+      "endMs": 10000,
+      "settleMs": 1250,
+      "stats": {
+        "raw": {
+          "frames": 6,
+          "p50": 950,
+          "p95": 1066.7,
+          "p99": 1066.7,
+          "max": 1066.7,
+          "avg": 969.42,
+          "avgFps": 1,
+          "longFrames": 6
+        },
+        "steady": {
+          "frames": 4,
+          "p50": 933.3,
+          "p95": 999.9,
+          "p99": 999.9,
+          "max": 999.9,
+          "avg": 937.45,
+          "avgFps": 1.1,
+          "longFrames": 4
+        },
+        "warmup": {
+          "frames": 2,
+          "totalMs": 0,
+          "maxFrameMs": 1066.7
+        }
+      },
+      "rendererStats": {
+        "avgDrawCalls": 21.5,
+        "maxDrawCalls": 25,
+        "avgTriangles": 59507,
+        "maxTriangles": 68499
+      },
+      "switch": {
+        "from": "high",
+        "to": "mid",
+        "applyMs": 0.5,
+        "firstFrameMs": 1000
+      }
+    },
+    {
+      "index": 2,
+      "tier": "low",
+      "startMs": 10000,
+      "endMs": 15000,
+      "settleMs": 1250,
+      "stats": {
+        "raw": {
+          "frames": 7,
+          "p50": 550,
+          "p95": 883.3,
+          "p99": 883.3,
+          "max": 883.3,
+          "avg": 657.11,
+          "avgFps": 1.5,
+          "longFrames": 7
+        },
+        "steady": {
+          "frames": 6,
+          "p50": 533.3,
+          "p95": 816.6,
+          "p99": 816.6,
+          "max": 816.6,
+          "avg": 619.42,
+          "avgFps": 1.6,
+          "longFrames": 6
+        },
+        "warmup": {
+          "frames": 1,
+          "totalMs": 0,
+          "maxFrameMs": 883.3
+        }
+      },
+      "rendererStats": {
+        "avgDrawCalls": 17,
+        "maxDrawCalls": 17,
+        "avgTriangles": 41779,
+        "maxTriangles": 41779
+      },
+      "switch": {
+        "from": "mid",
+        "to": "low",
+        "applyMs": 0.4,
+        "firstFrameMs": 883.3
+      }
+    },
+    {
+      "index": 3,
+      "tier": "high",
+      "startMs": 15000,
+      "endMs": 20000,
+      "settleMs": 1250,
+      "stats": {
+        "raw": {
+          "frames": 6,
+          "p50": 533.3,
+          "p95": 1050,
+          "p99": 1050,
+          "max": 1050,
+          "avg": 763.87,
+          "avgFps": 1.3,
+          "longFrames": 6
+        },
+        "steady": {
+          "frames": 3,
+          "p50": 1016.6,
+          "p95": 1050,
+          "p99": 1050,
+          "max": 1050,
+          "avg": 1016.63,
+          "avgFps": 1,
+          "longFrames": 3
+        },
+        "warmup": {
+          "frames": 3,
+          "totalMs": 0,
+          "maxFrameMs": 533.3
+        }
+      },
+      "rendererStats": {
+        "avgDrawCalls": 25,
+        "maxDrawCalls": 25,
+        "avgTriangles": 81704,
+        "maxTriangles": 82899
+      },
+      "switch": {
+        "from": "low",
+        "to": "high",
+        "applyMs": 5.2,
+        "firstFrameMs": 500
+      }
+    }
+  ],
+  "buckets": [],
+  "drift": null,
+  "gpu": {
+    "vendor": "Google Inc. (Google)",
+    "renderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)"
+  },
+  "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/157.0.0.0 Safari/537.36",
+  "hardwareConcurrency": 5,
+  "firstInteractiveMs": 14478.3,
+  "prewarmMs": 10887.5,
+  "tierEvents": [
+    {
+      "source": "bench",
+      "atMs": 20245,
+      "from": "high",
+      "to": "mid",
+      "windowP95": null,
+      "windowIndex": null,
+      "budgetMs": null
+    },
+    {
+      "source": "bench",
+      "atMs": 25945,
+      "from": "mid",
+      "to": "low",
+      "windowP95": null,
+      "windowIndex": null,
+      "budgetMs": null
+    },
+    {
+      "source": "bench",
+      "atMs": 30161,
+      "from": "low",
+      "to": "high",
+      "windowP95": null,
+      "windowIndex": null,
+      "budgetMs": null
+    }
+  ],
+  "watchdogEnabled": false,
+  "assetsBytes": 282116,
+  "poses": 3,
+  "viewport": {
+    "width": 1440,
+    "height": 900,
+    "canvasWidth": 1440,
+    "canvasHeight": 900,
+    "renderPixelRatio": 1
+  },
+  "devicePixelRatio": 1,
+  "softwareRasterizer": true,
+  "note": "软件光栅（Google Inc. (Google) · ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)）：数字仅用于同环境回归对比，不能作为真机验收依据。",
+  "framesMs": [
+    633.3,
+    1466.6,
+    383.3,
+    1166.6,
+    1116.6,
+    1000,
+    1066.7,
+    866.6,
+    999.9,
+    933.3,
+    950,
+    883.3,
+    816.6,
+    783.3,
+    550,
+    533.3,
+    533.3,
+    500,
+    500,
+    500,
+    533.3,
+    1016.6,
+    1050,
+    983.3,
+    1099.9
+  ],
+  "framesTier": [
+    "high",
+    "high",
+    "high",
+    "high",
+    "high",
+    "mid",
+    "mid",
+    "mid",
+    "mid",
+    "mid",
+    "mid",
+    "low",
+    "low",
+    "low",
+    "low",
+    "low",
+    "low",
+    "low",
+    "high",
+    "high",
+    "high",
+    "high",
+    "high",
+    "high",
+    "high"
+  ]
+}

@@ -1,0 +1,1477 @@
+diff --git a/README.md b/README.md
+index 816ce37..8d54080 100644
+--- a/README.md
++++ b/README.md
+@@ -160,42 +160,58 @@ npm run assets:build -- --src /path/to/m0-4km
+ 
+ ### 基准模式 `?bench=1`
+ 
++三种模式共用同一套面板与 JSON 导出（`version: m0-bench-3`）：
++
+ ```
++# pose（默认）：三固定机位，M0 baseline
+ http://127.0.0.1:5173/?bench=1&tier=high&seconds=60
++
++# cycle：high → mid → low → high，每段约 45s，段首 2s 稳定
++http://127.0.0.1:5173/?bench=1&mode=cycle&seconds=180
++
++# long：固定机位 + 固定档位长跑，10 分钟
++http://127.0.0.1:5173/?bench=1&mode=long&seconds=600&tier=high
+ ```
+ 
+-- 自动按 3 个固定机位巡航：近 340m → 中 1250m → 远 2900m；每个机位先静止（阴影贴图复用），再用 3–4s 平滑移动。
++- **pose**：自动按 3 个固定机位巡航：近 340m → 中 1250m → 远 2900m；每个机位先静止（阴影贴图复用），再用 3–4s 平滑移动。
++- **cycle**：总时长均分 4 段（180s → 每段 45s），档位固定 high → mid → low → high；每段重跑一遍「近 → 中 → 远」机位，段首 2s 为切档稳定窗口（`settleMs`），切档当帧也算 warmup。每段单独输出 steady P50/P95/P99/max、>100ms 帧、平均 draw call / 三角形，以及该段切档的 `applyMs`（`quality.set` 同步耗时）与 `firstFrameMs`（切档后首帧）。**cycle 期间关闭看门狗**，档位只由分段计划控制。
++- **long**：固定中距离机位（1250m）与固定档位，测 10 分钟内是否漂移。每 10s 采一次 `performance.memory.usedJSHeapSize` 形成 `heapSeries`，结束时给出首尾差与线性斜率（MB/min）；每 60s 一个 P95 桶（`buckets`），并比较首尾桶得到 `drift`（末桶 P95 超首桶 15% 且 >2ms 判漂移）。桶内同时记录最长帧与 >100ms 帧数。
+ - 采集期间**暂停 DOM 标签重排与 HUD 的 400ms 刷新**，只有基准面板每 0.5s 更新一次进度，避免把测量工具算进帧时间。
+ - 冷启动：开场先 `renderer.compileAsync(scene, camera)` + 三档各静默渲染一帧（`sceneBundle.prewarm`），把首帧编译、阴影贴图分配、DPR 缓冲重建提前付掉；加载遮罩（`#boot-mask`，挂在 `html[data-app-ready]` 上）等预热完成才撤。
+ - 切档：近/远两套地形几何在 `setTerrain` 时就全部建好，阴影贴图按尺寸缓存 render target，low 档只切 `uWindowsEnabled` uniform、可见性和实例上限 —— 切档不重建 DEM、不重新生成几何。
+-- 结果（`m0-bench-2`）：
+-  - `stats.raw`（全部帧）与 `stats.steady`（排除前 `warmup` 帧，默认 120）两份统计，**预算用 steady 对**；
++- 结果（`m0-bench-3`）：
++  - `mode`（`pose` / `cycle` / `long`）；
++  - `stats.raw`（全部帧）与 `stats.steady`（排除启动预热帧 + 切档首帧 + cycle settle，默认 warmup 120 帧）两份统计，**预算用 steady 对**；
+   - `stats.warmup` 单独记录被排除的帧数、总耗时、最长帧（首帧编译尖峰留档但不进 P95）；
+   - `tier` / `tierAtStart` / `tierAtEnd`、`framesMs` + 逐帧 `framesTier`；
+-  - `viewport`（CSS 宽高、canvas 物理宽高、实际渲染 DPR）+ `devicePixelRatio`；
+-  - `downgrades`：手动切档（`source: manual`）与看门狗降档（`source: watchdog`）都记录，带触发时的 `windowP95`；
++  - `segments`（cycle）：每段 `tier` / `startMs` / `settleMs` / `stats` / `rendererStats` / `switch.applyMs` / `switch.firstFrameMs`；
++  - `buckets`（long）：每 60s 一个 `{startMs, endMs, stats, rendererStats}`；`drift` 给出首尾桶 P95、差值、比值与是否漂移；
++  - `heapSeries` / `heapSummary`（所有模式都会采样，首尾差 + 斜率 MB/min）；
++  - `tierEvents`：手动切档（`source: manual`）、看门狗降档（`watchdog`）、cycle 自动切档（`bench`）都记录，带触发时的 `windowP95`；
++  - `watchdogEnabled`、`viewport`（CSS 宽高、canvas 物理宽高、实际渲染 DPR）+ `devicePixelRatio`；
+   - `budget`（steady 峰值对 draw call ≤30 / 三角形 / 资产体积）、`prewarmMs`、`heapUsedMB`、GPU vendor/renderer、首屏可交互、`note`（按实际 renderer 生成，软件光栅才提示不可作验收依据）。
+ - 沙箱 / 低帧率环境可以用 `?warmup=N` 缩短预热窗口，保证 steady 仍有样本。
+-- 两个出口：面板「复制 JSON」（剪贴板）与「下载 JSON」（`m0-bench-<tier>-<ts>.json`）；脚本出口 `window.__PERF_API__.getBenchResult()`。
++- 两个出口：面板「复制 JSON」（剪贴板）与「下载 JSON」（`m0-bench-<mode>-<tier>-<ts>.json`）；脚本出口 `window.__PERF_API__.getBenchResult()`。
+ 
+ ### 真机基准怎么跑（macOS）
+ 
+ 1. 套完补丁后 `npm install && npm run dev`。
+-2. 打开 `http://localhost:5173/?bench=1&tier=high`（默认 60 秒），窗口保持前台，不要切标签页或改窗口大小。
+-3. 跑完点「下载 JSON」，把文件发我，并附机器型号 / 芯片 / 浏览器版本。
+-4. 三档都要：把 `tier=high` 换成 `mid` / `low` 各跑一次。
++2. 切档路径：打开 `http://localhost:5173/?bench=1&mode=cycle&seconds=180`，跑完下载 JSON。
++3. 长跑：打开 `http://localhost:5173/?bench=1&mode=long&seconds=600&tier=high`，窗口保持前台，不要切标签页或改窗口大小；跑完下载 JSON。
++4. 基线（可选）：`?bench=1&tier=high|mid|low` 各跑一次 60s，用于和 M0 数据对比。
++5. 把 JSON 发我，并附机器型号 / 芯片 / 浏览器版本。
+ 
+ > sandbox 里没有 GPU（SwiftShader 软件光栅），P95 在 1–2s 量级，只能用于**同环境前后对比**，不能作为真机验收依据。
+ 
+ ### 自适应看门狗
+ 
+-滚动 120 帧算 P95，连续 3 个窗口超过本档阈值（high 20ms / mid 25ms / low 33.3ms）自动降一档，**只降不升**；降档事件与手动切档一起写入基准 JSON 的 `downgrades`（`source` 区分 `watchdog` / `manual`），并在 HUD 状态栏提示一次。已经在 low 时不再降。
++滚动 120 帧算 P95，连续 3 个窗口超过本档阈值（high 20ms / mid 25ms / low 33.3ms）自动降一档，**只降不升**；降档事件与手动切档一起写入基准 JSON 的 `tierEvents`（`source` 区分 `watchdog` / `manual` / `bench`），并在 HUD 状态栏提示一次。已经在 low 时不再降。**cycle 基准期间看门狗关闭**，否则自动降档会打乱分段计划。
+ 
+ ## 9. 测试
+ 
+ ```bash
+-npm test        # 191 个单测
+-npm run smoke   # Chromium：5 个用例（拖拽/切档、标签/路名/卡片/边界、基准短跑、手动切档事件、3D 拾取闭环）
++npm test        # 203 个单测
++npm run smoke   # Chromium：7 个用例（拖拽/切档、标签/路名/卡片/边界、基准三机位短跑、基准 cycle 短跑、基准 long 短跑、手动切档事件、3D 拾取闭环）
+ ```
+ 
+ - `src/geo/enu.test.ts`：ENU 正反算、往返 < 1cm、EPSG:3857 反例。
+@@ -207,13 +223,13 @@ npm run smoke   # Chromium：5 个用例（拖拽/切档、标签/路名/卡片/
+ - `src/poi/pois.test.ts`：POI 派生（神农城 + 10 公园 + 2 桥）、桥名去重 / 步行街排除、120m 关联半径、来源字段、连续 20 次切换反查。
+ - `src/scene/picking.test.ts`：屏幕坐标 → NDC、500m 瓦片 AABB 粗筛、instanceId → 记录下标、高亮提亮与开关。
+ - `src/scene/flight.test.ts`：600ms 缓动、起止点、终点误差、飞行中缩放距离不变。
+-- `src/perf/bench.test.ts`：P50/P95/P99、卡顿计数、raw/steady 拆分与预热排除、结果装配（画布/DPR/逐帧档位/预算判定）、固定机位时间线。
+-- `src/perf/tierEvents.test.ts`：手动切档与看门狗降档都落事件，`source` / `windowP95` 字段正确。
++- `src/perf/bench.test.ts`：P50/P95/P99、卡顿计数、raw/steady 拆分与预热排除、结果装配（画布/DPR/逐帧档位/预算判定）、固定机位时间线、cycle 分段边界与档位顺序、切档首帧排除与 applyMs、long 60s 桶划分 / P95 漂移判定 / heap 斜率。
++- `src/perf/tierEvents.test.ts`：手动切档、看门狗降档与 cycle 自动切档都落事件，`source` / `windowP95` 字段正确。
+ - `src/perf/watchdog.test.ts`：滚动窗口、连续 3 窗口降档、只降不升、low 地板、reset。
+ - `src/perf/budget.test.ts`：draw call ≤30、high/mid ≤500k、low ≤150k、资产 ≤1MB。
+ - `src/ui/labels.test.ts`：分层、权重分桶、AABB 剔除、POI 详情标签、桥梁与公园排序、DOM 标签不含道路名（road=0）、low 档上限 16。
+ - `src/scene/roadNames.test.ts`：道路方向角翻转、按长度取折线中点、同名取最长、总量截断 200、单屏 60 与 AABB 重叠剔除、缩放淡入淡出区间、图集货架打包确定性 / UV 翻转 / 超限报错、贴地几何顶点（lift=1.6m）与索引数。
+-- `tests/smoke.spec.ts`：真实资产加载、draw call < 30、1800 栋、两档 DEM 各 64 块、标签/开卡/相机边界、远层只聚焦、贴地路名 1 draw call / 单屏 ≤60 / 总量 ≤200 / 图集 ≤300KB、标签层开关不影响路名、切档后路名不变、远层路名淡出为 0、3D 点建筑高亮（拾取 ≤8ms）、点 POI 开卡、飞到 POI 终点误差 ≤5m、普通建筑卡字段、连续 20 次切换、基准短跑字段齐全、运行中手动切档写入 `downgrades`、无 console error。
++- `tests/smoke.spec.ts`：真实资产加载、draw call < 30、1800 栋、两档 DEM 各 64 块、标签/开卡/相机边界、远层只聚焦、贴地路名 1 draw call / 单屏 ≤60 / 总量 ≤200 / 图集 ≤300KB、标签层开关不影响路名、切档后路名不变、远层路名淡出为 0、3D 点建筑高亮（拾取 ≤8ms）、点 POI 开卡、飞到 POI 终点误差 ≤5m、普通建筑卡字段、连续 20 次切换、基准 pose / cycle / long 短跑字段齐全（cycle 4 段顺序 + 切档耗时、long 桶 + heap 序列）、运行中手动切档写入 `tierEvents`、无 console error。
+ 
+ ## 10. 下一步
+ 
+diff --git a/src/app.ts b/src/app.ts
+index 699117c..c1fa77d 100644
+--- a/src/app.ts
++++ b/src/app.ts
+@@ -13,10 +13,20 @@ import {
+   BENCH_POSES,
+   BenchTimeline,
+   DEFAULT_WARMUP_FRAMES,
++  LONG_BENCH_POSE,
++  LONG_BUCKET_MS,
++  LONG_HEAP_INTERVAL_MS,
+   buildBenchResult,
++  buildBuckets,
++  buildCyclePlan,
++  cycleSegmentAt,
++  parseBenchMode,
+   type BenchFrame,
++  type BenchMode,
+   type BenchResult,
++  type BenchSwitchTiming,
+   type BenchViewport,
++  type HeapSample,
+ } from './perf/bench';
+ import { PerfMonitor } from './perf/perfMonitor';
+ import { TierChangeLog } from './perf/tierEvents';
+@@ -117,7 +127,14 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
+   const storage = safeStorage();
+   const search = new URLSearchParams(window.location.search);
+   const benchEnabled = search.get('bench') === '1';
+-  const benchSeconds = Math.min(600, Math.max(1, Number(search.get('seconds')) || 60));
++  const benchMode: BenchMode = parseBenchMode(search.get('mode'));
++  // cycle 默认 180s（4×45s），long 默认 600s（10 个 60s 桶），pose 保持 60s
++  const benchDefaultSeconds =
++    benchMode === 'cycle' ? 180 : benchMode === 'long' ? 600 : 60;
++  const benchSeconds = Math.min(
++    600,
++    Math.max(1, Number(search.get('seconds')) || benchDefaultSeconds),
++  );
+   // 预热帧数默认 120；沙箱 / 低帧率环境可以用 ?warmup=N 缩短，保证 steady 仍有样本
+   const warmupParam = search.get('warmup');
+   const benchWarmupFrames =
+@@ -343,9 +360,21 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
+   /* --------------------------- 基准模式 --------------------------- */
+ 
+   const benchTimeline = new BenchTimeline({ seconds: benchSeconds });
++  // cycle：总时长均分 4 段，每段重跑一遍「近 → 中 → 远」机位，便于横向比较三档
++  const cyclePlan = benchMode === 'cycle' ? buildCyclePlan({ seconds: benchSeconds }) : [];
++  const cyclePoseTimeline = new BenchTimeline({
++    seconds:
++      cyclePlan.length > 0
++        ? Math.max(1, (cyclePlan[0].endMs - cyclePlan[0].startMs) / 1000)
++        : 1,
++  });
+   const benchFrames: BenchFrame[] = [];
+-  // 手动切档 + 看门狗降档统一记在这里，采集开始时清空
++  const benchSwitches: BenchSwitchTiming[] = [];
++  const benchHeapSamples: HeapSample[] = [];
++  // 手动切档 + 看门狗降档 + cycle 自动切档统一记在这里，采集开始时清空
+   const tierLog = new TierChangeLog();
++  let nextHeapSampleAt = LONG_HEAP_INTERVAL_MS;
++  let nextBucketLogAt = LONG_BUCKET_MS;
+   let benchRunning = benchEnabled;
+   let benchStartAt: number | null = null;
+   let benchStartTier: QualityTier = initialTier;
+@@ -357,16 +386,30 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
+   let lastPanelUpdateAt = 0;
+   let hudPaused = false;
+ 
++  function pushHeapSample(atMs: number): void {
++    const usedMB = readHeapMB();
++    if (usedMB === null) return;
++    benchHeapSamples.push({ atMs: Math.round(atMs), usedMB });
++  }
++
+   function beginBench(timestamp: number): void {
++    // cycle 固定从 high 起跑：URL 里的 tier 只对 pose / long 生效
++    if (benchMode === 'cycle' && quality.tier !== 'high') quality.set('high');
+     benchStartAt = timestamp;
+     benchStartTier = quality.tier;
+     tierLog.reset();
++    benchFrames.length = 0;
++    benchSwitches.length = 0;
++    benchHeapSamples.length = 0;
++    nextHeapSampleAt = LONG_HEAP_INTERVAL_MS;
++    nextBucketLogAt = LONG_BUCKET_MS;
+     benchWarmupLeft = 0;
++    pushHeapSample(0);
+     benchPanel = benchPanel ?? createBenchPanel();
+-    benchPanel.setRunning(0, quality.tier);
++    benchPanel.setRunning(0, quality.tier, benchMode);
+     hudPaused = true;
+     labels.setPaused(true);
+-    hud.setStatus(`基准模式采集中 · ${benchSeconds}s · ${quality.tier}`);
++    hud.setStatus(`基准模式采集中 · ${benchMode} · ${benchSeconds}s · ${quality.tier}`);
+   }
+ 
+   function readViewport(): BenchViewport {
+@@ -379,19 +422,28 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
+     };
+   }
+ 
+-  function finishBench(): void {
++  function finishBench(elapsedMs: number): void {
+     benchRunning = false;
+     hudPaused = false;
+     labels.setPaused(false);
+ 
++    if (benchHeapSamples.length === 0 || benchHeapSamples[benchHeapSamples.length - 1].atMs < elapsedMs) {
++      pushHeapSample(elapsedMs);
++    }
++
+     const result = buildBenchResult({
+-      startedAt: new Date(Date.now() - benchSeconds * 1000).toISOString(),
++      startedAt: new Date(Date.now() - elapsedMs).toISOString(),
++      mode: benchMode,
+       tier: initialTier,
+       tierAtStart: benchStartTier,
+       tierAtEnd: quality.tier,
+       durationSeconds: benchSeconds,
+       frames: benchFrames,
+       warmupFrames: benchWarmupFrames,
++      startAtMs: benchStartAt ?? 0,
++      cyclePlan: benchMode === 'cycle' ? cyclePlan : undefined,
++      switches: benchMode === 'cycle' ? benchSwitches : undefined,
++      bucketMs: LONG_BUCKET_MS,
+       viewport: readViewport(),
+       devicePixelRatio: globalThis.devicePixelRatio || 1,
+       gpu: readGpuInfo(sceneBundle.renderer),
+@@ -399,15 +451,26 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
+       hardwareConcurrency: navigator.hardwareConcurrency ?? null,
+       firstInteractiveMs: getSnapshot().firstInteractiveMs,
+       prewarmMs: prewarm.elapsedMs,
+-      downgrades: tierLog.list(),
++      tierEvents: tierLog.list(),
++      watchdogEnabled: benchMode !== 'cycle',
+       assetsBytes: assetSummary.totalBytes,
+       heapUsedMB: readHeapMB(),
+-      poses: BENCH_POSES.length,
++      heapSeries: benchHeapSamples,
++      poses: benchMode === 'long' ? 1 : BENCH_POSES.length,
+     });
+     benchResult = result;
+     benchPanel?.setResult(result);
++
++    const summary =
++      benchMode === 'cycle'
++        ? result.segments
++            .map((segment) => `${segment.tier} P95 ${segment.stats.steady.p95}ms`)
++            .join(' / ')
++        : benchMode === 'long'
++          ? `${result.buckets.length} 个 P95 桶 · heap ${result.heapSummary?.deltaMB ?? '—'}MB`
++          : `P95 ${result.stats.steady.p95}ms（steady）`;
+     hud.setStatus(
+-      `基准完成 · P95 ${result.stats.steady.p95}ms（steady） · draw call ${result.rendererStats.avgDrawCalls} · ${result.tierAtEnd}`,
++      `基准完成 · ${summary} · draw call ${result.rendererStats.avgDrawCalls} · ${result.tierAtEnd}`,
+     );
+     hud.update(getSnapshot());
+     console.info('[bench] result', result);
+@@ -419,21 +482,53 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
+     info: { calls: number; triangles: number },
+   ): void {
+     if (benchStartAt === null || deltaMs <= 0) return;
++    const elapsed = timestamp - benchStartAt;
++    const cycleSettling =
++      benchMode === 'cycle' && cycleSegmentAt(cyclePlan, elapsed).settling;
+     benchFrames.push({
+       timestampMs: timestamp,
+       frameMs: deltaMs,
+       drawCalls: info.calls,
+       triangles: info.triangles,
+       tier: quality.tier,
+-      warmup: benchWarmupLeft > 0,
++      // 启动预热帧 / cycle 段首稳定窗口 / 切档后首帧都不进 steady
++      warmup:
++        benchWarmupLeft > 0 ||
++        benchFrames.length < benchWarmupFrames ||
++        cycleSettling,
+     });
+     if (benchWarmupLeft > 0) benchWarmupLeft -= 1;
+-    const elapsed = timestamp - benchStartAt;
++
++    if (elapsed >= nextHeapSampleAt) {
++      pushHeapSample(elapsed);
++      while (nextHeapSampleAt <= elapsed) nextHeapSampleAt += LONG_HEAP_INTERVAL_MS;
++    }
++
++    // long：每 60s 打一个桶到控制台，跑完 JSON 里是完整 buckets
++    if (benchMode === 'long' && elapsed >= nextBucketLogAt) {
++      const buckets = buildBuckets(benchFrames, LONG_BUCKET_MS, nextBucketLogAt, benchStartAt);
++      const latest = buckets[buckets.length - 1];
++      if (latest) {
++        console.info('[bench] bucket', {
++          index: latest.index,
++          startMs: latest.startMs,
++          endMs: latest.endMs,
++          ...latest.stats,
++          ...latest.rendererStats,
++        });
++      }
++      nextBucketLogAt += LONG_BUCKET_MS;
++    }
++
+     if (benchPanel && timestamp - lastPanelUpdateAt > 500) {
+       lastPanelUpdateAt = timestamp;
+-      benchPanel.setRunning(benchTimeline.progress(elapsed), quality.tier);
++      const progress =
++        benchMode === 'pose'
++          ? benchTimeline.progress(elapsed)
++          : Math.min(1, elapsed / (benchSeconds * 1000));
++      benchPanel.setRunning(progress, quality.tier, benchMode);
+     }
+-    if (elapsed >= benchSeconds * 1000) finishBench();
++    if (elapsed >= benchSeconds * 1000) finishBench(elapsed);
+   }
+ 
+   /** 切档后的第一帧要重建索引 / 上传缓冲，单独算预热，不污染 steady */
+@@ -441,6 +536,19 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
+     if (benchRunning && benchStartAt !== null) benchWarmupLeft = 1;
+   }
+ 
++  /** cycle 自动切档：记录 quality.set 的同步耗时，首帧按 warmup 处理 */
++  function switchBenchTier(tier: QualityTier, timestamp: number): void {
++    const from = quality.tier;
++    if (from === tier) return;
++    const startedAt = performance.now();
++    quality.set(tier);
++    const applyMs = Math.round((performance.now() - startedAt) * 100) / 100;
++    tierLog.recordBench({ from, to: tier, atMs: timestamp });
++    benchSwitches.push({ atMs: timestamp, from, to: tier, applyMs });
++    markTierChangeWarmup();
++    hud.setStatus(`基准切档 ${from} → ${tier} · apply ${applyMs}ms`);
++  }
++
+   function handleDowngrade(event: DowngradeEvent): void {
+     tierLog.recordWatchdog(event);
+     markTierChangeWarmup();
+@@ -592,11 +700,21 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
+     lastFrameTimestamp = timestamp;
+     monitor.recordFrame(timestamp);
+ 
+-    // 基准模式：就绪后按时间线驱动固定机位（近 → 中 → 远，静止 + 平滑移动）
++    // 基准模式：pose 走三机位巡航，cycle 每段重跑一遍，long 固定中距离机位
+     if (benchRunning && benchStartAt === null && ready) beginBench(timestamp);
+     if (benchRunning && benchStartAt !== null) {
+-      const pose = benchTimeline.poseAt(timestamp - benchStartAt);
+-      sceneBundle.setView(pose.east, pose.north, pose.distance);
++      const elapsed = timestamp - benchStartAt;
++      if (benchMode === 'cycle' && cyclePlan.length > 0) {
++        const { segment } = cycleSegmentAt(cyclePlan, elapsed);
++        if (quality.tier !== segment.tier) switchBenchTier(segment.tier, timestamp);
++        const pose = cyclePoseTimeline.poseAt(elapsed - segment.startMs);
++        sceneBundle.setView(pose.east, pose.north, pose.distance);
++      } else if (benchMode === 'long') {
++        sceneBundle.setView(LONG_BENCH_POSE.east, LONG_BENCH_POSE.north, LONG_BENCH_POSE.distance);
++      } else {
++        const pose = benchTimeline.poseAt(elapsed);
++        sceneBundle.setView(pose.east, pose.north, pose.distance);
++      }
+     }
+ 
+     sceneBundle.render();
+@@ -617,8 +735,10 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
+     monitor.updateRendererInfo({ calls: info.calls, triangles: info.triangles });
+     if (benchRunning) collectBenchFrame(timestamp, deltaMs, info);
+ 
+-    // 自适应看门狗：滚动窗口 P95 连续超预算才降一档，只降不升
+-    const downgrade = watchdog.observe(deltaMs, timestamp);
++    // 自适应看门狗：滚动窗口 P95 连续超预算才降一档，只降不升。
++    // cycle 模式下档位由分段计划控制，跳过看门狗避免污染分段统计。
++    const downgrade =
++      benchRunning && benchMode === 'cycle' ? null : watchdog.observe(deltaMs, timestamp);
+     if (downgrade) handleDowngrade(downgrade);
+ 
+     if (!ready) {
+diff --git a/src/perf/bench.test.ts b/src/perf/bench.test.ts
+index 2154b33..524f687 100644
+--- a/src/perf/bench.test.ts
++++ b/src/perf/bench.test.ts
+@@ -3,16 +3,27 @@ import {
+   BENCH_POSES,
+   BENCH_VERSION,
+   BenchTimeline,
++  CYCLE_TIERS,
+   DEFAULT_WARMUP_FRAMES,
++  LONG_BUCKET_MS,
+   benchStats,
+   buildBenchResult,
++  buildBuckets,
++  buildCyclePlan,
++  buildSegmentResults,
++  cycleSegmentAt,
+   describeRenderer,
++  detectP95Drift,
++  heapSlopeMBPerMinute,
+   isBenchComplete,
++  parseBenchMode,
+   percentile,
+   splitBenchStats,
++  summarizeHeap,
+   summarizeRenderer,
+   type BenchBuildInput,
+   type BenchFrame,
++  type HeapSample,
+ } from './bench';
+ 
+ const frame = (
+@@ -49,7 +60,7 @@ const buildInput = (frames: BenchFrame[], overrides: Partial<BenchBuildInput> =
+   hardwareConcurrency: 10,
+   firstInteractiveMs: 210.5,
+   prewarmMs: 820,
+-  downgrades: [],
++  tierEvents: [],
+   assetsBytes: 282_116,
+   heapUsedMB: 26.6,
+   poses: 3,
+@@ -191,6 +202,15 @@ describe('结果装配', () => {
+     expect(result.prewarmMs).toBe(820);
+     expect(result.softwareRasterizer).toBe(false);
+     expect(result.note).toContain('Apple M1 Max');
++    // bench-3 新增字段：pose 模式下 segments / buckets 为空，但字段必须存在
++    expect(result.mode).toBe('pose');
++    expect(result.segments).toEqual([]);
++    expect(result.buckets).toEqual([]);
++    expect(result.drift).toBeNull();
++    expect(result.heapSeries).toEqual([]);
++    expect(result.heapSummary).toBeNull();
++    expect(result.tierEvents).toEqual([]);
++    expect(result.watchdogEnabled).toBe(true);
+   });
+ 
+   it('预算用 steady 峰值判定，而不是 raw', () => {
+@@ -206,20 +226,22 @@ describe('结果装配', () => {
+     expect(result.budget.checks.every((check) => check.pass)).toBe(true);
+   });
+ 
+-  it('档位事件原样带出（manual / watchdog 都保留）', () => {
++  it('档位事件原样带出（manual / watchdog / bench 都保留）', () => {
+     const result = buildBenchResult(
+       buildInput(Array.from({ length: 130 }, () => frame(16.7)), {
+         tierAtEnd: 'low',
+-        downgrades: [
++        tierEvents: [
+           { source: 'manual', atMs: 1000, from: 'high', to: 'mid', windowP95: 17.6, windowIndex: null, budgetMs: null },
+           { source: 'watchdog', atMs: 5000, from: 'mid', to: 'low', windowP95: 24.3, windowIndex: 4, budgetMs: 25 },
++          { source: 'bench', atMs: 6000, from: 'low', to: 'high', windowP95: null, windowIndex: null, budgetMs: null },
+         ],
+       }),
+     );
+-    expect(result.downgrades).toHaveLength(2);
+-    expect(result.downgrades[0].source).toBe('manual');
+-    expect(result.downgrades[1].source).toBe('watchdog');
+-    expect(result.downgrades[1].windowP95).toBe(24.3);
++    expect(result.tierEvents).toHaveLength(3);
++    expect(result.tierEvents[0].source).toBe('manual');
++    expect(result.tierEvents[1].source).toBe('watchdog');
++    expect(result.tierEvents[2].source).toBe('bench');
++    expect(result.tierEvents[1].windowP95).toBe(24.3);
+     expect(result.tierAtEnd).toBe('low');
+   });
+ });
+@@ -264,3 +286,258 @@ describe('采集完成判定', () => {
+     expect(isBenchComplete(3000, 3000)).toBe(true);
+   });
+ });
++
++describe('bench 模式解析', () => {
++  it('cycle / long 显式识别，其它回落到 pose', () => {
++    expect(parseBenchMode('cycle')).toBe('cycle');
++    expect(parseBenchMode('long')).toBe('long');
++    expect(parseBenchMode('pose')).toBe('pose');
++    expect(parseBenchMode(null)).toBe('pose');
++    expect(parseBenchMode('unknown')).toBe('pose');
++  });
++});
++
++describe('cycle 分段', () => {
++  it('180s 均分 4 段：high → mid → low → high，每段 45s、切档后 2s 稳定', () => {
++    const plan = buildCyclePlan({ seconds: 180 });
++    expect(plan.map((segment) => segment.tier)).toEqual([...CYCLE_TIERS]);
++    expect(plan.map((segment) => segment.startMs)).toEqual([0, 45_000, 90_000, 135_000]);
++    expect(plan.map((segment) => segment.endMs)).toEqual([45_000, 90_000, 135_000, 180_000]);
++    expect(plan.map((segment) => segment.settleMs)).toEqual([0, 2_000, 2_000, 2_000]);
++    expect(plan.map((segment) => segment.measureStartMs)).toEqual([
++      0, 47_000, 92_000, 137_000,
++    ]);
++  });
++
++  it('5s 短跑自动压缩 settle，保证每段仍有测量窗口', () => {
++    const plan = buildCyclePlan({ seconds: 5 });
++    expect(plan).toHaveLength(4);
++    expect(plan[0].endMs).toBeCloseTo(1_250, 6);
++    // settle 压到段长的 1/4
++    expect(plan[1].settleMs).toBeCloseTo(312.5, 6);
++    expect(plan[1].measureStartMs).toBeLessThan(plan[1].endMs);
++  });
++
++  it('分段边界归属与 settling 标记', () => {
++    const plan = buildCyclePlan({ seconds: 180 });
++    expect(cycleSegmentAt(plan, 0)).toEqual({ segment: plan[0], settling: false });
++    expect(cycleSegmentAt(plan, 44_999).segment.index).toBe(0);
++    expect(cycleSegmentAt(plan, 45_000)).toEqual({ segment: plan[1], settling: true });
++    expect(cycleSegmentAt(plan, 47_000)).toEqual({ segment: plan[1], settling: false });
++    expect(cycleSegmentAt(plan, 179_999).segment.index).toBe(3);
++    // 超出终点仍落到最后一段，不越界
++    expect(cycleSegmentAt(plan, 200_000).segment.index).toBe(3);
++  });
++
++  const cycleFrame = (
++    timestampMs: number,
++    tier: BenchFrame['tier'],
++    warmup = false,
++  ): BenchFrame => ({
++    timestampMs,
++    frameMs: 16.7,
++    drawCalls: 20,
++    triangles: 80_000,
++    tier,
++    warmup,
++  });
++
++  it('分段统计：切档首帧 + 段首 2s 稳定帧不进 steady，切档耗时带出', () => {
++    const plan = buildCyclePlan({ seconds: 180 });
++    const startAtMs = 1_000;
++    const frames: BenchFrame[] = [];
++    const tierByIndex = ['high', 'mid', 'low', 'high'] as const;
++    for (let i = 0; i < 180; i += 1) {
++      const tier = tierByIndex[Math.floor(i / 45)];
++      // 切档发生在第 45/90/135 秒后的第一帧；随后 2s 也是 settle
++      const warmup = [45, 46, 90, 91, 135, 136].includes(i);
++      frames.push(cycleFrame(startAtMs + i * 1000, tier, warmup));
++    }
++    const switches = [
++      { atMs: startAtMs + 45_000, from: 'high' as const, to: 'mid' as const, applyMs: 3.5 },
++      { atMs: startAtMs + 90_000, from: 'mid' as const, to: 'low' as const, applyMs: 4.2 },
++      { atMs: startAtMs + 135_000, from: 'low' as const, to: 'high' as const, applyMs: 5.1 },
++    ];
++    const result = buildBenchResult(
++      buildInput(frames, {
++        mode: 'cycle',
++        durationSeconds: 180,
++        warmupFrames: 0,
++        startAtMs,
++        cyclePlan: plan,
++        switches,
++        tierAtEnd: 'high',
++        watchdogEnabled: false,
++      }),
++    );
++
++    expect(result.mode).toBe('cycle');
++    expect(result.segments).toHaveLength(4);
++    expect(result.segments.map((segment) => segment.tier)).toEqual([...CYCLE_TIERS]);
++    // 分段不重叠：raw 帧数正好铺满 180 帧
++    expect(result.segments.reduce((sum, segment) => sum + segment.stats.raw.frames, 0)).toBe(180);
++    // 第一段没有切档，steady 覆盖整段 45 帧
++    expect(result.segments[0].switch).toBeNull();
++    expect(result.segments[0].stats.steady.frames).toBe(45);
++    // 后三段各有 2 帧 settle 预热被排除
++    expect(result.segments[1].stats.raw.frames).toBe(45);
++    expect(result.segments[1].stats.steady.frames).toBe(43);
++    expect(result.segments[1].switch).toEqual({
++      from: 'high',
++      to: 'mid',
++      applyMs: 3.5,
++      firstFrameMs: 16.7,
++    });
++    expect(result.segments[2].switch?.applyMs).toBe(4.2);
++    expect(result.segments[3].switch?.to).toBe('high');
++    expect(result.segments[1].stats.steady.p95).toBe(16.7);
++    // 其它模式的字段保持为空
++    expect(result.buckets).toEqual([]);
++    expect(result.drift).toBeNull();
++  });
++
++  it('buildSegmentResults 可直接对帧序列切片（不依赖 buildBenchResult）', () => {
++    const plan = buildCyclePlan({ seconds: 4 });
++    const frames = [
++      cycleFrame(0, 'high'),
++      cycleFrame(500, 'high'),
++      cycleFrame(1000, 'mid', true),
++      cycleFrame(1500, 'mid'),
++      cycleFrame(2000, 'low'),
++      cycleFrame(2500, 'low'),
++      cycleFrame(3000, 'high'),
++      cycleFrame(3500, 'high'),
++    ];
++    const segments = buildSegmentResults(frames, plan, 0);
++    expect(segments.map((segment) => segment.stats.raw.frames)).toEqual([2, 2, 2, 2]);
++    expect(segments[1].stats.steady.frames).toBe(1);
++  });
++});
++
++describe('long 桶与 heap', () => {
++  const longFrame = (timestampMs: number, frameMs = 10): BenchFrame => ({
++    timestampMs,
++    frameMs,
++    drawCalls: 20,
++    triangles: 80_000,
++    tier: 'high',
++    warmup: false,
++  });
++
++  it('600s 按 60s 切成 10 个桶，边界与帧归属正确', () => {
++    const frames = Array.from({ length: 600 }, (_, index) => longFrame(index * 1000));
++    const buckets = buildBuckets(frames, LONG_BUCKET_MS, 600_000, 0);
++
++    expect(buckets).toHaveLength(10);
++    expect(buckets[0].startMs).toBe(0);
++    expect(buckets[0].endMs).toBe(60_000);
++    expect(buckets[9].startMs).toBe(540_000);
++    expect(buckets[9].endMs).toBe(600_000);
++    expect(buckets.reduce((sum, bucket) => sum + bucket.stats.frames, 0)).toBe(600);
++    expect(buckets[0].stats.p95).toBe(10);
++  });
++
++  it('5s 短跑只有 1 个桶，endMs 按实际时长截断', () => {
++    const frames = Array.from({ length: 5 }, (_, index) => longFrame(index * 1000));
++    const buckets = buildBuckets(frames, LONG_BUCKET_MS, 5_000, 0);
++    expect(buckets).toHaveLength(1);
++    expect(buckets[0].startMs).toBe(0);
++    expect(buckets[0].endMs).toBe(5_000);
++    expect(buckets[0].stats.frames).toBe(5);
++  });
++
++  it('最长帧与 >100ms 帧落在对应桶里', () => {
++    const frames = Array.from({ length: 600 }, (_, index) =>
++      longFrame(index * 1000, index === 300 ? 150 : 10),
++    );
++    const buckets = buildBuckets(frames, LONG_BUCKET_MS, 600_000, 0);
++    expect(buckets[5].stats.max).toBe(150);
++    expect(buckets[5].stats.longFrames).toBe(1);
++    expect(buckets[0].stats.longFrames).toBe(0);
++  });
++
++  it('heap 斜率：线性增长 1MB/min，首尾差与样本数正确', () => {
++    const samples: HeapSample[] = [
++      { atMs: 0, usedMB: 20 },
++      { atMs: 60_000, usedMB: 21 },
++      { atMs: 120_000, usedMB: 22 },
++    ];
++    expect(heapSlopeMBPerMinute(samples)).toBe(1);
++    const summary = summarizeHeap(samples);
++    expect(summary).toEqual({
++      samples: 3,
++      firstMB: 20,
++      lastMB: 22,
++      deltaMB: 2,
++      slopeMBPerMinute: 1,
++    });
++    expect(heapSlopeMBPerMinute([{ atMs: 0, usedMB: 20 }])).toBeNull();
++    expect(heapSlopeMBPerMinute([])).toBeNull();
++    expect(summarizeHeap([])).toBeNull();
++    // 完全持平的序列斜率为 0，而不是 null
++    expect(
++      heapSlopeMBPerMinute([
++        { atMs: 0, usedMB: 20 },
++        { atMs: 60_000, usedMB: 20 },
++      ]),
++    ).toBe(0);
++  });
++
++  it('P95 桶漂移：末桶超过首桶 15% 且 >2ms 才判漂移', () => {
++    const bucket = (p95: number, frames = 10) => ({
++      index: 0,
++      startMs: 0,
++      endMs: 60_000,
++      stats: {
++        frames,
++        p50: p95,
++        p95,
++        p99: p95,
++        max: p95,
++        avg: p95,
++        avgFps: 60,
++        longFrames: 0,
++      },
++      rendererStats: {
++        avgDrawCalls: 20,
++        maxDrawCalls: 20,
++        avgTriangles: 80_000,
++        maxTriangles: 80_000,
++      },
++    });
++    expect(detectP95Drift([bucket(20), bucket(30)])?.drifted).toBe(true);
++    expect(detectP95Drift([bucket(20), bucket(23)])?.drifted).toBe(false);
++    expect(detectP95Drift([bucket(20)])).toBeNull();
++    // 空桶不参与漂移判断
++    expect(detectP95Drift([bucket(20), bucket(0, 0), bucket(21)])?.lastP95).toBe(21);
++  });
++
++  it('long 结果带 buckets / heapSeries / drift / tierEvents', () => {
++    const frames = Array.from({ length: 600 }, (_, index) => longFrame(index * 1000));
++    const heapSeries: HeapSample[] = Array.from({ length: 11 }, (_, index) => ({
++      atMs: index * 60_000,
++      usedMB: 30 + index * 0.5,
++    }));
++    const result = buildBenchResult(
++      buildInput(frames, {
++        mode: 'long',
++        durationSeconds: 600,
++        warmupFrames: 0,
++        startAtMs: 0,
++        heapSeries,
++        tierAtEnd: 'high',
++      }),
++    );
++
++    expect(result.mode).toBe('long');
++    expect(result.segments).toEqual([]);
++    expect(result.buckets).toHaveLength(10);
++    expect(result.drift?.firstP95).toBe(10);
++    expect(result.drift?.drifted).toBe(false);
++    expect(result.heapSeries).toHaveLength(11);
++    expect(result.heapSummary?.slopeMBPerMinute).toBe(0.5);
++    expect(result.tierEvents).toEqual([]);
++    expect(result.watchdogEnabled).toBe(true);
++    expect(result.stats.raw.max).toBe(10);
++  });
++});
+diff --git a/src/perf/bench.ts b/src/perf/bench.ts
+index f8ab680..dd047d9 100644
+--- a/src/perf/bench.ts
++++ b/src/perf/bench.ts
+@@ -13,7 +13,34 @@ import type { QualityTier } from '../quality/quality';
+ import { budgetsPass, evaluateBudgets, type BudgetCheck } from './budget';
+ import type { TierChangeEvent } from './tierEvents';
+ 
+-export const BENCH_VERSION = 'm0-bench-2';
++export const BENCH_VERSION = 'm0-bench-3';
++
++/**
++ * 基准模式：
++ * - pose（默认）：三固定机位，兼容 M0 的 60s 基线；
++ * - cycle：high → mid → low → high 循环，验证真机切档路径；
++ * - long：固定机位 + 固定档位长跑，看 heap / P95 是否漂移。
++ */
++export type BenchMode = 'pose' | 'cycle' | 'long';
++
++export function parseBenchMode(value: string | null): BenchMode {
++  return value === 'cycle' || value === 'long' ? value : 'pose';
++}
++
++/** cycle 固定顺序：high 起、high 收，中间各 45s（180s 总时长下） */
++export const CYCLE_TIERS: readonly QualityTier[] = ['high', 'mid', 'low', 'high'];
++
++/** 切档后稳定时长；短跑时按段长自动压缩，避免把整段吃掉 */
++export const CYCLE_SETTLE_SECONDS = 2;
++
++/** 长跑固定机位：中距离，覆盖标签近层与地形近档 */
++export const LONG_BENCH_POSE: BenchPose = { east: 0, north: 0, distance: 1250 };
++
++/** JS heap 采样间隔 */
++export const LONG_HEAP_INTERVAL_MS = 10_000;
++
++/** P95 桶宽度 */
++export const LONG_BUCKET_MS = 60_000;
+ 
+ /**
+  * 预热帧数：默认排除前 120 帧（约 2s @60fps）。
+@@ -102,6 +129,7 @@ export interface BenchBudgetReport {
+ 
+ export interface BenchResult {
+   version: typeof BENCH_VERSION;
++  mode: BenchMode;
+   startedAt: string;
+   /** URL / 初始入口指定的档位 */
+   tier: QualityTier;
+@@ -116,16 +144,27 @@ export interface BenchResult {
+   rendererStatsRaw: RendererSummary;
+   /** steady 峰值对预算的判定结果 */
+   budget: BenchBudgetReport;
+-  /** JS heap（Chrome 才有 performance.memory） */
++  /** JS heap 当前值（采集结束那一刻） */
+   heapUsedMB: number | null;
++  /** JS heap 序列：每 10s 一次 + 首尾各一次 */
++  heapSeries: HeapSample[];
++  heapSummary: HeapSummary | null;
++  /** cycle：每段 steady 统计 + 切档耗时；其它模式为空数组 */
++  segments: BenchSegmentResult[];
++  /** long：每 60s 一个 P95 桶；其它模式为空数组 */
++  buckets: BenchBucket[];
++  /** long：首尾桶 P95 漂移判断；桶不足 2 个时为 null */
++  drift: BenchBucketDrift | null;
+   gpu: { vendor: string; renderer: string };
+   userAgent: string;
+   hardwareConcurrency: number | null;
+   firstInteractiveMs: number | null;
+   /** 采集前的预编译 + 静默预热耗时（毫秒） */
+   prewarmMs: number;
+-  /** 手动切档 + 看门狗降档（按发生顺序） */
+-  downgrades: TierChangeEvent[];
++  /** 手动切档 / 看门狗降档 / cycle 自动切档（按发生顺序） */
++  tierEvents: TierChangeEvent[];
++  /** cycle 模式会关掉自适应看门狗，保证档位由脚本控制 */
++  watchdogEnabled: boolean;
+   assetsBytes: number;
+   poses: number;
+   viewport: BenchViewport;
+@@ -147,12 +186,259 @@ export interface BenchFrame {
+   drawCalls: number;
+   triangles: number;
+   tier: QualityTier;
+-  /** 预热帧：首帧编译 / 切档后的第一帧，只进 raw，不进 steady */
++  /** 启动预热帧 / 切档后的第一帧：只进 raw，不进 steady */
+   warmup: boolean;
+ }
+ 
+ export const LONG_FRAME_MS = 100;
+ 
++/* ----------------------------- cycle 模式 ----------------------------- */
++
++export interface CycleSegmentPlan {
++  index: number;
++  tier: QualityTier;
++  /** 段起点（相对采集开始，毫秒） */
++  startMs: number;
++  /** 段首稳定时长：切档后的这段时间只进 raw，不进 steady */
++  settleMs: number;
++  measureStartMs: number;
++  endMs: number;
++}
++
++/**
++ * 把总时长均分成若干段（默认 4 段），段首留 settle 给切档后的缓冲重建。
++ * 短跑（如冒烟 5s）自动把 settle 压到段长的 1/4，保证每段仍有可测窗口。
++ */
++export function buildCyclePlan(options: {
++  seconds: number;
++  settleSeconds?: number;
++  tiers?: readonly QualityTier[];
++}): CycleSegmentPlan[] {
++  const tiers = options.tiers ?? CYCLE_TIERS;
++  const totalMs = Math.max(1000, options.seconds * 1000);
++  const segmentMs = totalMs / tiers.length;
++  const settleMs = Math.min((options.settleSeconds ?? CYCLE_SETTLE_SECONDS) * 1000, segmentMs / 4);
++
++  return tiers.map((tier, index) => {
++    const startMs = index * segmentMs;
++    // 第一段不需要等切档（初始档位在采集前就设好）
++    const settle = index === 0 ? 0 : settleMs;
++    return {
++      index,
++      tier,
++      startMs,
++      settleMs: settle,
++      measureStartMs: startMs + settle,
++      endMs: startMs + segmentMs,
++    };
++  });
++}
++
++export function cycleSegmentAt(
++  plan: readonly CycleSegmentPlan[],
++  elapsedMs: number,
++): { segment: CycleSegmentPlan; settling: boolean } {
++  let segment = plan[plan.length - 1];
++  for (const candidate of plan) {
++    if (elapsedMs < candidate.endMs) {
++      segment = candidate;
++      break;
++    }
++  }
++  return { segment, settling: elapsedMs < segment.measureStartMs };
++}
++
++/** 切档耗时：quality.set 的同步耗时 + 切档后首帧帧时间 */
++export interface BenchSwitchTiming {
++  /** 绝对 rAF 时间戳 */
++  atMs: number;
++  from: QualityTier;
++  to: QualityTier;
++  applyMs: number;
++}
++
++export interface BenchSwitchCost {
++  from: QualityTier;
++  to: QualityTier;
++  applyMs: number;
++  /** 切档后首帧（warmup）的帧时间 */
++  firstFrameMs: number | null;
++}
++
++export interface BenchSegmentResult {
++  index: number;
++  tier: QualityTier;
++  startMs: number;
++  endMs: number;
++  settleMs: number;
++  stats: BenchStatsBundle;
++  rendererStats: RendererSummary;
++  /** 本段开始时的切档记录；第一段为 null */
++  switch: BenchSwitchCost | null;
++}
++
++/**
++ * 按段切分帧序列：段内 raw 含 settle 帧，steady 只保留非 warmup 帧。
++ * 切档记录按「落在段首 settle 窗口内」匹配，低帧率下允许退化到整段查找。
++ */
++export function buildSegmentResults(
++  frames: readonly BenchFrame[],
++  plan: readonly CycleSegmentPlan[],
++  startAtMs: number,
++  switches: readonly BenchSwitchTiming[] = [],
++): BenchSegmentResult[] {
++  return plan.map((segment) => {
++    const from = startAtMs + segment.startMs;
++    const to = startAtMs + segment.endMs;
++    const segmentFrames = frames.filter(
++      (frame) => frame.timestampMs >= from && frame.timestampMs < to,
++    );
++    const steadyFrames = segmentFrames.filter((frame) => !frame.warmup);
++    const switchTiming =
++      segment.index === 0
++        ? null
++        : (switches.find(
++            (item) =>
++              item.atMs >= from &&
++              item.atMs < from + Math.max(segment.settleMs, 1) + LONG_FRAME_MS,
++          ) ?? switches.find((item) => item.atMs >= from && item.atMs < to) ?? null);
++    const firstFrame = switchTiming
++      ? frames.find((frame) => frame.timestampMs >= switchTiming.atMs)
++      : null;
++
++    return {
++      index: segment.index,
++      tier: segment.tier,
++      startMs: segment.startMs,
++      endMs: segment.endMs,
++      settleMs: segment.settleMs,
++      stats: splitBenchStats(segmentFrames, 0),
++      rendererStats: summarizeRenderer(steadyFrames),
++      switch: switchTiming
++        ? {
++            from: switchTiming.from,
++            to: switchTiming.to,
++            applyMs: switchTiming.applyMs,
++            firstFrameMs: firstFrame ? round(firstFrame.frameMs) : null,
++          }
++        : null,
++    };
++  });
++}
++
++/* ------------------------------ long 模式 ------------------------------ */
++
++export interface BenchBucket {
++  index: number;
++  startMs: number;
++  endMs: number;
++  stats: BenchStats;
++  rendererStats: RendererSummary;
++}
++
++/** 每 bucketMs 一个统计桶；最后一桶按 durationMs 截断 */
++export function buildBuckets(
++  frames: readonly BenchFrame[],
++  bucketMs = LONG_BUCKET_MS,
++  durationMs = 600_000,
++  startAtMs = 0,
++): BenchBucket[] {
++  const width = Math.max(1000, bucketMs);
++  const count = Math.max(1, Math.ceil(durationMs / width));
++  const buckets: BenchBucket[] = [];
++
++  for (let index = 0; index < count; index += 1) {
++    const startMs = index * width;
++    const endMs = Math.min(durationMs, startMs + width);
++    const from = startAtMs + startMs;
++    const to = startAtMs + endMs;
++    const bucketFrames = frames.filter(
++      (frame) => frame.timestampMs >= from && frame.timestampMs < to && !frame.warmup,
++    );
++    buckets.push({
++      index,
++      startMs,
++      endMs,
++      stats: benchStats(bucketFrames),
++      rendererStats: summarizeRenderer(bucketFrames),
++    });
++  }
++  return buckets;
++}
++
++export interface HeapSample {
++  /** 相对采集开始的毫秒 */
++  atMs: number;
++  usedMB: number;
++}
++
++export interface HeapSummary {
++  samples: number;
++  firstMB: number;
++  lastMB: number;
++  deltaMB: number;
++  /** 线性回归斜率，MB / 分钟；少于 2 个样本时为 null */
++  slopeMBPerMinute: number | null;
++}
++
++export function heapSlopeMBPerMinute(samples: readonly HeapSample[]): number | null {
++  if (samples.length < 2) return null;
++  const n = samples.length;
++  const xs = samples.map((sample) => sample.atMs / 60_000);
++  const ys = samples.map((sample) => sample.usedMB);
++  const meanX = xs.reduce((sum, value) => sum + value, 0) / n;
++  const meanY = ys.reduce((sum, value) => sum + value, 0) / n;
++  let covariance = 0;
++  let variance = 0;
++  for (let i = 0; i < n; i += 1) {
++    covariance += (xs[i] - meanX) * (ys[i] - meanY);
++    variance += (xs[i] - meanX) ** 2;
++  }
++  if (variance === 0) return null;
++  return round(covariance / variance, 2);
++}
++
++export function summarizeHeap(samples: readonly HeapSample[]): HeapSummary | null {
++  if (samples.length === 0) return null;
++  const first = samples[0];
++  const last = samples[samples.length - 1];
++  return {
++    samples: samples.length,
++    firstMB: round(first.usedMB, 1),
++    lastMB: round(last.usedMB, 1),
++    deltaMB: round(last.usedMB - first.usedMB, 1),
++    slopeMBPerMinute: heapSlopeMBPerMinute(samples),
++  };
++}
++
++export interface BenchBucketDrift {
++  firstP95: number;
++  lastP95: number;
++  deltaMs: number;
++  ratio: number;
++  minP95: number;
++  maxP95: number;
++  /** 末桶 P95 超过首桶 15% 且绝对增量 > 2ms 判为漂移 */
++  drifted: boolean;
++}
++
++export function detectP95Drift(buckets: readonly BenchBucket[]): BenchBucketDrift | null {
++  const valid = buckets.filter((bucket) => bucket.stats.frames > 0);
++  if (valid.length < 2) return null;
++  const firstP95 = valid[0].stats.p95;
++  const lastP95 = valid[valid.length - 1].stats.p95;
++  const values = valid.map((bucket) => bucket.stats.p95);
++  return {
++    firstP95,
++    lastP95,
++    deltaMs: round(lastP95 - firstP95),
++    ratio: firstP95 > 0 ? round(lastP95 / firstP95, 2) : 0,
++    minP95: Math.min(...values),
++    maxP95: Math.max(...values),
++    drifted: lastP95 > firstP95 * 1.15 + 2,
++  };
++}
++
+ /** 最近秩分位（与 PerfMonitor 一致） */
+ export function percentile(sortedValues: readonly number[], ratio: number): number {
+   if (sortedValues.length === 0) return 0;
+@@ -301,12 +587,20 @@ export function describeRenderer(gpu: { vendor: string; renderer: string }): {
+ 
+ export interface BenchBuildInput {
+   startedAt: string;
++  mode?: BenchMode;
+   tier: QualityTier;
+   tierAtStart: QualityTier;
+   tierAtEnd: QualityTier;
+   durationSeconds: number;
+   frames: readonly BenchFrame[];
+   warmupFrames?: number;
++  /** 采集开始时的 rAF 时间戳：段 / 桶按它换算成绝对时间 */
++  startAtMs?: number;
++  /** cycle：分段计划与切档耗时 */
++  cyclePlan?: readonly CycleSegmentPlan[];
++  switches?: readonly BenchSwitchTiming[];
++  /** long：桶宽，默认 60s */
++  bucketMs?: number;
+   viewport: BenchViewport;
+   devicePixelRatio: number;
+   gpu: { vendor: string; renderer: string };
+@@ -314,9 +608,11 @@ export interface BenchBuildInput {
+   hardwareConcurrency: number | null;
+   firstInteractiveMs: number | null;
+   prewarmMs: number;
+-  downgrades: readonly TierChangeEvent[];
++  tierEvents: readonly TierChangeEvent[];
++  watchdogEnabled?: boolean;
+   assetsBytes: number;
+   heapUsedMB: number | null;
++  heapSeries?: readonly HeapSample[];
+   poses: number;
+ }
+ 
+@@ -326,6 +622,8 @@ export interface BenchBuildInput {
+  */
+ export function buildBenchResult(input: BenchBuildInput): BenchResult {
+   const warmupFrames = input.warmupFrames ?? DEFAULT_WARMUP_FRAMES;
++  const mode = input.mode ?? 'pose';
++  const startAtMs = input.startAtMs ?? 0;
+   const stats = splitBenchStats(input.frames, warmupFrames);
+   const steadyFrames = input.frames
+     .slice(Math.max(0, Math.min(warmupFrames, input.frames.length)))
+@@ -338,9 +636,24 @@ export function buildBenchResult(input: BenchBuildInput): BenchResult {
+     totalBytes: input.assetsBytes,
+   });
+   const renderer = describeRenderer(input.gpu);
++  const segments =
++    mode === 'cycle' && input.cyclePlan
++      ? buildSegmentResults(input.frames, input.cyclePlan, startAtMs, input.switches ?? [])
++      : [];
++  const buckets =
++    mode === 'long'
++      ? buildBuckets(
++          input.frames,
++          input.bucketMs ?? LONG_BUCKET_MS,
++          input.durationSeconds * 1000,
++          startAtMs,
++        )
++      : [];
++  const heapSeries = [...(input.heapSeries ?? [])];
+ 
+   return {
+     version: BENCH_VERSION,
++    mode,
+     startedAt: input.startedAt,
+     tier: input.tier,
+     tierAtStart: input.tierAtStart,
+@@ -357,12 +670,18 @@ export function buildBenchResult(input: BenchBuildInput): BenchResult {
+       checks,
+     },
+     heapUsedMB: input.heapUsedMB,
++    heapSeries,
++    heapSummary: summarizeHeap(heapSeries),
++    segments,
++    buckets,
++    drift: buckets.length > 0 ? detectP95Drift(buckets) : null,
+     gpu: input.gpu,
+     userAgent: input.userAgent,
+     hardwareConcurrency: input.hardwareConcurrency,
+     firstInteractiveMs: input.firstInteractiveMs,
+     prewarmMs: input.prewarmMs,
+-    downgrades: input.downgrades.map((event) => ({ ...event })),
++    tierEvents: input.tierEvents.map((event) => ({ ...event })),
++    watchdogEnabled: input.watchdogEnabled ?? true,
+     assetsBytes: input.assetsBytes,
+     poses: input.poses,
+     viewport: { ...input.viewport },
+diff --git a/src/perf/tierEvents.ts b/src/perf/tierEvents.ts
+index 8153212..a907067 100644
+--- a/src/perf/tierEvents.ts
++++ b/src/perf/tierEvents.ts
+@@ -9,7 +9,7 @@ import type { DowngradeEvent } from './watchdog';
+  * 这里把两条路径收口，并统一带上触发时的窗口 P95。
+  */
+ 
+-export type TierChangeSource = 'manual' | 'watchdog';
++export type TierChangeSource = 'manual' | 'watchdog' | 'bench';
+ 
+ export interface TierChangeEvent {
+   source: TierChangeSource;
+@@ -85,4 +85,19 @@ export class TierChangeLog {
+     this.events.push(record);
+     return record;
+   }
++
++  /** cycle 基准按分段计划自动切档：与手动 / 看门狗区分，便于事后归因 */
++  recordBench(input: { from: QualityTier; to: QualityTier; atMs: number }): TierChangeEvent {
++    const record: TierChangeEvent = {
++      source: 'bench',
++      atMs: Math.round(input.atMs),
++      from: input.from,
++      to: input.to,
++      windowP95: null,
++      windowIndex: null,
++      budgetMs: null,
++    };
++    this.events.push(record);
++    return record;
++  }
+ }
+diff --git a/src/ui/benchPanel.ts b/src/ui/benchPanel.ts
+index 428a8e1..81a6ad2 100644
+--- a/src/ui/benchPanel.ts
++++ b/src/ui/benchPanel.ts
+@@ -1,16 +1,22 @@
+-import type { BenchResult } from '../perf/bench';
++import type { BenchMode, BenchResult } from '../perf/bench';
+ 
+ /**
+  * 基准结果面板：进度 + 统计 + 「复制 JSON」「下载 JSON」两个出口。
+- * 面板自带样式类，避免在 app.ts 里堆 DOM 操作。
++ * pose / cycle / long 共用同一面板，按 mode 追加分段 / 桶 / heap 行。
+  */
+ 
+ export interface BenchPanel {
+-  setRunning(progress: number, tier: string): void;
++  setRunning(progress: number, tier: string, mode?: BenchMode): void;
+   setResult(result: BenchResult): void;
+   dispose(): void;
+ }
+ 
++const MODE_LABEL: Readonly<Record<BenchMode, string>> = {
++  pose: '三机位',
++  cycle: '切档循环',
++  long: '长跑',
++};
++
+ export function createBenchPanel(): BenchPanel {
+   const root = document.querySelector<HTMLElement>('#bench-panel');
+   if (!root) throw new Error('缺少基准面板容器 #bench-panel');
+@@ -49,17 +55,18 @@ export function createBenchPanel(): BenchPanel {
+     const { raw, steady, warmup } = result.stats;
+     const over = result.budget.checks.filter((check) => !check.pass);
+     const changes =
+-      result.downgrades.length === 0
++      result.tierEvents.length === 0
+         ? '无'
+-        : result.downgrades
++        : result.tierEvents
+             .map(
+               (event) =>
+-                `${event.source === 'manual' ? '手动' : '看门狗'} ${event.from}→${event.to}` +
++                `${event.source === 'manual' ? '手动' : event.source === 'watchdog' ? '看门狗' : '基准'} ${event.from}→${event.to}` +
+                 (event.windowP95 === null ? '' : ` @${event.windowP95}ms`),
+             )
+             .join(' / ');
+ 
+     const rows: [string, string][] = [
++      ['模式', `${MODE_LABEL[result.mode]}（${result.mode}）`],
+       ['帧数 raw / steady', `${raw.frames} / ${steady.frames}`],
+       ['P50 / P95 / P99（steady）', `${steady.p50} / ${steady.p95} / ${steady.p99} ms`],
+       ['P95 / P99（raw）', `${raw.p95} / ${raw.p99} ms`],
+@@ -79,7 +86,12 @@ export function createBenchPanel(): BenchPanel {
+         `预算（steady 峰值 · ${result.budget.tier}）`,
+         result.budget.pass ? '全部通过' : `超限：${over.map((c) => c.label).join(' / ')}`,
+       ],
+-      ['JS heap', result.heapUsedMB === null ? '不可用' : `${result.heapUsedMB} MB`],
++      [
++        'JS heap 首 / 尾 / 斜率',
++        result.heapSummary
++          ? `${result.heapSummary.firstMB} → ${result.heapSummary.lastMB} MB（${result.heapSummary.deltaMB >= 0 ? '+' : ''}${result.heapSummary.deltaMB}MB，${result.heapSummary.slopeMBPerMinute ?? '—'} MB/min）`
++          : '不可用',
++      ],
+       ['GPU', `${result.gpu.vendor} · ${result.gpu.renderer}`],
+       [
+         '画布 / DPR',
+@@ -90,6 +102,30 @@ export function createBenchPanel(): BenchPanel {
+       ['档位', `${result.tierAtStart} → ${result.tierAtEnd}`],
+       ['切档事件', changes],
+     ];
++
++    if (result.mode === 'cycle') {
++      for (const segment of result.segments) {
++        const switchText = segment.switch
++          ? `切档 ${segment.switch.from}→${segment.switch.to} · apply ${segment.switch.applyMs}ms · 首帧 ${segment.switch.firstFrameMs ?? '—'}ms`
++          : '首段（无切档）';
++        rows.push([
++          `段 ${segment.index + 1} · ${segment.tier}`,
++          `P95 ${segment.stats.steady.p95}ms · >100ms ${segment.stats.steady.longFrames} · draw ${segment.rendererStats.avgDrawCalls} · ${switchText}`,
++        ]);
++      }
++    }
++
++    if (result.mode === 'long') {
++      const drift = result.drift;
++      rows.push([
++        'P95 桶',
++        `${result.buckets.length} 个 · ${drift ? `首 ${drift.firstP95} → 末 ${drift.lastP95}ms（${drift.drifted ? '漂移' : '稳定'}）` : '样本不足'}`,
++      ]);
++      rows.push([
++        '桶内最长帧',
++        result.buckets.map((bucket) => bucket.stats.max).join(' / ') || '—',
++      ]);
++    }
+     if (metricsEl) {
+       metricsEl.textContent = '';
+       for (const [label, value] of rows) {
+@@ -130,7 +166,7 @@ export function createBenchPanel(): BenchPanel {
+     const url = URL.createObjectURL(blob);
+     const anchor = document.createElement('a');
+     anchor.href = url;
+-    anchor.download = `m0-bench-${result.tierAtStart}-${Date.now()}.json`;
++    anchor.download = `m0-bench-${result.mode}-${result.tierAtStart}-${Date.now()}.json`;
+     anchor.click();
+     setTimeout(() => URL.revokeObjectURL(url), 2000);
+   }
+@@ -141,9 +177,9 @@ export function createBenchPanel(): BenchPanel {
+   downloadButton && (downloadButton.disabled = true);
+ 
+   return {
+-    setRunning(progress: number, tier: string): void {
++    setRunning(progress: number, tier: string, mode?: BenchMode): void {
+       result = null;
+-      stateEl && (stateEl.textContent = '采集中');
++      stateEl && (stateEl.textContent = `采集中${mode ? ` · ${MODE_LABEL[mode]}` : ''}`);
+       setProgress(progress, tier);
+     },
+     setResult(next: BenchResult): void {
+diff --git a/tests/smoke.spec.ts b/tests/smoke.spec.ts
+index 31db323..aef35a8 100644
+--- a/tests/smoke.spec.ts
++++ b/tests/smoke.spec.ts
+@@ -373,7 +373,12 @@ test('基准模式短跑：?bench=1&seconds=3 生成 raw / steady 双统计', as
+     .then((handle) => handle.jsonValue());
+ 
+   if (!result) throw new Error('基准结果为空');
+-  expect(result.version).toBe('m0-bench-2');
++  expect(result.version).toBe('m0-bench-3');
++  expect(result.mode).toBe('pose');
++  expect(result.segments).toEqual([]);
++  expect(result.buckets).toEqual([]);
++  expect(result.drift).toBeNull();
++  expect(Array.isArray(result.heapSeries)).toBe(true);
+   expect(result.stats.raw.frames).toBeGreaterThan(0);
+   expect(result.stats.steady.frames).toBeGreaterThan(0);
+   expect(result.stats.warmup.frames).toBeGreaterThanOrEqual(2);
+@@ -407,7 +412,8 @@ test('基准模式短跑：?bench=1&seconds=3 生成 raw / steady 双统计', as
+   expect(result.tierAtStart).toBe('high');
+   expect(result.tierAtEnd).toBe('high');
+   expect(result.tier).toBe('high');
+-  expect(Array.isArray(result.downgrades)).toBe(true);
++  expect(Array.isArray(result.tierEvents)).toBe(true);
++  expect(result.watchdogEnabled).toBe(true);
+   expect(result.prewarmMs).toBeGreaterThanOrEqual(0);
+ 
+   // 画布 / DPR 字段齐全（没有 GPU 的沙箱也能对上 canvas 尺寸）
+@@ -427,7 +433,7 @@ test('基准模式短跑：?bench=1&seconds=3 生成 raw / steady 双统计', as
+   expect(consoleErrors).toEqual([]);
+ });
+ 
+-test('基准模式：运行中手动切档写入 downgrades（source=manual）', async ({ page }) => {
++test('基准模式：运行中手动切档写入 tierEvents（source=manual）', async ({ page }) => {
+   const consoleErrors: string[] = [];
+   page.on('console', (message) => {
+     if (message.type() === 'error') consoleErrors.push(message.text());
+@@ -449,10 +455,10 @@ test('基准模式：运行中手动切档写入 downgrades（source=manual）',
+   if (!result) throw new Error('基准结果为空');
+   expect(result.tierAtStart).toBe('high');
+   expect(result.tierAtEnd).toBe('mid');
+-  expect(result.downgrades).toHaveLength(1);
+-  expect(result.downgrades[0].source).toBe('manual');
+-  expect(result.downgrades[0].from).toBe('high');
+-  expect(result.downgrades[0].to).toBe('mid');
++  expect(result.tierEvents).toHaveLength(1);
++  expect(result.tierEvents[0].source).toBe('manual');
++  expect(result.tierEvents[0].from).toBe('high');
++  expect(result.tierEvents[0].to).toBe('mid');
+   expect(result.framesTier).toContain('mid');
+   // 逐帧档位与帧序列等长
+   expect(result.framesTier.length).toBe(result.framesMs.length);
+@@ -461,6 +467,134 @@ test('基准模式：运行中手动切档写入 downgrades（source=manual）',
+   expect(consoleErrors).toEqual([]);
+ });
+ 
++test('基准 cycle 短跑：high→mid→low→high 四段 + 切档耗时 / 首帧排除', async ({ page }) => {
++  const consoleErrors: string[] = [];
++  page.on('console', (message) => {
++    if (message.type() === 'error') consoleErrors.push(message.text());
++  });
++  page.on('pageerror', (error) => consoleErrors.push(`pageerror: ${error.message}`));
++
++  // 5s 版本：4 段各 1.25s，settle 自动压到 312.5ms
++  await page.goto('/?bench=1&mode=cycle&seconds=5&warmup=1');
++  await page.waitForFunction(() => window.__PERF_API__?.ready === true, undefined, {
++    timeout: 120_000,
++  });
++
++  const result = await page
++    .waitForFunction(() => window.__PERF_API__?.getBenchResult() ?? null, undefined, {
++      timeout: 180_000,
++    })
++    .then((handle) => handle.jsonValue());
++  if (!result) throw new Error('基准结果为空');
++
++  console.log('[smoke] cycle 短跑', {
++    mode: result.mode,
++    segments: result.segments.map((segment: { tier: string; stats: { steady: { frames: number; p95: number } }; switch: { applyMs: number; firstFrameMs: number | null } | null }) => ({
++      tier: segment.tier,
++      steady: segment.stats.steady.frames,
++      p95: segment.stats.steady.p95,
++      applyMs: segment.switch?.applyMs ?? null,
++      firstFrameMs: segment.switch?.firstFrameMs ?? null,
++    })),
++    tierEvents: result.tierEvents,
++  });
++
++  expect(result.version).toBe('m0-bench-3');
++  expect(result.mode).toBe('cycle');
++  expect(result.segments).toHaveLength(4);
++  expect(result.segments.map((segment: { tier: string }) => segment.tier)).toEqual([
++    'high',
++    'mid',
++    'low',
++    'high',
++  ]);
++  // 第一段没有切档；后三段都要带 applyMs 与切档首帧
++  expect(result.segments[0].switch).toBeNull();
++  for (const segment of result.segments.slice(1)) {
++    expect(segment.switch).not.toBeNull();
++    const switchCost = segment.switch;
++    if (!switchCost) throw new Error('切档记录缺失');
++    expect(switchCost.to).toBe(segment.tier);
++    expect(switchCost.applyMs).toBeGreaterThanOrEqual(0);
++    expect(switchCost.firstFrameMs).not.toBeNull();
++  }
++  // cycle 自动切档写入 tierEvents，且看门狗关闭避免抢档
++  expect(result.tierEvents.filter((event: { source: string }) => event.source === 'bench')).toHaveLength(3);
++  expect(result.watchdogEnabled).toBe(false);
++  // 分段 stats 至少有一段采到 steady 帧（沙箱帧率低，不要求每段都有）
++  expect(
++    result.segments.some(
++      (segment: { stats: { steady: { frames: number } } }) => segment.stats.steady.frames > 0,
++    ),
++  ).toBe(true);
++  // 分段窗口按 [start, end) 划分，采集结束的那一帧可能落在最后一段之外，
++  // 所以只要求「段内帧数 ≤ 总帧数且大部分被覆盖」，精确铺满由单测保证。
++  const segmentFrames = result.segments.reduce(
++    (sum: number, segment: { stats: { raw: { frames: number } } }) => sum + segment.stats.raw.frames,
++    0,
++  );
++  expect(segmentFrames).toBeGreaterThan(0);
++  expect(segmentFrames).toBeLessThanOrEqual(result.stats.raw.frames);
++  expect(result.buckets).toEqual([]);
++  expect(consoleErrors).toEqual([]);
++});
++
++test('基准 long 短跑：60s 桶 / 10s heap 序列 / 漂移字段齐全', async ({ page }) => {
++  const consoleErrors: string[] = [];
++  page.on('console', (message) => {
++    if (message.type() === 'error') consoleErrors.push(message.text());
++  });
++  page.on('pageerror', (error) => consoleErrors.push(`pageerror: ${error.message}`));
++
++  // 5s 版本：1 个截断桶（0–5s），首尾各 1 次 heap 采样
++  await page.goto('/?bench=1&mode=long&seconds=5&tier=high&warmup=1');
++  await page.waitForFunction(() => window.__PERF_API__?.ready === true, undefined, {
++    timeout: 120_000,
++  });
++
++  const result = await page
++    .waitForFunction(() => window.__PERF_API__?.getBenchResult() ?? null, undefined, {
++      timeout: 180_000,
++    })
++    .then((handle) => handle.jsonValue());
++  if (!result) throw new Error('基准结果为空');
++
++  console.log('[smoke] long 短跑', {
++    mode: result.mode,
++    buckets: result.buckets.map((bucket: { index: number; stats: { frames: number; p95: number; max: number } }) => ({
++      index: bucket.index,
++      frames: bucket.stats.frames,
++      p95: bucket.stats.p95,
++      max: bucket.stats.max,
++    })),
++    heapSummary: result.heapSummary,
++    drift: result.drift,
++  });
++
++  expect(result.version).toBe('m0-bench-3');
++  expect(result.mode).toBe('long');
++  expect(result.buckets).toHaveLength(1);
++  expect(result.buckets[0].startMs).toBe(0);
++  expect(result.buckets[0].endMs).toBe(5_000);
++  expect(result.buckets[0].stats.frames).toBeGreaterThan(0);
++  expect(result.stats.raw.max).toBeGreaterThan(0);
++  // heap 序列：开始 + 结束至少 2 个点，斜率是数字
++  expect(result.heapSeries.length).toBeGreaterThanOrEqual(2);
++  expect(result.heapSummary).not.toBeNull();
++  const heap = result.heapSummary;
++  if (!heap) throw new Error('heap 汇总缺失');
++  expect(typeof heap.slopeMBPerMinute).toBe('number');
++  // 只有 1 个桶时无法判断漂移
++  expect(result.drift).toBeNull();
++  expect(result.segments).toEqual([]);
++  expect(Array.isArray(result.tierEvents)).toBe(true);
++  expect(result.watchdogEnabled).toBe(true);
++  // 面板与 JSON 导出复用
++  await expect(page.locator('[data-bench="copy"]')).toBeEnabled();
++  await expect(page.locator('[data-bench="download"]')).toBeEnabled();
++  expect(consoleErrors).toEqual([]);
++});
++
+ test('M1 拾取闭环：3D 高亮 / POI 开卡 / 飞到 POI / 连续 20 次切换', async ({ page }) => {
+   const consoleErrors: string[] = [];
+   page.on('console', (message) => {
