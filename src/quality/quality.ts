@@ -35,7 +35,7 @@ export const QUALITY_PROFILES: Readonly<Record<QualityTier, QualityProfile>> = {
     shadowEnabled: true,
     labelMax: 120,
     demLevel: 'near',
-    maxBuildings: 800,
+    maxBuildings: 1800,
   },
   mid: {
     tier: 'mid',
@@ -45,7 +45,7 @@ export const QUALITY_PROFILES: Readonly<Record<QualityTier, QualityProfile>> = {
     shadowEnabled: true,
     labelMax: 48,
     demLevel: 'near',
-    maxBuildings: 480,
+    maxBuildings: 1200,
   },
   low: {
     tier: 'low',
@@ -55,7 +55,7 @@ export const QUALITY_PROFILES: Readonly<Record<QualityTier, QualityProfile>> = {
     shadowEnabled: false,
     labelMax: 12,
     demLevel: 'far',
-    maxBuildings: 240,
+    maxBuildings: 600,
   },
 };
 

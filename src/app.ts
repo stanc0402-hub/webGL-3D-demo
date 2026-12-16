@@ -1,11 +1,12 @@
-import { loadMockAssets } from './assets/mock';
-import type { AssetSummary } from './assets/schema';
+import { loadAssets, type LoadedAssets } from './assets/loadAssets';
+import type { AssetSummary, DemLevel } from './assets/schema';
 import { installPerfApi, type PerfApi, type PerfSnapshot } from './perf/api';
 import { PerfMonitor } from './perf/perfMonitor';
 import {
   QualityController,
   persistTier,
   resolveInitialTier,
+  type QualityProfile,
   type QualityTier,
 } from './quality/quality';
 import { createScene, type SceneBundle } from './scene/createScene';
@@ -28,9 +29,39 @@ function safeStorage(): Storage | null {
   }
 }
 
-function describeStatus(tier: QualityTier, assets: AssetSummary): string {
-  const dem = assets.dem[assets.activeDemLevel];
-  return `就绪 · 假数据 ${assets.buildingCount} 建筑 · DEM ${dem.gridSize}×${dem.gridSize} · ${tier}`;
+function summarize(assets: LoadedAssets, tier: QualityTier): AssetSummary {
+  const demSummary = (level: DemLevel) => {
+    const field = assets.terrain[level];
+    return {
+      gridSize: field.tiles[0].gridSize,
+      spacing: field.spacing,
+      samples: field.heights.length,
+      tiles: field.tiles.length,
+      minHeight: Number(field.minHeight.toFixed(2)),
+      maxHeight: Number(field.maxHeight.toFixed(2)),
+    };
+  };
+
+  const buildingMeta = assets.manifest.assets.find((item) => item.kind === 'buildings');
+
+  return {
+    buildingCount: assets.buildings.count,
+    buildingBytes: buildingMeta?.bytes ?? 0,
+    totalBytes: assets.totalBytes,
+    activeDemLevel: assets.terrain[tier === 'low' ? 'far' : 'near'].level,
+    dem: { near: demSummary('near'), far: demSummary('far') },
+    layers: {
+      parks: assets.parks.items.length,
+      roads: assets.roads.items.length,
+      waterAreas: assets.water.areas.length,
+      waterLines: assets.water.lines.length,
+    },
+  };
+}
+
+function describeStatus(profile: QualityProfile, assets: AssetSummary): string {
+  const dem = assets.dem[profile.demLevel];
+  return `真实数据 · ${assets.buildingCount} 建筑 · 道路 ${assets.layers.roads} · DEM ${dem.gridSize}×${dem.gridSize} · ${profile.tier}`;
 }
 
 export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
@@ -42,31 +73,16 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
   const sceneBundle: SceneBundle = createScene(canvas);
   const monitor = new PerfMonitor({ windowMs: WINDOW_MS });
 
-  // 假数据先走通「ArrayBuffer → reader → InstancedMesh」全链路，接真实数据时只换数据源
-  const assets = await loadMockAssets();
-  sceneBundle.setBuildings(assets.buildings.records);
+  // 真实资产：public/assets 由 scripts/build-assets.mjs 生成
+  const loaded = await loadAssets();
+  const assetSummary = summarize(loaded, quality.tier);
+  assetSummary.activeDemLevel = quality.profile.demLevel;
 
-  const assetSummary: AssetSummary = {
-    buildingCount: assets.buildings.count,
-    buildingBytes: assets.bytes.buildings,
-    activeDemLevel: quality.profile.demLevel,
-    dem: {
-      near: {
-        gridSize: assets.demByLevel.near.gridSize,
-        spacing: assets.demByLevel.near.spacing,
-        samples: assets.demByLevel.near.heights.length,
-        minHeight: Number(assets.demByLevel.near.minHeight.toFixed(2)),
-        maxHeight: Number(assets.demByLevel.near.maxHeight.toFixed(2)),
-      },
-      far: {
-        gridSize: assets.demByLevel.far.gridSize,
-        spacing: assets.demByLevel.far.spacing,
-        samples: assets.demByLevel.far.heights.length,
-        minHeight: Number(assets.demByLevel.far.minHeight.toFixed(2)),
-        maxHeight: Number(assets.demByLevel.far.maxHeight.toFixed(2)),
-      },
-    },
-  };
+  sceneBundle.setTerrain(loaded.terrain[quality.profile.demLevel]);
+  sceneBundle.setBuildings(loaded.buildings);
+  sceneBundle.setParks(loaded.parks.items);
+  sceneBundle.setRoads(loaded.roads.items);
+  sceneBundle.setWater(loaded.water);
 
   let ready = false;
   let logged = false;
@@ -77,18 +93,21 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
     },
   });
 
-  // 单一入口：无论来自按钮、URL / 存储初始化还是脚本 API，都走这里重新应用档位
+  // 单一入口：按钮 / URL / 存储 / 脚本 API 都从这里重新应用档位
   const unsubscribeQuality = quality.onChange((profile) => {
     assetSummary.activeDemLevel = profile.demLevel;
+    // 先换地形档位（近档 33×33 / 远档 17×17），再按新地形高度重锚建筑
+    sceneBundle.setTerrain(loaded.terrain[profile.demLevel]);
+    sceneBundle.setBuildings(loaded.buildings);
     sceneBundle.applyQuality(profile);
     hud.setTier(profile.tier);
-    hud.setStatus(describeStatus(profile.tier, assetSummary));
+    hud.setStatus(describeStatus(profile, assetSummary));
     persistTier(storage, profile.tier);
   });
 
   sceneBundle.applyQuality(quality.profile);
   hud.setTier(quality.tier);
-  hud.setStatus('加载资产…');
+  hud.setStatus('加载真实资产…');
 
   const resizeObserver = new ResizeObserver(() => sceneBundle.resize());
   resizeObserver.observe(canvas);
@@ -118,7 +137,7 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
       ready = true;
       monitor.markInteractive(timestamp);
       hud.setReady(true);
-      hud.setStatus(describeStatus(quality.tier, assetSummary));
+      hud.setStatus(describeStatus(quality.profile, assetSummary));
     }
 
     if (!logged && monitor.isWindowFilled()) {
@@ -133,7 +152,7 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
   const hudTimer = window.setInterval(() => hud.update(getSnapshot()), HUD_INTERVAL_MS);
 
   const api: PerfApi = {
-    version: '0.1.0',
+    version: '0.2.0',
     get ready() {
       return ready;
     },
