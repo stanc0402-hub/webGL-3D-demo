@@ -106,10 +106,10 @@ describe('权重分桶 × 距离排序', () => {
     expect(result[result.length - 1].id).toBe(`park-${LABEL_CAP.default - 1}`);
   });
 
-  it('low 档上限 20', () => {
+  it('low 档上限 16（道路名移出 DOM 后收紧）', () => {
     const many: LabelSpec[] = [];
     for (let i = 0; i < 40; i += 1) many.push(spec(`park-${i}`, 'park', i * 10, 0));
-    expect(rankLabels(many, 'near', 0, 0, LABEL_CAP.low).length).toBe(20);
+    expect(rankLabels(many, 'near', 0, 0, LABEL_CAP.low).length).toBe(16);
   });
 
   it('道路单独限 20 条', () => {
@@ -171,17 +171,15 @@ describe('标签数据派生', () => {
     roads: { version: 1, units: 'm', frame: 'enu', items: roads },
   };
 
-  it('地标 + 10 个公园 + 片区 + 主干道路名，类型齐全', () => {
+  it('DOM 标签只保留地标 + 10 个公园 + 片区，道路名不再生成', () => {
     const specs = buildLabelSpecs(assets);
 
     expect(specs.filter((item) => item.kind === 'landmark').length).toBe(1);
     expect(specs.filter((item) => item.kind === 'park').length).toBe(10);
     expect(specs.filter((item) => item.kind === 'district').length).toBeGreaterThanOrEqual(2);
-    // 只保留主干/次干/支路，且同名道路去重
-    expect(specs.filter((item) => item.kind === 'road').map((item) => item.name)).toEqual([
-      '海天路',
-      '天台路',
-    ]);
+    // 道路名已迁到贴地网格（roadNames.ts）
+    expect(specs.filter((item) => item.kind === 'road')).toHaveLength(0);
+    expect(specs).toHaveLength(14);
     expect(specs[0].detail?.titleEn).toBe('Shennong City');
   });
 

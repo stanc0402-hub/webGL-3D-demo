@@ -49,6 +49,9 @@ npm run assets:build -- --src /path/to/m0-4km
 ├── src/
 │   ├── app.ts                     装配：加载资产、渲染循环、档位切换、性能基线
 │   ├── scene/createScene.ts       相机/光照/阴影/地形/建筑合批/矢量图层
+│   ├── scene/roadNames.ts         贴地路名纯逻辑：选路/方向角/优先级/图集 UV/贴地几何
+│   ├── scene/roadNameAtlas.ts     启动期 canvas 烘焙 2048×768 图集 + 会话缓存
+│   ├── scene/roadNameLayer.ts     贴地路名图层：1 个合并网格 / 1 个 draw call
 │   ├── assets/schema.ts           二进制与 manifest schema
 │   ├── assets/readers.ts          建筑 32B + DEM2 uint16 解析
 │   ├── assets/terrain.ts          瓦片拼合、双线性高程采样、三角网格生成
@@ -69,20 +72,22 @@ npm run assets:build -- --src /path/to/m0-4km
 - 地形：8×8 块 500m 瓦片拼成 4km × 4km 网格（近档 33×33 → 129×129 节点，远档 17×17 → 65×65）。
 - 建筑：1800 栋按「原型 × 冷暖」**合批成 6 个 `InstancedMesh`** + 1 个地标材质，底部按地形高程落地；每栋带 `aBaseY`（裙房从本栋地面起算）与实例色调微差。
 - 图层：公园（合并多边形 1 个 draw call）、水面（1 个）、道路 + 拱桥 + 水岸线合并成 1 个顶点色线图层，全部按地形高程重铺。
+- 路名（M1 第二批）：140 条带名记录去重成 57 个名称，剔除 2 个桥名（由 POI 卡承担）后烘焙 **55 条**，启动期用 canvas 烘焙成 **2048×768 图集（实测 PNG 233KB）+ 1 个合并网格 = 1 个 draw call**；文字沿道路方向角旋转、逐顶点贴地形抬高 1.6m，单屏 ≤60 / 总量 ≤200，按等级权重 → 距离排序、屏幕 AABB 重叠时丢低优先级；相机像素/米 < 0.6 全隐、> 0.85 全显。DOM 标签层不再出现道路名，只保留 POI / 公园 / 桥梁 / 片区，开关标签层不影响路名。
 - 交互（M1）：13 个 POI（神农城 + 10 个程序化公园 + 2 座有名字的桥），近层标签开卡、远层只聚焦；canvas 点击走「500m 瓦片 AABB 粗筛 → InstancedMesh raycast」，命中建筑用 instanceColor 提亮，普通建筑开通用卡；POI 卡打开时 600ms 缓动飞到目标点。
 - 阴影：单张 500m 阴影贴图按需重绘（阴影中心移动 ≥ 1 texel 或几何/档位变化才更新），静止时整帧复用。
 - 不做：水面反射、后处理、移动端适配。
 
 ## 5. 质量档位
 
-| tier | DPR 上限 | 阴影贴图 | 阴影 | 标签上限 | DEM | 建筑实例上限 |
+| tier | DPR 上限 | 阴影贴图 | 阴影 | DOM 标签上限 | DEM | 建筑实例上限 |
 | --- | --- | --- | --- | --- | --- | --- |
-| high | 2 | 2048² | PCFSoft | 120 | 33×33 | 1800 |
-| mid | 1.5 | 1024² | PCFSoft | 48 | 33×33 | 1200 |
-| low | 1 | 512² | 关闭 | 12 | 17×17 | 600 |
+| high | 2 | 2048² | PCFSoft | 32 | 33×33 | 1800 |
+| mid | 1.5 | 1024² | PCFSoft | 32 | 33×33 | 1200 |
+| low | 1 | 512² | 关闭 | 16 | 17×17 | 600 |
 
 - 读取入口优先级：`?quality=high|mid|low` > `localStorage` > 设备探测。
 - 切换即时生效：DPR、阴影贴图、建筑实例上限、DEM 档位（地形与所有图层按新地形高程重建）。
+- **贴地路名不随档位变化**：三档共用同一份图集与几何，切档只改顶点 alpha，不重建、不改变路名总量。
 - 触发方式：HUD 按钮、URL 参数、`window.__PERF_API__.setQuality('low')`。
 
 ## 6. 坐标系统
@@ -133,6 +138,8 @@ npm run assets:build -- --src /path/to/m0-4km
 
 **manifest.json**：`dataset`（原点、DEM 参数、高程范围）、`terrain.tiles`（128 条瓦片元信息）、`assets`（每个文件的 bytes + sha256）、`totals`（文件数、总字节、2MB 预算）。构建脚本会回读校验每个文件的字节数与 sha256。
 
+**资产体积与瓦片流式（M1 结论：不做）**：4×4 全套 132 个文件共 **282,116B（≈275.5KiB）**，manifest 的 2MB 预算只用了 13.5%；近档 DEM 单瓦片 **2210B**、远档 **610B**，距「单瓦片 120KB」上限差两个数量级。因此本轮仍然一次拉全量资产，**不引入瓦片流式加载**；等 M2 扩到多城市（城市数 ×N、单城资产量接近 120KB/瓦片）再按相机距离做瓦片调度。当前这套资产的瓶颈在 draw call 与几何量，不在网络。
+
 ## 8. 性能基线
 
 60 秒滚动窗口：帧时间 P50/P95/Max、>100ms 卡顿帧数、draw call、三角形数、首屏可交互时间。
@@ -143,11 +150,13 @@ npm run assets:build -- --src /path/to/m0-4km
 
 | tier | draw call（静止帧） | 三角形（静止帧） | 建筑实例 |
 | --- | --- | --- | --- |
-| high | 15–16 | 60k（移动/阴影重绘帧 82k） | 1800 |
-| mid | 16 | 53k（峰值 68k） | 1200 |
-| low | 15 | 41k | 600 |
+| high | 18 | 59k（移动/阴影重绘帧 82k） | 1800 |
+| mid | 18 | 52k（峰值 68k） | 1200 |
+| low | 17 | 42k | 600 |
 
-软件光栅下 P95 帧时间约 2s，**不代表目标机**；真实 GPU 上这一规模的 draw call 与三角形量属于轻负载。冒烟结果落盘 `test-results/perf-report.json` 与 `smoke-scene.png`。
+贴地路名固定贡献 1 个 draw call（合并网格 + 单张图集），三档不变；相比 M1 第一批（high 16 / mid 16 / low 15）每个档位 +1。
+
+软件光栅下 P95 帧时间约 2s，**不代表目标机**；真实 GPU 上这一规模的 draw call 与三角形量属于轻负载。冒烟结果落盘 `test-results/perf-report.json`、`smoke-scene.png`、贴地路名截图 `m1-roadnames.png` / `m1-roadnames-zoom.png`（同图归档在 `handoff/`，便于前后对比）。
 
 ### 基准模式 `?bench=1`
 
@@ -185,8 +194,8 @@ http://127.0.0.1:5173/?bench=1&tier=high&seconds=60
 ## 9. 测试
 
 ```bash
-npm test        # 173 个单测
-npm run smoke   # Chromium：5 个用例（拖拽/切档、标签/卡片/边界、基准短跑、手动切档事件、3D 拾取闭环）
+npm test        # 191 个单测
+npm run smoke   # Chromium：5 个用例（拖拽/切档、标签/路名/卡片/边界、基准短跑、手动切档事件、3D 拾取闭环）
 ```
 
 - `src/geo/enu.test.ts`：ENU 正反算、往返 < 1cm、EPSG:3857 反例。
@@ -202,13 +211,15 @@ npm run smoke   # Chromium：5 个用例（拖拽/切档、标签/卡片/边界�
 - `src/perf/tierEvents.test.ts`：手动切档与看门狗降档都落事件，`source` / `windowP95` 字段正确。
 - `src/perf/watchdog.test.ts`：滚动窗口、连续 3 窗口降档、只降不升、low 地板、reset。
 - `src/perf/budget.test.ts`：draw call ≤30、high/mid ≤500k、low ≤150k、资产 ≤1MB。
-- `src/ui/labels.test.ts`：分层、权重分桶、AABB 剔除、POI 详情标签、桥梁与公园排序。
-- `tests/smoke.spec.ts`：真实资产加载、draw call < 30、1800 栋、两档 DEM 各 64 块、标签/开卡/相机边界、远层只聚焦、3D 点建筑高亮（拾取 ≤8ms）、点 POI 开卡、飞到 POI 终点误差 ≤5m、普通建筑卡字段、连续 20 次切换、基准短跑字段齐全、运行中手动切档写入 `downgrades`、无 console error。
+- `src/ui/labels.test.ts`：分层、权重分桶、AABB 剔除、POI 详情标签、桥梁与公园排序、DOM 标签不含道路名（road=0）、low 档上限 16。
+- `src/scene/roadNames.test.ts`：道路方向角翻转、按长度取折线中点、同名取最长、总量截断 200、单屏 60 与 AABB 重叠剔除、缩放淡入淡出区间、图集货架打包确定性 / UV 翻转 / 超限报错、贴地几何顶点（lift=1.6m）与索引数。
+- `tests/smoke.spec.ts`：真实资产加载、draw call < 30、1800 栋、两档 DEM 各 64 块、标签/开卡/相机边界、远层只聚焦、贴地路名 1 draw call / 单屏 ≤60 / 总量 ≤200 / 图集 ≤300KB、标签层开关不影响路名、切档后路名不变、远层路名淡出为 0、3D 点建筑高亮（拾取 ≤8ms）、点 POI 开卡、飞到 POI 终点误差 ≤5m、普通建筑卡字段、连续 20 次切换、基准短跑字段齐全、运行中手动切档写入 `downgrades`、无 console error。
 
 ## 10. 下一步
 
-1. 近档 33×33 的地形目前只在 high/mid 使用，可加按相机距离的瓦片流式加载，避免一次加载 128 块。
-2. 建筑几何仍是盒体（procedural 用 w/d/rotation，OSM 用 AABB），后续接真实轮廓 + LOD + 材质分桶。
-3. 道路目前在高度图上抬 0.7m 画线，后续可做路宽挤出与交叉口处理。
-4. POI 先覆盖 13 个数据内地点（其中 9 个 120m 内有建筑、可 3D 拾取）；补真实公园 / 桥梁资料前不写入史实，只保留数据来源说明。
-5. 数据侧：`server` 端缓存与 gzip/brotli，manifest 版本号变更时整体失效重拉。
+1. 瓦片流式：M1 实测 4×4 全套 282KB、单瓦片最坏 2210B，远低于 120KB/瓦片预算，**本轮不做**；M2 多城市数据量上来后再按相机距离调度。
+2. 贴地路名现在是 32m 世界字高、单色无描边；后续可补屏幕空间最小字号与沿路曲线的逐字弯曲（描边会突破 300KB 图集预算，需要换 SDF 或分块图集）。
+3. 建筑几何仍是盒体（procedural 用 w/d/rotation，OSM 用 AABB），后续接真实轮廓 + LOD + 材质分桶。
+4. 道路目前在高度图上抬 0.7m 画线，后续可做路宽挤出与交叉口处理。
+5. POI 先覆盖 13 个数据内地点（其中 9 个 120m 内有建筑、可 3D 拾取）；补真实公园 / 桥梁资料前不写入史实，只保留数据来源说明。
+6. 数据侧：`server` 端缓存与 gzip/brotli，manifest 版本号变更时整体失效重拉。

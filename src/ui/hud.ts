@@ -7,6 +7,8 @@ export interface HudOptions {
   onResetView: () => void;
   /** 建筑高亮开关 */
   onToggleHighlight: () => void;
+  /** DOM 标签层开关（贴地路名不受影响） */
+  onToggleLabels: () => void;
 }
 
 export interface Hud {
@@ -78,7 +80,14 @@ const ROWS: readonly MetricRow[] = [
     key: 'layer',
     label: '标签层级',
     format: (s) =>
-      `${s.labels.layer} · 地标${s.labels.landmark} 园${s.labels.park} 桥${s.labels.bridge} 路${s.labels.road} 片${s.labels.district}`,
+      `${s.labels.layer} · 地标${s.labels.landmark} 园${s.labels.park} 桥${s.labels.bridge} 片${s.labels.district}`,
+  },
+  {
+    key: 'roadnames',
+    label: '贴地路名',
+    format: (s) =>
+      `${s.roadNames.drawCalls} 次 draw · 单屏 ${s.roadNames.visible}/${s.roadNames.total} · ` +
+      `图集 ${Math.round(s.roadNames.atlasBytes / 1024)}KB`,
   },
   {
     key: 'pick',
@@ -147,6 +156,7 @@ export function createHud(options: HudOptions): Hud {
   const buttons = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-quality]'));
   const resetButton = document.querySelector<HTMLButtonElement>('#view-reset');
   const highlightButton = document.querySelector<HTMLButtonElement>('#highlight-toggle');
+  const labelButton = document.querySelector<HTMLButtonElement>('#label-toggle');
   const valueEls = new Map<string, HTMLElement>();
 
   if (metricsRoot) {
@@ -181,6 +191,9 @@ export function createHud(options: HudOptions): Hud {
 
   const handleHighlightToggle = (): void => options.onToggleHighlight();
   highlightButton?.addEventListener('click', handleHighlightToggle);
+
+  const handleLabelToggle = (): void => options.onToggleLabels();
+  labelButton?.addEventListener('click', handleLabelToggle);
 
   function setTier(tier: QualityTier): void {
     for (const button of buttons) {
@@ -220,6 +233,10 @@ export function createHud(options: HudOptions): Hud {
         );
         highlightButton.textContent = `建筑高亮：${snapshot.pick.highlightEnabled ? '开' : '关'}`;
       }
+      if (labelButton) {
+        labelButton.setAttribute('aria-pressed', snapshot.labels.enabled ? 'true' : 'false');
+        labelButton.textContent = `标签层：${snapshot.labels.enabled ? '开' : '关'}`;
+      }
     },
     setTier,
     setStatus(text: string): void {
@@ -237,6 +254,7 @@ export function createHud(options: HudOptions): Hud {
       for (const button of buttons) button.removeEventListener('click', handleClick);
       resetButton?.removeEventListener('click', handleReset);
       highlightButton?.removeEventListener('click', handleHighlightToggle);
+      labelButton?.removeEventListener('click', handleLabelToggle);
     },
   };
 }
