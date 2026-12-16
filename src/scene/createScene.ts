@@ -4,12 +4,15 @@ import {
   BUILDING_FLAGS,
   type BuildingChunk,
   type BuildingRecord,
+  type DemLevel,
   type ParkFeature,
   type RoadFeature,
   type WaterLayer,
 } from '../assets/schema';
 import type { TerrainField } from '../assets/terrain';
 import { resolveDpr, type QualityProfile } from '../quality/quality';
+import { applyCameraConstraints } from './cameraBounds';
+import { createTerrainLodMesh, type TerrainLodMesh, type TerrainLodStats } from './terrainLodMesh';
 
 /** 阴影覆盖半径 500m（单张阴影贴图） */
 export const WORLD_RADIUS_METERS = 500;
@@ -24,6 +27,30 @@ const WATER_COLOR = 0x1f4d66;
 const WATER_LINE_COLOR = 0x2f80a8;
 const ROAD_COLOR = 0x79828f;
 
+export interface CameraState {
+  x: number;
+  y: number;
+  z: number;
+  targetX: number;
+  targetY: number;
+  targetZ: number;
+  distance: number;
+  /** 屏幕像素 / 米（目标平面），标签分层依据 */
+  pixelsPerMeter: number;
+  width: number;
+  height: number;
+  /** 本帧是否触发边界夹取 */
+  clamped: boolean;
+  /** 本帧是否被地形顶起 */
+  raisedFromTerrain: boolean;
+}
+
+export interface ScreenPoint {
+  x: number;
+  y: number;
+  visible: boolean;
+}
+
 export interface SceneBundle {
   renderer: THREE.WebGLRenderer;
   scene: THREE.Scene;
@@ -31,8 +58,11 @@ export interface SceneBundle {
   controls: OrbitControls;
   sun: THREE.DirectionalLight;
   hemi: THREE.HemisphereLight;
-  /** 换地形（按 quality tier 的近/远档重建） */
-  setTerrain(field: TerrainField): void;
+  /** 安装近/远两档地形（500m 瓦片 LOD 在内部按帧调度） */
+  setTerrain(fields: Record<DemLevel, TerrainField>): void;
+  /** 强制地形单档（low 档锁远档），null 恢复按距离调度 */
+  forceTerrainLevel(level: DemLevel | null): void;
+  getTerrainStats(): TerrainLodStats;
   setBuildings(chunk: BuildingChunk): void;
   setParks(items: readonly ParkFeature[]): void;
   setRoads(items: readonly RoadFeature[]): void;
@@ -40,10 +70,28 @@ export interface SceneBundle {
   applyQuality(profile: QualityProfile): void;
   /** 场景坐标（x=东，z=南）处的地形高程 */
   heightAt(x: number, z: number): number;
+  /** 镜头平移聚焦到指定 ENU 坐标，缩放层级不变 */
+  focusOn(east: number, north: number): void;
+  cancelFocus(): void;
+  /** 复位到初始机位 */
+  resetView(): void;
+  getCameraState(): CameraState;
+  /** 世界坐标投影到屏幕像素（标签层用） */
+  projectToScreen(east: number, north: number, height?: number): ScreenPoint;
   resize(): void;
   render(): void;
   dispose(): void;
   getRenderedBuildingCount(): number;
+  /**
+   * 建筑 LOD 预留接口（本轮不实现，仅占位）。
+   *
+   * 不做建筑 LOD 的原因：当前只有 1800 栋、约 2.1 万三角形，已按 materialId 合批成
+   * 4 个 InstancedMesh，每帧 4 个 draw call；按距离拆 LOD 的收益不足 0.2ms，
+   * 远低于维护成本。触发条件（建筑上万栋 / 三角形 > 20 万）出现时，在这里按 chunk
+   * 拆 InstancedMesh 或换 BatchedMesh，本接口保持不变。
+   */
+  setBuildingLod(level: DemLevel): void;
+  getBuildingLod(): DemLevel;
 }
 
 function toPoints(flat: number[]): THREE.Vector2[] {
@@ -113,11 +161,25 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
   /* --------------------------- 地形 --------------------------- */
 
   let terrainField: TerrainField | null = null;
-  let terrainMesh: THREE.Mesh | null = null;
+  let terrainLod: TerrainLodMesh | null = null;
+  let terrainStats: TerrainLodStats = {
+    nearTiles: 0,
+    farTiles: 0,
+    activeNear: 0,
+    activeFar: 0,
+    switched: 0,
+    deferred: 0,
+    bytes: 0,
+    elapsedMs: 0,
+    alphaTiles: 0,
+  };
+  // 顶点颜色只用来承载 LOD 过渡 alpha，rgb 全白不改变材质颜色
   const terrainMaterial = new THREE.MeshStandardMaterial({
     color: 0x39473d,
     roughness: 1,
     metalness: 0,
+    vertexColors: true,
+    transparent: true,
   });
 
   /* --------------------------- 图层 --------------------------- */
@@ -256,25 +318,18 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
     rebuildRoads();
   }
 
-  function setTerrain(field: TerrainField): void {
-    terrainField = field;
+  function setTerrain(fields: Record<DemLevel, TerrainField>): void {
+    terrainField = fields.near;
 
-    if (terrainMesh) {
-      scene.remove(terrainMesh);
-      terrainMesh.geometry.dispose();
-      terrainMesh = null;
+    if (terrainLod) {
+      scene.remove(terrainLod.group);
+      terrainLod.dispose();
+      terrainLod = null;
     }
 
-    const { positions, indices } = field.buildGeometryData();
-    const geometry = new THREE.BufferGeometry();
-    geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-    geometry.setIndex(new THREE.BufferAttribute(indices, 1));
-    geometry.computeVertexNormals();
-
-    terrainMesh = new THREE.Mesh(geometry, terrainMaterial);
-    terrainMesh.receiveShadow = true;
-    terrainMesh.matrixAutoUpdate = false;
-    scene.add(terrainMesh);
+    terrainLod = createTerrainLodMesh(fields.near, fields.far, terrainMaterial);
+    scene.add(terrainLod.group);
+    terrainStats = terrainLod.getStats();
 
     rebuildAllLayers();
   }
@@ -363,12 +418,98 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
     sun.shadow.radius = profile.shadowRadius;
 
     applyInstanceLimit();
+    // low 档直接锁远档地形；high/mid 走 500m 瓦片按距离调度
+    terrainLod?.forceLevel(profile.tier === 'low' ? 'far' : null);
     resize();
+  }
+
+  /* ----------------------- 相机边界 / 聚焦 / 投影 ----------------------- */
+
+  const viewport = { width: 1, height: 1 };
+  const initialCameraPosition = camera.position.clone();
+  const initialTarget = controls.target.clone();
+  let focusPoint: THREE.Vector3 | null = null;
+  const focusDelta = new THREE.Vector3();
+  const projectionVector = new THREE.Vector3();
+  let lastClamp = { clampedHorizontal: false, raisedFromTerrain: false };
+
+  function focusOn(east: number, north: number): void {
+    focusPoint = new THREE.Vector3(east, heightAt(east, -north), -north);
+  }
+
+  function cancelFocus(): void {
+    focusPoint = null;
+  }
+
+  /** 目标点插值平移；相机同步平移，缩放距离保持不变 */
+  function stepFocus(): void {
+    if (!focusPoint) return;
+    focusDelta.copy(focusPoint).sub(controls.target);
+    if (focusDelta.length() < 0.6) {
+      camera.position.add(focusDelta);
+      controls.target.copy(focusPoint);
+      focusPoint = null;
+      return;
+    }
+    focusDelta.multiplyScalar(0.18);
+    controls.target.add(focusDelta);
+    camera.position.add(focusDelta);
+  }
+
+  function resetView(): void {
+    focusPoint = null;
+    camera.position.copy(initialCameraPosition);
+    controls.target.copy(initialTarget);
+    controls.update();
+  }
+
+  function getCameraState(): CameraState {
+    const distance = camera.position.distanceTo(controls.target);
+    const fovRad = (camera.fov * Math.PI) / 180;
+    const pixelsPerMeter =
+      viewport.height / (2 * Math.max(1, distance) * Math.tan(fovRad / 2));
+
+    return {
+      x: camera.position.x,
+      y: camera.position.y,
+      z: camera.position.z,
+      targetX: controls.target.x,
+      targetY: controls.target.y,
+      targetZ: controls.target.z,
+      distance,
+      pixelsPerMeter,
+      width: viewport.width,
+      height: viewport.height,
+      clamped: lastClamp.clampedHorizontal,
+      raisedFromTerrain: lastClamp.raisedFromTerrain,
+    };
+  }
+
+  /** 世界坐标 → 屏幕像素；height 缺省时取地形高程 + 45m（标签锚点略高于地面） */
+  function projectToScreen(east: number, north: number, height?: number): ScreenPoint {
+    const y = height ?? heightAt(east, -north) + 45;
+    projectionVector.set(east, y, -north).project(camera);
+    return {
+      x: (projectionVector.x * 0.5 + 0.5) * viewport.width,
+      y: (-projectionVector.y * 0.5 + 0.5) * viewport.height,
+      visible: projectionVector.z > -1 && projectionVector.z < 1,
+    };
+  }
+
+  /* ----------------------- 建筑 LOD 预留（本轮不做） ----------------------- */
+
+  let buildingLod: DemLevel = 'near';
+
+  function setBuildingLod(level: DemLevel): void {
+    // 见 SceneBundle.setBuildingLod 的注释：1800 栋 / 2.1 万三角形，暂不拆 LOD
+    buildingLod = level;
   }
 
   function resize(): void {
     const width = Math.max(1, canvas.clientWidth);
     const height = Math.max(1, canvas.clientHeight);
+    viewport.width = width;
+    viewport.height = height;
     const pixelRatio = renderer.getPixelRatio();
 
     const targetWidth = Math.floor(width * pixelRatio);
@@ -383,13 +524,17 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
 
   function render(): void {
     controls.update();
+    stepFocus();
+    lastClamp = applyCameraConstraints(camera.position, controls.target, heightAt);
+    if (terrainLod) terrainStats = terrainLod.update(camera.position);
     renderer.render(scene, camera);
   }
 
   function dispose(): void {
     controls.dispose();
     disposeBuildings();
-    disposeObject(terrainMesh);
+    terrainLod?.dispose();
+    terrainLod = null;
     disposeObject(parkMesh);
     disposeObject(waterMesh);
     disposeObject(roadLines);
@@ -412,6 +557,10 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
     sun,
     hemi,
     setTerrain,
+    forceTerrainLevel(level) {
+      terrainLod?.forceLevel(level);
+    },
+    getTerrainStats: () => terrainStats,
     setBuildings,
     setParks(items) {
       parksData = items;
@@ -427,10 +576,17 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
     },
     applyQuality,
     heightAt,
+    focusOn,
+    cancelFocus,
+    resetView,
+    getCameraState,
+    projectToScreen,
     resize,
     render,
     dispose,
     getRenderedBuildingCount: () =>
       buildingGroups.reduce((sum, group) => sum + group.mesh.count, 0),
+    setBuildingLod,
+    getBuildingLod: () => buildingLod,
   };
 }

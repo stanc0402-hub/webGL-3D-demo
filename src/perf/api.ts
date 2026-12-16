@@ -1,8 +1,26 @@
-import type { AssetSummary } from '../assets/schema';
+import type { AssetSummary, DemLevel } from '../assets/schema';
 import type { QualityProfile, QualityTier } from '../quality/quality';
+import type { TerrainLodStats } from '../scene/terrainLodMesh';
+import type { LabelStats } from '../ui/labels';
 import type { PerfReport } from './perfMonitor';
 
-/** 脚本可读的完整快照：帧时间统计 + 质量档位 + 资产概况 */
+/** 相机快照（用于冒烟断言边界与分层） */
+export interface CameraSnapshot {
+  x: number;
+  y: number;
+  z: number;
+  targetX: number;
+  targetY: number;
+  targetZ: number;
+  distance: number;
+  pixelsPerMeter: number;
+  /** 本帧是否触发 4×4km 边界夹取 */
+  clamped: boolean;
+  /** 本帧是否被地形顶起 */
+  raisedFromTerrain: boolean;
+}
+
+/** 脚本可读的完整快照：帧时间统计 + 质量档位 + 资产概况 + 标签 / LOD / 相机 */
 export interface PerfSnapshot extends PerfReport {
   tier: QualityTier;
   dpr: number;
@@ -10,6 +28,12 @@ export interface PerfSnapshot extends PerfReport {
   labelMax: number;
   renderedBuildings: number;
   assets: AssetSummary;
+  labels: LabelStats;
+  lod: TerrainLodStats & { buildingLevel: DemLevel };
+  camera: CameraSnapshot;
+  card: { open: boolean; lastOpenMs: number | null };
+  /** 当前聚焦/开卡的标签 id */
+  focus: string | null;
   ready: boolean;
 }
 
@@ -24,6 +48,8 @@ export interface PerfApi {
   reset(): void;
   setQuality(tier: QualityTier): QualityProfile;
   getQualityProfile(): QualityProfile;
+  /** 复位视角（清聚焦、清卡片） */
+  resetView(): void;
 }
 
 declare global {
