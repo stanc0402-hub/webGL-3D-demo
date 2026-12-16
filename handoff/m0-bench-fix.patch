@@ -1,0 +1,1548 @@
+From 9413b3b25ae2cc718bc3c27608fa432c826ddd41 Mon Sep 17 00:00:00 2001
+From: M0 Prototype <m0@example.com>
+Date: Wed, 16 Dec 2026 11:17:44 +0800
+Subject: [PATCH] =?UTF-8?q?fix(m0/data):=20=E5=9F=BA=E5=87=86=E5=8F=AF?=
+ =?UTF-8?q?=E4=BF=A1=E5=BA=A6=20+=20=E5=86=B7=E5=90=AF=E5=8A=A8=20/=20?=
+ =?UTF-8?q?=E5=88=87=E6=A1=A3=E9=A2=84=E7=83=AD?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- 基准 JSON 升到 m0-bench-2：raw / steady 双统计（默认排除前 120 帧预热），
+  warmup 单独留档；新增 tierAtStart / tierAtEnd、逐帧档位、canvas 宽高与 DPR、
+  prewarmMs、steady 峰值预算判定；note 改由实际 renderer 生成
+- 手动 setQuality 与看门狗降档统一写入 downgrades，source 区分 manual / watchdog，
+  并记录触发时的窗口 P95（新增 src/perf/tierEvents.ts）
+- 冷启动：renderer.compileAsync + 三档各静默渲染一帧预热，加载遮罩等预热完成再撤
+- 切档：阴影贴图按尺寸缓存 render target，近/远地形几何预建，切档只切可见性 /
+  uniform / 实例上限；切档后首帧不进 steady，不再重建 DEM
+- 测试：单测 137 个（新增预热排除、事件来源、DPR / 尺寸、切档几何引用不变），
+  冒烟 4 个（含运行中手动切档写事件）
+---
+ README.md                        |  23 ++-
+ index.html                       |   5 +
+ src/app.ts                       |  99 +++++++++---
+ src/perf/bench.test.ts           | 170 ++++++++++++++++++++-
+ src/perf/bench.ts                | 251 +++++++++++++++++++++++++++----
+ src/perf/tierEvents.test.ts      |  78 ++++++++++
+ src/perf/tierEvents.ts           |  88 +++++++++++
+ src/scene/createScene.ts         |  67 ++++++++-
+ src/scene/terrainLodMesh.test.ts | 122 +++++++++++++++
+ src/styles.css                   |  42 ++++++
+ src/ui/benchPanel.ts             |  55 +++++--
+ tests/smoke.spec.ts              |  93 ++++++++++--
+ 12 files changed, 1004 insertions(+), 89 deletions(-)
+ create mode 100644 src/perf/tierEvents.test.ts
+ create mode 100644 src/perf/tierEvents.ts
+ create mode 100644 src/scene/terrainLodMesh.test.ts
+
+diff --git a/README.md b/README.md
+index 6fadb85..6867d03 100644
+--- a/README.md
++++ b/README.md
+@@ -156,7 +156,16 @@ http://127.0.0.1:5173/?bench=1&tier=high&seconds=60
+ 
+ - 自动按 3 个固定机位巡航：近 340m → 中 1250m → 远 2900m；每个机位先静止（阴影贴图复用），再用 3–4s 平滑移动。
+ - 采集期间**暂停 DOM 标签重排与 HUD 的 400ms 刷新**，只有基准面板每 0.5s 更新一次进度，避免把测量工具算进帧时间。
+-- 结果：P50/P95/P99、最长帧、>100ms 卡顿帧、平均 FPS、平均/峰值 draw call、平均三角形、JS heap（Chrome）、GPU vendor/renderer、首屏可交互、降档记录、原始帧序列。
++- 冷启动：开场先 `renderer.compileAsync(scene, camera)` + 三档各静默渲染一帧（`sceneBundle.prewarm`），把首帧编译、阴影贴图分配、DPR 缓冲重建提前付掉；加载遮罩（`#boot-mask`，挂在 `html[data-app-ready]` 上）等预热完成才撤。
++- 切档：近/远两套地形几何在 `setTerrain` 时就全部建好，阴影贴图按尺寸缓存 render target，low 档只切 `uWindowsEnabled` uniform、可见性和实例上限 —— 切档不重建 DEM、不重新生成几何。
++- 结果（`m0-bench-2`）：
++  - `stats.raw`（全部帧）与 `stats.steady`（排除前 `warmup` 帧，默认 120）两份统计，**预算用 steady 对**；
++  - `stats.warmup` 单独记录被排除的帧数、总耗时、最长帧（首帧编译尖峰留档但不进 P95）；
++  - `tier` / `tierAtStart` / `tierAtEnd`、`framesMs` + 逐帧 `framesTier`；
++  - `viewport`（CSS 宽高、canvas 物理宽高、实际渲染 DPR）+ `devicePixelRatio`；
++  - `downgrades`：手动切档（`source: manual`）与看门狗降档（`source: watchdog`）都记录，带触发时的 `windowP95`；
++  - `budget`（steady 峰值对 draw call ≤30 / 三角形 / 资产体积）、`prewarmMs`、`heapUsedMB`、GPU vendor/renderer、首屏可交互、`note`（按实际 renderer 生成，软件光栅才提示不可作验收依据）。
++- 沙箱 / 低帧率环境可以用 `?warmup=N` 缩短预热窗口，保证 steady 仍有样本。
+ - 两个出口：面板「复制 JSON」（剪贴板）与「下载 JSON」（`m0-bench-<tier>-<ts>.json`）；脚本出口 `window.__PERF_API__.getBenchResult()`。
+ 
+ ### 真机基准怎么跑（macOS）
+@@ -170,13 +179,13 @@ http://127.0.0.1:5173/?bench=1&tier=high&seconds=60
+ 
+ ### 自适应看门狗
+ 
+-滚动 120 帧算 P95，连续 3 个窗口超过本档阈值（high 20ms / mid 25ms / low 33.3ms）自动降一档，**只降不升**；降档事件写入基准 JSON，并在 HUD 状态栏提示一次。已经在 low 时不再降。
++滚动 120 帧算 P95，连续 3 个窗口超过本档阈值（high 20ms / mid 25ms / low 33.3ms）自动降一档，**只降不升**；降档事件与手动切档一起写入基准 JSON 的 `downgrades`（`source` 区分 `watchdog` / `manual`），并在 HUD 状态栏提示一次。已经在 low 时不再降。
+ 
+ ## 9. 测试
+ 
+ ```bash
+-npm test        # 122 个单测
+-npm run smoke   # Chromium：拖拽 10s + 切档 + 标签/卡片/边界 + 基准短跑
++npm test        # 137 个单测
++npm run smoke   # Chromium：拖拽 10s + 切档 + 标签/卡片/边界 + 基准短跑（raw/steady、手动切档事件）
+ ```
+ 
+ - `src/geo/enu.test.ts`：ENU 正反算、往返 < 1cm、EPSG:3857 反例。
+@@ -184,10 +193,12 @@ npm run smoke   # Chromium：拖拽 10s + 切档 + 标签/卡片/边界 + 基准
+ - `src/assets/terrain.test.ts`：4 块拼合、共享边一致、双线性插值、索引数。
+ - `scripts/build-assets.test.mjs`：同输入两次构建字节一致、manifest sha 校验、切瓦片共享边、脚本 ENU 与运行时 ENU 一致。
+ - `src/scene/buildingStyles.test.ts`：原型判定阈值、批次上限 8、确定性、逐栋色调范围。
+-- `src/perf/bench.test.ts`：P50/P95/P99、卡顿计数、固定机位时间线连续性与进度。
++- `src/scene/terrainLodMesh.test.ts`：切档不重建几何（几何 / position 属性 / 索引对象引用不变，只改 drawRange 与可见性）。
++- `src/perf/bench.test.ts`：P50/P95/P99、卡顿计数、raw/steady 拆分与预热排除、结果装配（画布/DPR/逐帧档位/预算判定）、固定机位时间线。
++- `src/perf/tierEvents.test.ts`：手动切档与看门狗降档都落事件，`source` / `windowP95` 字段正确。
+ - `src/perf/watchdog.test.ts`：滚动窗口、连续 3 窗口降档、只降不升、low 地板、reset。
+ - `src/perf/budget.test.ts`：draw call ≤30、high/mid ≤500k、low ≤150k、资产 ≤1MB。
+-- `tests/smoke.spec.ts`：真实资产加载、draw call < 30、1800 栋、两档 DEM 各 64 块、标签/开卡/相机边界、`?bench=1&seconds=3` 短跑 JSON 字段齐全、无 console error。
++- `tests/smoke.spec.ts`：真实资产加载、draw call < 30、1800 栋、两档 DEM 各 64 块、标签/开卡/相机边界、`?bench=1&seconds=3&warmup=2` 短跑字段齐全、运行中手动切档写入 `downgrades`、无 console error。
+ 
+ ## 10. 下一步
+ 
+diff --git a/index.html b/index.html
+index 781b7bd..e2b9345 100644
+--- a/index.html
++++ b/index.html
+@@ -14,6 +14,11 @@
+     <div id="app">
+       <canvas id="scene-canvas"></canvas>
+ 
++      <div id="boot-mask" class="boot-mask" role="status" aria-live="polite">
++        <span class="boot-mask__spinner" aria-hidden="true"></span>
++        <span class="boot-mask__text">加载真实数据 · 预编译着色器…</span>
++      </div>
++
+       <div id="label-layer" class="label-layer" aria-hidden="true"></div>
+ 
+       <aside id="detail-card" class="card" hidden></aside>
+diff --git a/src/app.ts b/src/app.ts
+index dbc0f62..12dc8b7 100644
+--- a/src/app.ts
++++ b/src/app.ts
+@@ -5,14 +5,17 @@ import { installPerfApi, type PerfApi, type PerfSnapshot } from './perf/api';
+ import {
+   BENCH_POSES,
+   BenchTimeline,
+-  benchStats,
+-  summarizeRenderer,
++  DEFAULT_WARMUP_FRAMES,
++  buildBenchResult,
+   type BenchFrame,
+   type BenchResult,
++  type BenchViewport,
+ } from './perf/bench';
+ import { PerfMonitor } from './perf/perfMonitor';
++import { TierChangeLog } from './perf/tierEvents';
+ import { AdaptiveTierWatchdog, type DowngradeEvent } from './perf/watchdog';
+ import {
++  QUALITY_PROFILES,
+   QualityController,
+   isQualityTier,
+   persistTier,
+@@ -108,6 +111,12 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
+   const search = new URLSearchParams(window.location.search);
+   const benchEnabled = search.get('bench') === '1';
+   const benchSeconds = Math.min(600, Math.max(1, Number(search.get('seconds')) || 60));
++  // 预热帧数默认 120；沙箱 / 低帧率环境可以用 ?warmup=N 缩短，保证 steady 仍有样本
++  const warmupParam = search.get('warmup');
++  const benchWarmupFrames =
++    warmupParam === null || !Number.isFinite(Number(warmupParam))
++      ? DEFAULT_WARMUP_FRAMES
++      : Math.min(600, Math.max(0, Math.round(Number(warmupParam))));
+   const benchTier = search.get('tier');
+   const initialTier = isQualityTier(benchTier)
+     ? benchTier
+@@ -203,9 +212,13 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
+ 
+   const benchTimeline = new BenchTimeline({ seconds: benchSeconds });
+   const benchFrames: BenchFrame[] = [];
+-  const downgradeEvents: DowngradeEvent[] = [];
++  // 手动切档 + 看门狗降档统一记在这里，采集开始时清空
++  const tierLog = new TierChangeLog();
+   let benchRunning = benchEnabled;
+   let benchStartAt: number | null = null;
++  let benchStartTier: QualityTier = initialTier;
++  /** 切档后的第一帧只预热、不计入 steady */
++  let benchWarmupLeft = 0;
+   let benchResult: BenchResult | null = null;
+   let benchPanel: BenchPanel | null = null;
+   let lastFrameTimestamp: number | null = null;
+@@ -214,6 +227,9 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
+ 
+   function beginBench(timestamp: number): void {
+     benchStartAt = timestamp;
++    benchStartTier = quality.tier;
++    tierLog.reset();
++    benchWarmupLeft = 0;
+     benchPanel = benchPanel ?? createBenchPanel();
+     benchPanel.setRunning(0, quality.tier);
+     hudPaused = true;
+@@ -221,35 +237,45 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
+     hud.setStatus(`基准模式采集中 · ${benchSeconds}s · ${quality.tier}`);
+   }
+ 
++  function readViewport(): BenchViewport {
++    return {
++      width: canvas.clientWidth || 1,
++      height: canvas.clientHeight || 1,
++      canvasWidth: canvas.width,
++      canvasHeight: canvas.height,
++      renderPixelRatio: sceneBundle.renderer.getPixelRatio(),
++    };
++  }
++
+   function finishBench(): void {
+     benchRunning = false;
+     hudPaused = false;
+     labels.setPaused(false);
+ 
+-    const stats = benchStats(benchFrames);
+-    const result: BenchResult = {
+-      version: 'm0-bench-1',
++    const result = buildBenchResult({
+       startedAt: new Date(Date.now() - benchSeconds * 1000).toISOString(),
+       tier: initialTier,
++      tierAtStart: benchStartTier,
+       tierAtEnd: quality.tier,
+       durationSeconds: benchSeconds,
+-      stats,
+-      rendererStats: summarizeRenderer(benchFrames),
+-      heapUsedMB: readHeapMB(),
++      frames: benchFrames,
++      warmupFrames: benchWarmupFrames,
++      viewport: readViewport(),
++      devicePixelRatio: globalThis.devicePixelRatio || 1,
+       gpu: readGpuInfo(sceneBundle.renderer),
+       userAgent: navigator.userAgent,
+       hardwareConcurrency: navigator.hardwareConcurrency ?? null,
+       firstInteractiveMs: getSnapshot().firstInteractiveMs,
+-      downgrades: [...downgradeEvents],
++      prewarmMs: prewarm.elapsedMs,
++      downgrades: tierLog.list(),
+       assetsBytes: assetSummary.totalBytes,
++      heapUsedMB: readHeapMB(),
+       poses: BENCH_POSES.length,
+-      framesMs: benchFrames.map((frame) => Math.round(frame.frameMs * 100) / 100),
+-      note: 'SwiftShader / 无头浏览器数字仅用于回归对比，不能作为真机验收依据。',
+-    };
++    });
+     benchResult = result;
+     benchPanel?.setResult(result);
+     hud.setStatus(
+-      `基准完成 · P95 ${stats.p95}ms · draw call ${result.rendererStats.avgDrawCalls} · ${result.tierAtEnd}`,
++      `基准完成 · P95 ${result.stats.steady.p95}ms（steady） · draw call ${result.rendererStats.avgDrawCalls} · ${result.tierAtEnd}`,
+     );
+     hud.update(getSnapshot());
+     console.info('[bench] result', result);
+@@ -266,7 +292,10 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
+       frameMs: deltaMs,
+       drawCalls: info.calls,
+       triangles: info.triangles,
++      tier: quality.tier,
++      warmup: benchWarmupLeft > 0,
+     });
++    if (benchWarmupLeft > 0) benchWarmupLeft -= 1;
+     const elapsed = timestamp - benchStartAt;
+     if (benchPanel && timestamp - lastPanelUpdateAt > 500) {
+       lastPanelUpdateAt = timestamp;
+@@ -275,17 +304,39 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
+     if (elapsed >= benchSeconds * 1000) finishBench();
+   }
+ 
++  /** 切档后的第一帧要重建索引 / 上传缓冲，单独算预热，不污染 steady */
++  function markTierChangeWarmup(): void {
++    if (benchRunning && benchStartAt !== null) benchWarmupLeft = 1;
++  }
++
+   function handleDowngrade(event: DowngradeEvent): void {
+-    downgradeEvents.push(event);
++    tierLog.recordWatchdog(event);
++    markTierChangeWarmup();
+     quality.set(event.to);
+     hud.setStatus(
+       `看门狗降档：${event.from} → ${event.to}（窗口 P95 ${event.windowP95}ms > ${event.budgetMs.toFixed(1)}ms）`,
+     );
+   }
+ 
++  /** 手动切档（HUD 按钮 / __PERF_API__）：同样写进 downgrades，source = manual */
++  function changeTierManually(tier: QualityTier): QualityProfile {
++    const from = quality.tier;
++    if (tier !== from) {
++      tierLog.recordManual({
++        from,
++        to: tier,
++        atMs: performance.now(),
++        windowP95: watchdog.windowP95 > 0 ? watchdog.windowP95 : null,
++      });
++      markTierChangeWarmup();
++    }
++    quality.set(tier);
++    return quality.profile;
++  }
++
+   const hud: Hud = createHud({
+     onQualityChange: (tier: QualityTier) => {
+-      quality.set(tier);
++      changeTierManually(tier);
+     },
+     onResetView: () => {
+       closeAll();
+@@ -308,6 +359,14 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
+   hud.setTier(quality.tier);
+   hud.setStatus('加载真实资产…');
+ 
++  // 冷启动预热：三档各编译一遍 + 静默渲染一帧，加载遮罩（data-app-ready）等这里结束才撤
++  const prewarm = await sceneBundle.prewarm([
++    QUALITY_PROFILES.high,
++    QUALITY_PROFILES.mid,
++    QUALITY_PROFILES.low,
++  ]);
++  hud.setStatus(`预热完成 · ${prewarm.elapsedMs}ms · ${prewarm.frames} 帧 · ${prewarm.tiers.join('/')}`);
++
+   const resizeObserver = new ResizeObserver(() => sceneBundle.resize());
+   resizeObserver.observe(canvas);
+ 
+@@ -418,7 +477,7 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
+   }, HUD_INTERVAL_MS);
+ 
+   const api: PerfApi = {
+-    version: '0.3.0',
++    version: '0.4.0',
+     get ready() {
+       return ready;
+     },
+@@ -428,8 +487,7 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
+       logged = false;
+     },
+     setQuality(tier: QualityTier) {
+-      quality.set(tier);
+-      return quality.profile;
++      return changeTierManually(tier);
+     },
+     getQualityProfile() {
+       return quality.profile;
+@@ -446,7 +504,8 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
+       return benchResult;
+     },
+     get isBenchRunning(): boolean {
+-      return benchRunning;
++      // 预编译 / 预热还没结束、或已经采完，都不算“采集中”
++      return benchRunning && benchStartAt !== null;
+     },
+   };
+   installPerfApi(api);
+diff --git a/src/perf/bench.test.ts b/src/perf/bench.test.ts
+index cb1561d..2154b33 100644
+--- a/src/perf/bench.test.ts
++++ b/src/perf/bench.test.ts
+@@ -1,19 +1,59 @@
+ import { describe, expect, it } from 'vitest';
+ import {
+   BENCH_POSES,
++  BENCH_VERSION,
+   BenchTimeline,
++  DEFAULT_WARMUP_FRAMES,
+   benchStats,
++  buildBenchResult,
++  describeRenderer,
+   isBenchComplete,
+   percentile,
++  splitBenchStats,
+   summarizeRenderer,
++  type BenchBuildInput,
+   type BenchFrame,
+ } from './bench';
+ 
+-const frame = (frameMs: number, calls = 20, triangles = 80_000): BenchFrame => ({
++const frame = (
++  frameMs: number,
++  calls = 20,
++  triangles = 80_000,
++  warmup = false,
++): BenchFrame => ({
+   timestampMs: 0,
+   frameMs,
+   drawCalls: calls,
+   triangles,
++  tier: 'high',
++  warmup,
++});
++
++const buildInput = (frames: BenchFrame[], overrides: Partial<BenchBuildInput> = {}): BenchBuildInput => ({
++  startedAt: '2026-12-16T00:00:00.000Z',
++  tier: 'high',
++  tierAtStart: 'high',
++  tierAtEnd: 'high',
++  durationSeconds: 60,
++  frames,
++  viewport: {
++    width: 1440,
++    height: 900,
++    canvasWidth: 2880,
++    canvasHeight: 1800,
++    renderPixelRatio: 2,
++  },
++  devicePixelRatio: 2,
++  gpu: { vendor: 'Google Inc. (Apple)', renderer: 'ANGLE (Apple, ANGLE Metal Renderer: Apple M1 Max)' },
++  userAgent: 'Mozilla/5.0 Chrome/159.0.0.0',
++  hardwareConcurrency: 10,
++  firstInteractiveMs: 210.5,
++  prewarmMs: 820,
++  downgrades: [],
++  assetsBytes: 282_116,
++  heapUsedMB: 26.6,
++  poses: 3,
++  ...overrides,
+ });
+ 
+ describe('分位与统计', () => {
+@@ -56,6 +96,134 @@ describe('分位与统计', () => {
+   });
+ });
+ 
++describe('raw / steady 双统计', () => {
++  it('默认排除前 120 帧预热，首帧尖峰不进 steady 的 P95', () => {
++    const frames = [
++      frame(966.6),
++      ...Array.from({ length: DEFAULT_WARMUP_FRAMES - 1 }, () => frame(17)),
++      ...Array.from({ length: 180 }, () => frame(16.7)),
++    ];
++    const bundle = splitBenchStats(frames);
++
++    expect(bundle.raw.frames).toBe(DEFAULT_WARMUP_FRAMES + 180);
++    expect(bundle.raw.max).toBe(966.6);
++    expect(bundle.raw.longFrames).toBe(1);
++
++    expect(bundle.steady.frames).toBe(180);
++    expect(bundle.steady.max).toBe(16.7);
++    expect(bundle.steady.p95).toBe(16.7);
++    expect(bundle.steady.longFrames).toBe(0);
++
++    expect(bundle.warmup.frames).toBe(DEFAULT_WARMUP_FRAMES);
++    expect(bundle.warmup.maxFrameMs).toBe(966.6);
++    expect(bundle.warmup.totalMs).toBeGreaterThan(966);
++  });
++
++  it('标记为 warmup 的切档帧只进 raw，不进 steady', () => {
++    const frames = [
++      ...Array.from({ length: DEFAULT_WARMUP_FRAMES }, () => frame(16.7)),
++      frame(500.1, 20, 80_000, true),
++      ...Array.from({ length: 9 }, () => frame(16.7)),
++    ];
++    const bundle = splitBenchStats(frames);
++
++    expect(bundle.raw.frames).toBe(DEFAULT_WARMUP_FRAMES + 10);
++    expect(bundle.raw.max).toBe(500.1);
++    expect(bundle.steady.frames).toBe(9);
++    expect(bundle.steady.max).toBe(16.7);
++    expect(bundle.warmup.frames).toBe(DEFAULT_WARMUP_FRAMES + 1);
++    expect(bundle.warmup.maxFrameMs).toBe(500.1);
++  });
++
++  it('帧数不足预热窗口时 steady 为空且不产生 NaN', () => {
++    const bundle = splitBenchStats(Array.from({ length: 30 }, () => frame(17)));
++    expect(bundle.steady.frames).toBe(0);
++    expect(bundle.steady.p95).toBe(0);
++    expect(bundle.warmup.frames).toBe(30);
++    expect(Number.isNaN(bundle.steady.avgFps)).toBe(false);
++  });
++});
++
++describe('renderer 说明', () => {
++  it('软件光栅单独标注，不再写死文案', () => {
++    const software = describeRenderer({
++      vendor: 'Google Inc.',
++      renderer: 'ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device), SwiftShader driver)',
++    });
++    expect(software.softwareRasterizer).toBe(true);
++    expect(software.note).toContain('SwiftShader');
++    expect(software.note).toContain('软件光栅');
++  });
++
++  it('真机 GPU 判为硬件渲染', () => {
++    const hardware = describeRenderer({
++      vendor: 'Google Inc. (Apple)',
++      renderer: 'ANGLE (Apple, ANGLE Metal Renderer: Apple M1 Max, Unspecified Version)',
++    });
++    expect(hardware.softwareRasterizer).toBe(false);
++    expect(hardware.note).toContain('Apple M1 Max');
++    expect(hardware.note).not.toContain('SwiftShader');
++  });
++});
++
++describe('结果装配', () => {
++  it('画布尺寸 / DPR / 逐帧档位 / 预热帧数齐全', () => {
++    const frames = Array.from({ length: 200 }, () => frame(16.7));
++    const result = buildBenchResult(buildInput(frames));
++
++    expect(result.version).toBe(BENCH_VERSION);
++    expect(result.viewport).toEqual({
++      width: 1440,
++      height: 900,
++      canvasWidth: 2880,
++      canvasHeight: 1800,
++      renderPixelRatio: 2,
++    });
++    expect(result.devicePixelRatio).toBe(2);
++    expect(result.tierAtStart).toBe('high');
++    expect(result.tierAtEnd).toBe('high');
++    expect(result.framesMs.length).toBe(200);
++    expect(result.framesTier.length).toBe(200);
++    expect(result.framesTier.every((tier) => tier === 'high')).toBe(true);
++    expect(result.stats.raw.frames).toBe(200);
++    expect(result.stats.steady.frames).toBe(200 - DEFAULT_WARMUP_FRAMES);
++    expect(result.stats.warmup.frames).toBe(DEFAULT_WARMUP_FRAMES);
++    expect(result.prewarmMs).toBe(820);
++    expect(result.softwareRasterizer).toBe(false);
++    expect(result.note).toContain('Apple M1 Max');
++  });
++
++  it('预算用 steady 峰值判定，而不是 raw', () => {
++    const frames = [
++      frame(900, 40, 900_000), // 预热尖峰：draw call / 三角形都超限
++      ...Array.from({ length: 199 }, () => frame(16.7, 18, 62_000)),
++    ];
++    const result = buildBenchResult(buildInput(frames));
++
++    expect(result.rendererStats.maxDrawCalls).toBe(18);
++    expect(result.rendererStatsRaw.maxDrawCalls).toBe(40);
++    expect(result.budget.pass).toBe(true);
++    expect(result.budget.checks.every((check) => check.pass)).toBe(true);
++  });
++
++  it('档位事件原样带出（manual / watchdog 都保留）', () => {
++    const result = buildBenchResult(
++      buildInput(Array.from({ length: 130 }, () => frame(16.7)), {
++        tierAtEnd: 'low',
++        downgrades: [
++          { source: 'manual', atMs: 1000, from: 'high', to: 'mid', windowP95: 17.6, windowIndex: null, budgetMs: null },
++          { source: 'watchdog', atMs: 5000, from: 'mid', to: 'low', windowP95: 24.3, windowIndex: 4, budgetMs: 25 },
++        ],
++      }),
++    );
++    expect(result.downgrades).toHaveLength(2);
++    expect(result.downgrades[0].source).toBe('manual');
++    expect(result.downgrades[1].source).toBe('watchdog');
++    expect(result.downgrades[1].windowP95).toBe(24.3);
++    expect(result.tierAtEnd).toBe('low');
++  });
++});
++
+ describe('固定机位时间线', () => {
+   it('开头停在第一个机位，结尾停在最后一个机位', () => {
+     const timeline = new BenchTimeline({ seconds: 60 });
+diff --git a/src/perf/bench.ts b/src/perf/bench.ts
+index a51906f..f8ab680 100644
+--- a/src/perf/bench.ts
++++ b/src/perf/bench.ts
+@@ -1,14 +1,25 @@
+ /**
+- * 基准模式（?bench=1）的纯逻辑：固定机位时间线 + 帧时间统计。
++ * 基准模式（?bench=1）的纯逻辑：固定机位时间线 + 帧时间统计 + 结果装配。
+  *
+  * 与渲染解耦，方便单测：
+  * - 3 个固定机位（近 / 中 / 远），每个机位先静止一段时间（让阴影贴图复用生效），
+  *   再用 smoothstep 平滑移动到下一个机位；
+- * - 采集到的帧时间序列在这里做 P50 / P95 / P99 / 卡顿帧 / 最长帧统计。
++ * - 采集到的帧时间序列在这里做 P50 / P95 / P99 / 卡顿帧 / 最长帧统计，
++ *   并拆成 raw（全部帧）与 steady（排除预热帧）两份；
++ * - 结果装配（buildBenchResult）也是纯函数，方便断言字段齐全。
+  */
+ 
+-import type { DowngradeEvent } from './watchdog';
+ import type { QualityTier } from '../quality/quality';
++import { budgetsPass, evaluateBudgets, type BudgetCheck } from './budget';
++import type { TierChangeEvent } from './tierEvents';
++
++export const BENCH_VERSION = 'm0-bench-2';
++
++/**
++ * 预热帧数：默认排除前 120 帧（约 2s @60fps）。
++ * 首帧着色器 / 材质编译尖峰、纹理与阴影贴图上传都落在这段里，不计入 steady。
++ */
++export const DEFAULT_WARMUP_FRAMES = 120;
+ 
+ export interface BenchPose {
+   east: number;
+@@ -31,27 +42,103 @@ export interface BenchEnvironment {
+   hardwareConcurrency: number | null;
+ }
+ 
++/** 采集时的画布与 DPR：用来判断三次之间有没有改窗口大小 / 换屏幕 */
++export interface BenchViewport {
++  /** CSS 像素宽高 */
++  width: number;
++  height: number;
++  /** 物理像素宽高（canvas.width / canvas.height） */
++  canvasWidth: number;
++  canvasHeight: number;
++  /** 实际渲染像素比（受档位上限与 2 倍硬上限约束） */
++  renderPixelRatio: number;
++}
++
++export interface BenchStats {
++  frames: number;
++  /** 帧时间分位（毫秒） */
++  p50: number;
++  p95: number;
++  p99: number;
++  max: number;
++  avg: number;
++  avgFps: number;
++  /** > 100ms 的卡顿帧数 */
++  longFrames: number;
++}
++
++/** 预热段统计：首帧编译尖峰单独留档，不进 P95 */
++export interface WarmupStats {
++  frames: number;
++  totalMs: number;
++  maxFrameMs: number;
++}
++
++export interface BenchStatsBundle {
++  /** 全部帧 */
++  raw: BenchStats;
++  /** 排除预热帧后的稳态统计（对预算用这份） */
++  steady: BenchStats;
++  /** 被排除的预热帧 */
++  warmup: WarmupStats;
++}
++
++export interface RendererSummary {
++  avgDrawCalls: number;
++  maxDrawCalls: number;
++  avgTriangles: number;
++  maxTriangles: number;
++}
++
++export interface BenchBudgetReport {
++  tier: QualityTier;
++  /** 预算判定用的 draw call（steady 峰值） */
++  drawCalls: number;
++  /** 预算判定用的三角形（steady 峰值） */
++  triangles: number;
++  pass: boolean;
++  checks: BudgetCheck[];
++}
++
+ export interface BenchResult {
+-  version: 'm0-bench-1';
++  version: typeof BENCH_VERSION;
+   startedAt: string;
++  /** URL / 初始入口指定的档位 */
+   tier: QualityTier;
++  /** 真正开始采集那一刻的档位 */
++  tierAtStart: QualityTier;
+   tierAtEnd: QualityTier;
+   durationSeconds: number;
+-  stats: BenchStats;
+-  rendererStats: ReturnType<typeof summarizeRenderer>;
++  stats: BenchStatsBundle;
++  /** draw call / 三角形：steady 一份用于对预算 */
++  rendererStats: RendererSummary;
++  /** draw call / 三角形：全部帧，方便和旧数据对比 */
++  rendererStatsRaw: RendererSummary;
++  /** steady 峰值对预算的判定结果 */
++  budget: BenchBudgetReport;
+   /** JS heap（Chrome 才有 performance.memory） */
+   heapUsedMB: number | null;
+   gpu: { vendor: string; renderer: string };
+   userAgent: string;
+   hardwareConcurrency: number | null;
+   firstInteractiveMs: number | null;
+-  /** 看门狗降档事件（只降不升） */
+-  downgrades: DowngradeEvent[];
++  /** 采集前的预编译 + 静默预热耗时（毫秒） */
++  prewarmMs: number;
++  /** 手动切档 + 看门狗降档（按发生顺序） */
++  downgrades: TierChangeEvent[];
+   assetsBytes: number;
+   poses: number;
+-  /** 原始帧时间序列（毫秒），方便自己再算分位 */
+-  framesMs: number[];
++  viewport: BenchViewport;
++  /** window.devicePixelRatio（系统像素比，与档位无关） */
++  devicePixelRatio: number;
++  /** GPU 是软件光栅（SwiftShader / llvmpipe）时为 true */
++  softwareRasterizer: boolean;
++  /** 实际 renderer 描述（不再写死 SwiftShader 文案） */
+   note: string;
++  /** 原始帧时间序列（毫秒），raw 口径 */
++  framesMs: number[];
++  /** 与 framesMs 一一对应的逐帧档位 */
++  framesTier: QualityTier[];
+ }
+ 
+ export interface BenchFrame {
+@@ -59,19 +146,9 @@ export interface BenchFrame {
+   frameMs: number;
+   drawCalls: number;
+   triangles: number;
+-}
+-
+-export interface BenchStats {
+-  frames: number;
+-  /** 帧时间分位（毫秒） */
+-  p50: number;
+-  p95: number;
+-  p99: number;
+-  max: number;
+-  avg: number;
+-  avgFps: number;
+-  /** > 100ms 的卡顿帧数 */
+-  longFrames: number;
++  tier: QualityTier;
++  /** 预热帧：首帧编译 / 切档后的第一帧，只进 raw，不进 steady */
++  warmup: boolean;
+ }
+ 
+ export const LONG_FRAME_MS = 100;
+@@ -107,6 +184,35 @@ export function benchStats(frames: readonly BenchFrame[]): BenchStats {
+   };
+ }
+ 
++/**
++ * raw / steady 双统计：
++ * - 前 warmupFrames 帧（默认 120）与标记为 warmup 的帧（切档后第一帧）被排除在 steady 外；
++ * - 被排除的帧单独汇总成 warmup（帧数 / 总耗时 / 最长帧），首帧编译尖峰留档但污染不到 P95。
++ */
++export function splitBenchStats(
++  frames: readonly BenchFrame[],
++  warmupFrames = DEFAULT_WARMUP_FRAMES,
++): BenchStatsBundle {
++  const head = Math.max(0, Math.min(warmupFrames, frames.length));
++  const warmupSlice = frames.slice(0, head);
++  const rest = frames.slice(head).filter((frame) => !frame.warmup);
++
++  return {
++    raw: benchStats(frames),
++    steady: benchStats(rest),
++    warmup: {
++      frames: frames.length - rest.length,
++      totalMs: round(warmupSlice.reduce((sum, frame) => sum + frame.frameMs, 0)),
++      maxFrameMs: round(
++        [...warmupSlice, ...frames.slice(head).filter((frame) => frame.warmup)].reduce(
++          (max, frame) => Math.max(max, frame.frameMs),
++          0,
++        ),
++      ),
++    },
++  };
++}
++
+ /** 固定机位时间线：静止 → 平滑移动 → 静止 → … */
+ export class BenchTimeline {
+   readonly durationMs: number;
+@@ -154,12 +260,7 @@ export function isBenchComplete(elapsedMs: number, durationMs: number): boolean
+   return elapsedMs >= durationMs;
+ }
+ 
+-export function summarizeRenderer(frames: readonly BenchFrame[]): {
+-  avgDrawCalls: number;
+-  maxDrawCalls: number;
+-  avgTriangles: number;
+-  maxTriangles: number;
+-} {
++export function summarizeRenderer(frames: readonly BenchFrame[]): RendererSummary {
+   if (frames.length === 0) {
+     return { avgDrawCalls: 0, maxDrawCalls: 0, avgTriangles: 0, maxTriangles: 0 };
+   }
+@@ -181,6 +282,98 @@ export function summarizeRenderer(frames: readonly BenchFrame[]): {
+   };
+ }
+ 
++/** renderer 字符串里带这些关键字就是软件光栅，数字只能做同环境前后对比 */
++const SOFTWARE_RENDERER_PATTERN = /swiftshader|software|llvmpipe|mesa offscreen|basic render/i;
++
++export function describeRenderer(gpu: { vendor: string; renderer: string }): {
++  softwareRasterizer: boolean;
++  note: string;
++} {
++  const softwareRasterizer = SOFTWARE_RENDERER_PATTERN.test(`${gpu.vendor} ${gpu.renderer}`);
++  const label = `${gpu.vendor} · ${gpu.renderer}`;
++  return {
++    softwareRasterizer,
++    note: softwareRasterizer
++      ? `软件光栅（${label}）：数字仅用于同环境回归对比，不能作为真机验收依据。`
++      : `硬件渲染（${label}）：可作为该机型的验收数据。`,
++  };
++}
++
++export interface BenchBuildInput {
++  startedAt: string;
++  tier: QualityTier;
++  tierAtStart: QualityTier;
++  tierAtEnd: QualityTier;
++  durationSeconds: number;
++  frames: readonly BenchFrame[];
++  warmupFrames?: number;
++  viewport: BenchViewport;
++  devicePixelRatio: number;
++  gpu: { vendor: string; renderer: string };
++  userAgent: string;
++  hardwareConcurrency: number | null;
++  firstInteractiveMs: number | null;
++  prewarmMs: number;
++  downgrades: readonly TierChangeEvent[];
++  assetsBytes: number;
++  heapUsedMB: number | null;
++  poses: number;
++}
++
++/**
++ * 结果装配（纯函数）：把采集到的帧序列 + 环境信息拼成 BenchResult。
++ * 抽成纯函数是为了单测能覆盖预热排除、DPR / 画布字段、逐帧档位长度等。
++ */
++export function buildBenchResult(input: BenchBuildInput): BenchResult {
++  const warmupFrames = input.warmupFrames ?? DEFAULT_WARMUP_FRAMES;
++  const stats = splitBenchStats(input.frames, warmupFrames);
++  const steadyFrames = input.frames
++    .slice(Math.max(0, Math.min(warmupFrames, input.frames.length)))
++    .filter((frame) => !frame.warmup);
++  const rendererStats = summarizeRenderer(steadyFrames);
++  const checks = evaluateBudgets({
++    drawCalls: rendererStats.maxDrawCalls,
++    triangles: rendererStats.maxTriangles,
++    tier: input.tierAtEnd,
++    totalBytes: input.assetsBytes,
++  });
++  const renderer = describeRenderer(input.gpu);
++
++  return {
++    version: BENCH_VERSION,
++    startedAt: input.startedAt,
++    tier: input.tier,
++    tierAtStart: input.tierAtStart,
++    tierAtEnd: input.tierAtEnd,
++    durationSeconds: input.durationSeconds,
++    stats,
++    rendererStats,
++    rendererStatsRaw: summarizeRenderer(input.frames),
++    budget: {
++      tier: input.tierAtEnd,
++      drawCalls: rendererStats.maxDrawCalls,
++      triangles: rendererStats.maxTriangles,
++      pass: budgetsPass(checks),
++      checks,
++    },
++    heapUsedMB: input.heapUsedMB,
++    gpu: input.gpu,
++    userAgent: input.userAgent,
++    hardwareConcurrency: input.hardwareConcurrency,
++    firstInteractiveMs: input.firstInteractiveMs,
++    prewarmMs: input.prewarmMs,
++    downgrades: input.downgrades.map((event) => ({ ...event })),
++    assetsBytes: input.assetsBytes,
++    poses: input.poses,
++    viewport: { ...input.viewport },
++    devicePixelRatio: input.devicePixelRatio,
++    softwareRasterizer: renderer.softwareRasterizer,
++    note: renderer.note,
++    framesMs: input.frames.map((frame) => Math.round(frame.frameMs * 100) / 100),
++    framesTier: input.frames.map((frame) => frame.tier),
++  };
++}
++
+ function lerpPose(a: BenchPose, b: BenchPose, t: number): BenchPose {
+   return {
+     east: a.east + (b.east - a.east) * t,
+diff --git a/src/perf/tierEvents.test.ts b/src/perf/tierEvents.test.ts
+new file mode 100644
+index 0000000..011c7b9
+--- /dev/null
++++ b/src/perf/tierEvents.test.ts
+@@ -0,0 +1,78 @@
++import { describe, expect, it } from 'vitest';
++import { TierChangeLog } from './tierEvents';
++
++describe('档位变更日志', () => {
++  it('手动切档记 manual，带上当时的窗口 P95', () => {
++    const log = new TierChangeLog();
++    const event = log.recordManual({
++      from: 'high',
++      to: 'mid',
++      atMs: 1234.56,
++      windowP95: 17.567,
++    });
++
++    expect(event).not.toBeNull();
++    expect(event!.source).toBe('manual');
++    expect(event!.from).toBe('high');
++    expect(event!.to).toBe('mid');
++    expect(event!.atMs).toBe(1235);
++    expect(event!.windowP95).toBe(17.57);
++    expect(event!.windowIndex).toBeNull();
++    expect(event!.budgetMs).toBeNull();
++    expect(log.size).toBe(1);
++  });
++
++  it('没有窗口样本时 windowP95 记 null', () => {
++    const log = new TierChangeLog();
++    const event = log.recordManual({ from: 'high', to: 'low', atMs: 10, windowP95: null });
++    expect(event!.windowP95).toBeNull();
++  });
++
++  it('档位没变不记录', () => {
++    const log = new TierChangeLog();
++    expect(log.recordManual({ from: 'high', to: 'high', atMs: 10, windowP95: 30 })).toBeNull();
++    expect(log.size).toBe(0);
++  });
++
++  it('看门狗降档记 watchdog，保留窗口 P95 / 序号 / 预算', () => {
++    const log = new TierChangeLog();
++    const event = log.recordWatchdog({
++      atMs: 9000,
++      from: 'high',
++      to: 'mid',
++      windowP95: 24.31,
++      windowIndex: 5,
++      budgetMs: 20,
++    });
++
++    expect(event.source).toBe('watchdog');
++    expect(event.atMs).toBe(9000);
++    expect(event.windowP95).toBe(24.31);
++    expect(event.windowIndex).toBe(5);
++    expect(event.budgetMs).toBe(20);
++  });
++
++  it('按发生顺序保留两条来源不同的事件，reset 清空', () => {
++    const log = new TierChangeLog();
++    log.recordManual({ from: 'high', to: 'mid', atMs: 1000, windowP95: 17.6 });
++    log.recordWatchdog({
++      atMs: 2000,
++      from: 'mid',
++      to: 'low',
++      windowP95: 26.1,
++      windowIndex: 3,
++      budgetMs: 25,
++    });
++
++    expect(log.list().map((event) => event.source)).toEqual(['manual', 'watchdog']);
++
++    // list() 返回副本，外部改动不会污染内部记录
++    const copy = log.list();
++    copy.pop();
++    expect(log.size).toBe(2);
++
++    log.reset();
++    expect(log.size).toBe(0);
++    expect(log.list()).toEqual([]);
++  });
++});
+diff --git a/src/perf/tierEvents.ts b/src/perf/tierEvents.ts
+new file mode 100644
+index 0000000..8153212
+--- /dev/null
++++ b/src/perf/tierEvents.ts
+@@ -0,0 +1,88 @@
++import type { QualityTier } from '../quality/quality';
++import type { DowngradeEvent } from './watchdog';
++
++/**
++ * 档位变更日志：手动切档与看门狗降档都落到同一份记录里，用 `source` 区分。
++ *
++ * 背景：真机 high 三连跑里 run2/run3 的 `tierAtEnd` 已降到 mid/low，但 `downgrades`
++ * 是空数组 —— 手动切档那条路径根本没写事件，导致事后无法判断是谁改的档位。
++ * 这里把两条路径收口，并统一带上触发时的窗口 P95。
++ */
++
++export type TierChangeSource = 'manual' | 'watchdog';
++
++export interface TierChangeEvent {
++  source: TierChangeSource;
++  /** 触发时刻（performance.now / rAF 时间戳，毫秒） */
++  atMs: number;
++  from: QualityTier;
++  to: QualityTier;
++  /** 触发时的滚动窗口 P95；还没有窗口样本时为 null（手动切档常见） */
++  windowP95: number | null;
++  /** 看门狗事件来自第几个窗口；手动切档为 null */
++  windowIndex: number | null;
++  /** 触发时该档位的帧预算；手动切档为 null */
++  budgetMs: number | null;
++}
++
++export interface ManualChangeInput {
++  from: QualityTier;
++  to: QualityTier;
++  atMs: number;
++  /** 当前看门狗窗口 P95（没有样本时传 null） */
++  windowP95: number | null;
++}
++
++function round2(value: number): number {
++  return Math.round(value * 100) / 100;
++}
++
++export class TierChangeLog {
++  private events: TierChangeEvent[] = [];
++
++  get size(): number {
++    return this.events.length;
++  }
++
++  list(): TierChangeEvent[] {
++    return this.events.map((event) => ({ ...event }));
++  }
++
++  reset(): void {
++    this.events = [];
++  }
++
++  /** 手动切档（HUD 按钮 / `__PERF_API__.setQuality`）。档位没变时不记录。 */
++  recordManual(input: ManualChangeInput): TierChangeEvent | null {
++    if (input.from === input.to) return null;
++    const event: TierChangeEvent = {
++      source: 'manual',
++      atMs: Math.round(input.atMs),
++      from: input.from,
++      to: input.to,
++      windowP95:
++        input.windowP95 === null || !Number.isFinite(input.windowP95)
++          ? null
++          : round2(input.windowP95),
++      windowIndex: null,
++      budgetMs: null,
++    };
++    this.events.push(event);
++    return event;
++  }
++
++  /** 看门狗降档：直接复用它的窗口 P95 / 窗口序号 / 预算 */
++  recordWatchdog(event: DowngradeEvent): TierChangeEvent {
++    const record: TierChangeEvent = {
++      source: 'watchdog',
++      atMs: event.atMs,
++      from: event.from,
++      to: event.to,
++      windowP95: event.windowP95,
++      windowIndex: event.windowIndex,
++      budgetMs: event.budgetMs,
++    };
++    this.events.push(record);
++    return record;
++  }
++}
+diff --git a/src/scene/createScene.ts b/src/scene/createScene.ts
+index f195e37..732a228 100644
+--- a/src/scene/createScene.ts
++++ b/src/scene/createScene.ts
+@@ -11,7 +11,7 @@ import {
+   type WaterLayer,
+ } from '../assets/schema';
+ import type { TerrainField } from '../assets/terrain';
+-import { resolveDpr, type QualityProfile } from '../quality/quality';
++import { resolveDpr, type QualityProfile, type QualityTier } from '../quality/quality';
+ import { applyCameraConstraints } from './cameraBounds';
+ import { createDioramaBase, type DioramaBase } from './dioramaBase';
+ import { createFacadeMaterials } from './facadeMaterial';
+@@ -62,6 +62,13 @@ export interface ScreenPoint {
+   visible: boolean;
+ }
+ 
++export interface PrewarmResult {
++  /** 静默渲染的帧数（每个档位 1 帧 + 恢复档位 1 帧） */
++  frames: number;
++  elapsedMs: number;
++  tiers: QualityTier[];
++}
++
+ export interface SceneBundle {
+   renderer: THREE.WebGLRenderer;
+   scene: THREE.Scene;
+@@ -79,6 +86,11 @@ export interface SceneBundle {
+   setRoads(items: readonly RoadFeature[]): void;
+   setWater(water: WaterLayer): void;
+   applyQuality(profile: QualityProfile): void;
++  /**
++   * 冷启动预热：逐个档位 applyQuality → 编译着色器 → 静默渲染一帧，
++   * 把首帧编译、阴影贴图分配、DPR 缓冲重建全部提前到采集之前。
++   */
++  prewarm(profiles: readonly QualityProfile[]): Promise<PrewarmResult>;
+   /** 场景坐标（x=东，z=南）处的地形高程 */
+   heightAt(x: number, z: number): number;
+   /** 镜头平移聚焦到指定 ENU 坐标，缩放层级不变 */
+@@ -566,17 +578,28 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
+     }
+   }
+ 
++  /**
++   * 阴影贴图按尺寸缓存：切档只换 render target 引用，不重新分配显存。
++   * 三种尺寸在预热阶段各自渲染一帧建好，真机切档不会再出现 500ms 的分配尖峰。
++   */
++  const shadowMapCache = new Map<number, NonNullable<THREE.LightShadow['map']>>();
++
++  function setShadowMapSize(size: number): void {
++    const currentSize = sun.shadow.mapSize.x;
++    if (currentSize !== size) {
++      if (sun.shadow.map) shadowMapCache.set(currentSize, sun.shadow.map);
++      sun.shadow.mapSize.set(size, size);
++      sun.shadow.map = shadowMapCache.get(size) ?? null;
++    }
++    renderer.shadowMap.needsUpdate = true;
++  }
++
+   function applyQuality(profile: QualityProfile): void {
+     currentProfile = profile;
+     renderer.setPixelRatio(resolveDpr(profile.tier, globalThis.devicePixelRatio));
+ 
+     sun.castShadow = profile.shadowEnabled;
+-    if (sun.shadow.mapSize.x !== profile.shadowMapSize) {
+-      sun.shadow.mapSize.set(profile.shadowMapSize, profile.shadowMapSize);
+-      sun.shadow.map?.dispose();
+-      sun.shadow.map = null;
+-      renderer.shadowMap.needsUpdate = true;
+-    }
++    setShadowMapSize(profile.shadowMapSize);
+     sun.shadow.radius = profile.shadowRadius;
+ 
+     // 窗格：high/mid 用程序化窗格，low 退化成顶点色 + 单层暗窗带（不重编译 shader）
+@@ -595,6 +618,33 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
+     markShadowDirty();
+   }
+ 
++  /**
++   * 冷启动预热：每个档位各走一遍 applyQuality → compileAsync → 静默渲染一帧。
++   * 作用是让首帧编译尖峰、阴影贴图分配、DPR 缓冲重建都发生在采集之前：
++   * 真机 run1 的首帧 966ms 就是这堆一次性开销挤在第一个采集帧里。
++   */
++  async function prewarm(profiles: readonly QualityProfile[]): Promise<PrewarmResult> {
++    const startedAt = performance.now();
++    const restore = currentProfile;
++
++    for (const profile of profiles) {
++      applyQuality(profile);
++      // KHR_parallel_shader_compile 可用时 compileAsync 会等到链接完成再 resolve
++      await renderer.compileAsync(scene, camera);
++      render();
++    }
++
++    if (restore) applyQuality(restore);
++    await renderer.compileAsync(scene, camera);
++    render();
++
++    return {
++      frames: profiles.length + 1,
++      elapsedMs: Math.round((performance.now() - startedAt) * 10) / 10,
++      tiers: profiles.map((profile) => profile.tier),
++    };
++  }
++
+   /* ----------------------- 相机边界 / 聚焦 / 投影 ----------------------- */
+ 
+   const viewport = { width: 1, height: 1 };
+@@ -773,6 +823,8 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
+     disposeObject(staticLines);
+     boxGeometry.dispose();
+     for (const material of buildingMaterials) material.dispose();
++    for (const map of shadowMapCache.values()) map.dispose();
++    shadowMapCache.clear();
+     parkMaterial.dispose();
+     staticLineMaterial.dispose();
+     renderer.dispose();
+@@ -791,6 +843,7 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
+     },
+     getTerrainStats: () => terrainStats,
+     setBuildings,
++    prewarm,
+     setParks(items) {
+       parksData = items;
+       rebuildParks();
+diff --git a/src/scene/terrainLodMesh.test.ts b/src/scene/terrainLodMesh.test.ts
+new file mode 100644
+index 0000000..f2592cd
+--- /dev/null
++++ b/src/scene/terrainLodMesh.test.ts
+@@ -0,0 +1,122 @@
++import * as THREE from 'three';
++import { describe, expect, it } from 'vitest';
++import { DEM_SCALE, type DemLevel } from '../assets/schema';
++import { TerrainField, type TerrainTile } from '../assets/terrain';
++import { createTerrainLodMesh } from './terrainLodMesh';
++
++const TILE_SIZE = 500;
++const NEAR_GRID = 33;
++const NEAR_SPACING = 15.625;
++const FAR_GRID = 17;
++const FAR_SPACING = 31.25;
++
++const expectedHeight = (east: number, north: number) => 100 + east * 0.01 + north * 0.02;
++
++function makeField(level: DemLevel, nodes: number, spacing: number): TerrainField {
++  const tiles: TerrainTile[] = [];
++  for (let row = 0; row < 2; row += 1) {
++    for (let col = 0; col < 2; col += 1) {
++      const originEast = -TILE_SIZE + col * TILE_SIZE;
++      const originNorth = TILE_SIZE - row * TILE_SIZE;
++      const heights = new Uint16Array(nodes * nodes);
++      for (let r = 0; r < nodes; r += 1) {
++        for (let c = 0; c < nodes; c += 1) {
++          const east = originEast + c * spacing;
++          const north = originNorth - r * spacing;
++          heights[r * nodes + c] = Math.round(expectedHeight(east, north) * DEM_SCALE);
++        }
++      }
++      tiles.push({
++        id: `t_${level}_${row}_${col}`,
++        level,
++        row,
++        col,
++        gridSize: nodes,
++        spacing,
++        originEast,
++        originNorth,
++        heights,
++        minHeight: 0,
++        maxHeight: 0,
++        byteLength: 32 + heights.length * 2,
++      });
++    }
++  }
++  return new TerrainField(tiles);
++}
++
++function buildMesh() {
++  const material = new THREE.MeshBasicMaterial();
++  const mesh = createTerrainLodMesh(
++    makeField('near', NEAR_GRID, NEAR_SPACING),
++    makeField('far', FAR_GRID, FAR_SPACING),
++    material,
++  );
++  const near = mesh.group.getObjectByName('terrain-near') as THREE.Mesh;
++  const far = mesh.group.getObjectByName('terrain-far') as THREE.Mesh;
++  return { mesh, near, far, material };
++}
++
++describe('地形 LOD 切档不重建几何', () => {
++  it('近 / 远两套几何在创建时就都建好，切档只改索引与可见性', () => {
++    const { mesh, near, far, material } = buildMesh();
++
++    const nearGeometry = near.geometry;
++    const farGeometry = far.geometry;
++    const nearPosition = nearGeometry.getAttribute('position');
++    const nearPositionArray = nearPosition.array;
++    const farPosition = farGeometry.getAttribute('position');
++    const nearIndex = nearGeometry.getIndex();
++    const farIndex = farGeometry.getIndex();
++
++    // 两套几何顶点都在：近档 4 块 × 33²、远档 4 块 × 17²
++    expect(nearPosition.count).toBe(4 * NEAR_GRID * NEAR_GRID);
++    expect(farPosition.count).toBe(4 * FAR_GRID * FAR_GRID);
++
++    // 近档调度一轮
++    mesh.update(new THREE.Vector3(0, 120, 0));
++
++    // low 档：强制远档
++    mesh.forceLevel('far');
++    const forced = mesh.update(new THREE.Vector3(0, 120, 0));
++    expect(forced.activeNear).toBe(0);
++    expect(forced.activeFar).toBe(4);
++    expect(near.visible).toBe(false);
++    expect(far.visible).toBe(true);
++
++    // 切档没有任何几何重建：对象、属性、底层数组引用全部不变
++    expect(near.geometry).toBe(nearGeometry);
++    expect(far.geometry).toBe(farGeometry);
++    expect(nearGeometry.getAttribute('position')).toBe(nearPosition);
++    expect(nearPosition.array).toBe(nearPositionArray);
++    expect(farGeometry.getAttribute('position')).toBe(farPosition);
++    expect(nearGeometry.getIndex()).toBe(nearIndex);
++    expect(farGeometry.getIndex()).toBe(farIndex);
++
++    // 切回 high：仍然复用同一批几何，只是重新写索引
++    mesh.forceLevel(null);
++    const restored = mesh.update(new THREE.Vector3(0, 120, 0));
++    expect(restored.activeNear + restored.activeFar).toBe(4);
++    expect(near.geometry).toBe(nearGeometry);
++    expect(far.geometry).toBe(farGeometry);
++    expect(nearGeometry.getIndex()).toBe(nearIndex);
++
++    mesh.dispose();
++    material.dispose();
++  });
++
++  it('强制远档后近档 drawRange 归零，远档覆盖全部瓦片', () => {
++    const { mesh, near, far, material } = buildMesh();
++
++    mesh.forceLevel('far');
++    mesh.update(new THREE.Vector3(600, 120, 600));
++
++    expect(near.geometry.drawRange.count).toBe(0);
++    expect(far.geometry.drawRange.count).toBeGreaterThan(0);
++    // 远档 4 块 × (17-1)² × 6 索引
++    expect(far.geometry.drawRange.count).toBe(4 * 16 * 16 * 6);
++
++    mesh.dispose();
++    material.dispose();
++  });
++});
+diff --git a/src/styles.css b/src/styles.css
+index 46e9f67..b07734b 100644
+--- a/src/styles.css
++++ b/src/styles.css
+@@ -40,6 +40,48 @@ body {
+   touch-action: none;
+ }
+ 
++/* 启动遮罩：资产加载 + 三档预热（compileAsync + 静默渲染）完成后才撤 */
++.boot-mask {
++  position: fixed;
++  inset: 0;
++  display: flex;
++  flex-direction: column;
++  align-items: center;
++  justify-content: center;
++  gap: 14px;
++  background: linear-gradient(180deg, #f4f7f4 0%, #e7ece7 100%);
++  color: #2f4a3c;
++  font-size: 12px;
++  letter-spacing: 0.04em;
++  z-index: 40;
++  transition: opacity 260ms ease;
++}
++
++html[data-app-ready='1'] .boot-mask {
++  opacity: 0;
++  visibility: hidden;
++  pointer-events: none;
++}
++
++.boot-mask__spinner {
++  width: 26px;
++  height: 26px;
++  border: 2px solid rgba(47, 125, 82, 0.22);
++  border-top-color: #2f7d52;
++  border-radius: 50%;
++  animation: boot-spin 900ms linear infinite;
++}
++
++.boot-mask__text {
++  font-variant-numeric: tabular-nums;
++}
++
++@keyframes boot-spin {
++  to {
++    transform: rotate(360deg);
++  }
++}
++
+ .hud {
+   position: absolute;
+   top: 16px;
+diff --git a/src/ui/benchPanel.ts b/src/ui/benchPanel.ts
+index b61b913..428a8e1 100644
+--- a/src/ui/benchPanel.ts
++++ b/src/ui/benchPanel.ts
+@@ -46,19 +46,49 @@ export function createBenchPanel(): BenchPanel {
+   }
+ 
+   function render(result: BenchResult): void {
++    const { raw, steady, warmup } = result.stats;
++    const over = result.budget.checks.filter((check) => !check.pass);
++    const changes =
++      result.downgrades.length === 0
++        ? '无'
++        : result.downgrades
++            .map(
++              (event) =>
++                `${event.source === 'manual' ? '手动' : '看门狗'} ${event.from}→${event.to}` +
++                (event.windowP95 === null ? '' : ` @${event.windowP95}ms`),
++            )
++            .join(' / ');
++
+     const rows: [string, string][] = [
+-      ['帧数', `${result.stats.frames}`],
+-      ['P50 / P95 / P99', `${result.stats.p50} / ${result.stats.p95} / ${result.stats.p99} ms`],
+-      ['最长帧', `${result.stats.max} ms`],
+-      ['>100ms 卡顿帧', `${result.stats.longFrames}`],
+-      ['平均 FPS', `${result.stats.avgFps}`],
+-      ['平均 draw call', `${result.rendererStats.avgDrawCalls}（峰值 ${result.rendererStats.maxDrawCalls}）`],
+-      ['平均三角形', `${result.rendererStats.avgTriangles}`],
++      ['帧数 raw / steady', `${raw.frames} / ${steady.frames}`],
++      ['P50 / P95 / P99（steady）', `${steady.p50} / ${steady.p95} / ${steady.p99} ms`],
++      ['P95 / P99（raw）', `${raw.p95} / ${raw.p99} ms`],
++      ['最长帧 raw / steady', `${raw.max} / ${steady.max} ms`],
++      ['>100ms 卡顿帧（steady）', `${steady.longFrames}`],
++      ['预热帧', `${warmup.frames} 帧 · 最长 ${warmup.maxFrameMs} ms`],
++      ['平均 FPS（steady）', `${steady.avgFps}`],
++      [
++        'draw call（steady）',
++        `${result.rendererStats.avgDrawCalls}（峰值 ${result.rendererStats.maxDrawCalls}）`,
++      ],
++      [
++        '三角形（steady）',
++        `${result.rendererStats.avgTriangles}（峰值 ${result.rendererStats.maxTriangles}）`,
++      ],
++      [
++        `预算（steady 峰值 · ${result.budget.tier}）`,
++        result.budget.pass ? '全部通过' : `超限：${over.map((c) => c.label).join(' / ')}`,
++      ],
+       ['JS heap', result.heapUsedMB === null ? '不可用' : `${result.heapUsedMB} MB`],
+       ['GPU', `${result.gpu.vendor} · ${result.gpu.renderer}`],
++      [
++        '画布 / DPR',
++        `${result.viewport.width}×${result.viewport.height} · canvas ${result.viewport.canvasWidth}×${result.viewport.canvasHeight} · DPR ${result.devicePixelRatio}→${result.viewport.renderPixelRatio}`,
++      ],
+       ['首屏可交互', result.firstInteractiveMs === null ? '—' : `${result.firstInteractiveMs} ms`],
+-      ['档位', `${result.tier} → ${result.tierAtEnd}`],
+-      ['降档次数', `${result.downgrades.length}`],
++      ['预热耗时', `${result.prewarmMs} ms`],
++      ['档位', `${result.tierAtStart} → ${result.tierAtEnd}`],
++      ['切档事件', changes],
+     ];
+     if (metricsEl) {
+       metricsEl.textContent = '';
+@@ -70,10 +100,7 @@ export function createBenchPanel(): BenchPanel {
+         metricsEl.append(dt, dd);
+       }
+     }
+-    if (noteEl) {
+-      noteEl.textContent =
+-        'SwiftShader / 无头浏览器数字只用于回归对比，不能作为真机验收依据。';
+-    }
++    if (noteEl) noteEl.textContent = result.note;
+     stateEl && (stateEl.textContent = '完成');
+     copyButton && (copyButton.disabled = false);
+     downloadButton && (downloadButton.disabled = false);
+@@ -103,7 +130,7 @@ export function createBenchPanel(): BenchPanel {
+     const url = URL.createObjectURL(blob);
+     const anchor = document.createElement('a');
+     anchor.href = url;
+-    anchor.download = `m0-bench-${result.tier}-${Date.now()}.json`;
++    anchor.download = `m0-bench-${result.tierAtStart}-${Date.now()}.json`;
+     anchor.click();
+     setTimeout(() => URL.revokeObjectURL(url), 2000);
+   }
+diff --git a/tests/smoke.spec.ts b/tests/smoke.spec.ts
+index 559841a..e617d95 100644
+--- a/tests/smoke.spec.ts
++++ b/tests/smoke.spec.ts
+@@ -24,6 +24,12 @@ test('M0 冒烟：拖拽 10s、切一次 quality tier、无 console error', asyn
+     timeout: 60_000,
+   });
+ 
++  // 启动遮罩（资产 + 三档预热）在 ready 之后必须撤掉
++  await expect(page.locator('#boot-mask')).toBeHidden();
++  expect(
++    await page.evaluate(() => document.documentElement.dataset.appReady),
++  ).toBe('1');
++
+   const startProfile = await page.evaluate(() => window.__PERF_API__!.getQualityProfile());
+   expect(startProfile.tier).toBe('high');
+   expect(startProfile.shadowMapSize).toBe(2048);
+@@ -285,40 +291,69 @@ test('M0 标签层 / 神农城详情卡 / 地形 LOD / 相机边界', async ({ p
+   expect(consoleErrors).toEqual([]);
+ });
+ 
+-test('基准模式短跑：?bench=1&seconds=3 生成完整 JSON', async ({ page }) => {
++test('基准模式短跑：?bench=1&seconds=3 生成 raw / steady 双统计', async ({ page }) => {
+   const consoleErrors: string[] = [];
+   page.on('console', (message) => {
+     if (message.type() === 'error') consoleErrors.push(message.text());
+   });
+ 
+-  await page.goto('/?bench=1&seconds=3&tier=high');
++  // 沙箱没有 GPU，帧率很低，用 ?warmup=2 缩短预热窗口，保证 steady 也有样本
++  await page.goto('/?bench=1&seconds=3&tier=high&warmup=2');
+   await page.waitForFunction(() => window.__PERF_API__?.ready === true, undefined, {
+-    timeout: 60_000,
++    timeout: 120_000,
+   });
+ 
+   const result = await page
+     .waitForFunction(() => window.__PERF_API__?.getBenchResult() ?? null, undefined, {
+-      timeout: 120_000,
++      timeout: 180_000,
+     })
+     .then((handle) => handle.jsonValue());
+ 
+   if (!result) throw new Error('基准结果为空');
+-  expect(result.version).toBe('m0-bench-1');
+-  expect(result.stats.frames).toBeGreaterThan(0);
++  expect(result.version).toBe('m0-bench-2');
++  expect(result.stats.raw.frames).toBeGreaterThan(0);
++  expect(result.stats.steady.frames).toBeGreaterThan(0);
++  expect(result.stats.warmup.frames).toBeGreaterThanOrEqual(2);
++
+   const numericKeys = ['p50', 'p95', 'p99', 'max', 'avg', 'avgFps', 'longFrames'] as const;
+   for (const key of numericKeys) {
+-    expect(typeof result.stats[key]).toBe('number');
+-    expect(Number.isNaN(result.stats[key])).toBe(false);
++    expect(typeof result.stats.steady[key]).toBe('number');
++    expect(Number.isNaN(result.stats.steady[key])).toBe(false);
+   }
+-  expect(result.stats.p50).toBeLessThanOrEqual(result.stats.p95);
+-  expect(result.stats.p95).toBeLessThanOrEqual(result.stats.p99);
+-  expect(result.stats.p99).toBeLessThanOrEqual(result.stats.max);
+-  expect(result.framesMs.length).toBe(result.stats.frames);
++  expect(result.stats.steady.p50).toBeLessThanOrEqual(result.stats.steady.p95);
++  expect(result.stats.steady.p95).toBeLessThanOrEqual(result.stats.steady.p99);
++  expect(result.stats.steady.p99).toBeLessThanOrEqual(result.stats.steady.max);
++  // steady 不会比 raw 更差：raw 含预热尖峰
++  expect(result.stats.steady.max).toBeLessThanOrEqual(result.stats.raw.max);
++  expect(result.stats.raw.frames).toBe(result.framesMs.length);
++  expect(result.framesTier.length).toBe(result.framesMs.length);
++
+   expect(result.rendererStats.avgDrawCalls).toBeGreaterThan(0);
+   expect(result.rendererStats.avgTriangles).toBeGreaterThan(0);
++  expect(result.rendererStatsRaw.avgDrawCalls).toBeGreaterThan(0);
++  expect(Array.isArray(result.budget.checks)).toBe(true);
++  expect(result.budget.tier).toBe('high');
++  expect(typeof result.budget.pass).toBe('boolean');
++  expect(typeof result.softwareRasterizer).toBe('boolean');
++
+   expect(result.gpu.renderer.length).toBeGreaterThan(0);
+   expect(result.gpu.vendor.length).toBeGreaterThan(0);
++  // note 来自实际 renderer，不再是写死的 SwiftShader 文案
++  expect(result.note).toContain(result.gpu.renderer);
++
++  expect(result.tierAtStart).toBe('high');
++  expect(result.tierAtEnd).toBe('high');
++  expect(result.tier).toBe('high');
+   expect(Array.isArray(result.downgrades)).toBe(true);
++  expect(result.prewarmMs).toBeGreaterThanOrEqual(0);
++
++  // 画布 / DPR 字段齐全（没有 GPU 的沙箱也能对上 canvas 尺寸）
++  expect(result.viewport.width).toBeGreaterThan(0);
++  expect(result.viewport.height).toBeGreaterThan(0);
++  expect(result.viewport.canvasWidth).toBeGreaterThanOrEqual(result.viewport.width);
++  expect(result.viewport.renderPixelRatio).toBeGreaterThan(0);
++  expect(result.devicePixelRatio).toBeGreaterThan(0);
++
+   expect(result.firstInteractiveMs).not.toBeNull();
+   expect(result.durationSeconds).toBe(3);
+   expect(result.poses).toBe(3);
+@@ -328,3 +363,37 @@ test('基准模式短跑：?bench=1&seconds=3 生成完整 JSON', async ({ page
+   await expect(page.locator('[data-bench="download"]')).toBeEnabled();
+   expect(consoleErrors).toEqual([]);
+ });
++
++test('基准模式：运行中手动切档写入 downgrades（source=manual）', async ({ page }) => {
++  const consoleErrors: string[] = [];
++  page.on('console', (message) => {
++    if (message.type() === 'error') consoleErrors.push(message.text());
++  });
++
++  await page.goto('/?bench=1&seconds=20&tier=high&warmup=1');
++  await page.waitForFunction(() => window.__PERF_API__?.isBenchRunning === true, undefined, {
++    timeout: 120_000,
++  });
++
++  await page.evaluate(() => window.__PERF_API__!.setQuality('mid'));
++
++  const result = await page
++    .waitForFunction(() => window.__PERF_API__?.getBenchResult() ?? null, undefined, {
++      timeout: 180_000,
++    })
++    .then((handle) => handle.jsonValue());
++
++  if (!result) throw new Error('基准结果为空');
++  expect(result.tierAtStart).toBe('high');
++  expect(result.tierAtEnd).toBe('mid');
++  expect(result.downgrades).toHaveLength(1);
++  expect(result.downgrades[0].source).toBe('manual');
++  expect(result.downgrades[0].from).toBe('high');
++  expect(result.downgrades[0].to).toBe('mid');
++  expect(result.framesTier).toContain('mid');
++  // 逐帧档位与帧序列等长
++  expect(result.framesTier.length).toBe(result.framesMs.length);
++  // 切档后那一帧不进 steady
++  expect(result.stats.steady.frames).toBeLessThan(result.stats.raw.frames);
++  expect(consoleErrors).toEqual([]);
++});
+-- 
+2.47.3
+

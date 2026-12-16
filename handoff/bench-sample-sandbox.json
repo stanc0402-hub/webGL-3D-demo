@@ -1,0 +1,133 @@
+{
+  "version": "m0-bench-2",
+  "startedAt": "2026-12-16T03:10:46.624Z",
+  "tier": "high",
+  "tierAtStart": "high",
+  "tierAtEnd": "mid",
+  "durationSeconds": 8,
+  "stats": {
+    "raw": {
+      "frames": 9,
+      "p50": 916.5,
+      "p95": 2116.7,
+      "p99": 2116.7,
+      "max": 2116.7,
+      "avg": 929.6,
+      "avgFps": 1.1,
+      "longFrames": 9
+    },
+    "steady": {
+      "frames": 7,
+      "p50": 950,
+      "p95": 2116.7,
+      "p99": 2116.7,
+      "max": 2116.7,
+      "avg": 1116.63,
+      "avgFps": 0.9,
+      "longFrames": 7
+    },
+    "warmup": {
+      "frames": 2,
+      "totalMs": 150.1,
+      "maxFrameMs": 399.9
+    }
+  },
+  "rendererStats": {
+    "avgDrawCalls": 20,
+    "maxDrawCalls": 23,
+    "avgTriangles": 60789,
+    "maxTriangles": 69667
+  },
+  "rendererStatsRaw": {
+    "avgDrawCalls": 20.4,
+    "maxDrawCalls": 23,
+    "avgTriangles": 63904,
+    "maxTriangles": 82007
+  },
+  "budget": {
+    "tier": "mid",
+    "drawCalls": 23,
+    "triangles": 69667,
+    "pass": true,
+    "checks": [
+      {
+        "id": "drawCalls",
+        "label": "draw call",
+        "actual": 23,
+        "limit": 30,
+        "unit": "",
+        "pass": true
+      },
+      {
+        "id": "triangles",
+        "label": "三角形",
+        "actual": 69667,
+        "limit": 500000,
+        "unit": "",
+        "pass": true
+      },
+      {
+        "id": "assets",
+        "label": "首屏资产",
+        "actual": 282116,
+        "limit": 1048576,
+        "unit": "B",
+        "pass": true
+      }
+    ]
+  },
+  "heapUsedMB": 25.7,
+  "gpu": {
+    "vendor": "Google Inc. (Google)",
+    "renderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)"
+  },
+  "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/157.0.0.0 Safari/537.36",
+  "hardwareConcurrency": 5,
+  "firstInteractiveMs": 9047.7,
+  "prewarmMs": 8196.3,
+  "downgrades": [
+    {
+      "source": "manual",
+      "atMs": 9238,
+      "from": "high",
+      "to": "mid",
+      "windowP95": null,
+      "windowIndex": null,
+      "budgetMs": null
+    }
+  ],
+  "assetsBytes": 282116,
+  "poses": 3,
+  "viewport": {
+    "width": 1440,
+    "height": 900,
+    "canvasWidth": 1440,
+    "canvasHeight": 900,
+    "renderPixelRatio": 1
+  },
+  "devicePixelRatio": 1,
+  "softwareRasterizer": true,
+  "note": "软件光栅（Google Inc. (Google) · ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)）：数字仅用于同环境回归对比，不能作为真机验收依据。",
+  "framesMs": [
+    150.1,
+    399.9,
+    2116.7,
+    1166.5,
+    1016.7,
+    950,
+    916.5,
+    883.4,
+    766.6
+  ],
+  "framesTier": [
+    "high",
+    "mid",
+    "mid",
+    "mid",
+    "mid",
+    "mid",
+    "mid",
+    "mid",
+    "mid"
+  ]
+}
