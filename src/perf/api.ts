@@ -1,4 +1,4 @@
-import type { AssetSummary, DemLevel } from '../assets/schema';
+import type { AssetSummary, BuildingRecord, DemLevel } from '../assets/schema';
 import type { QualityProfile, QualityTier } from '../quality/quality';
 import type { TerrainLodStats } from '../scene/terrainLodMesh';
 import type { LabelStats } from '../ui/labels';
@@ -21,7 +21,41 @@ export interface CameraSnapshot {
   raisedFromTerrain: boolean;
 }
 
-/** 脚本可读的完整快照：帧时间统计 + 质量档位 + 资产概况 + 标签 / LOD / 相机 */
+/** 拾取快照：耗时、选中建筑、高亮开关、飞行中是否禁用 */
+export interface PickSnapshot {
+  lastMs: number | null;
+  selectedId: number | null;
+  highlightEnabled: boolean;
+  disabled: boolean;
+}
+
+/** 飞到 POI 快照：目标 ENU + 上一次终点误差 */
+export interface FlightSnapshot {
+  active: boolean;
+  targetEast: number | null;
+  targetNorth: number | null;
+  lastErrorM: number | null;
+}
+
+/** POI 概况 */
+export interface PoiSnapshot {
+  total: number;
+  /** 有关联建筑、可被 3D 拾取命中的 POI 数量 */
+  mapped: number;
+  selectedId: string | null;
+}
+
+/** 脚本可读的 POI 轻量信息 */
+export interface PoiInfo {
+  id: string;
+  kind: 'landmark' | 'park' | 'bridge';
+  titleZh: string;
+  buildingId: number | null;
+  east: number;
+  north: number;
+}
+
+/** 脚本可读的完整快照：帧时间统计 + 质量档位 + 资产概况 + 标签 / LOD / 相机 + 拾取 / 飞行 */
 export interface PerfSnapshot extends PerfReport {
   tier: QualityTier;
   dpr: number;
@@ -32,7 +66,15 @@ export interface PerfSnapshot extends PerfReport {
   labels: LabelStats;
   lod: TerrainLodStats & { buildingLevel: DemLevel };
   camera: CameraSnapshot;
-  card: { open: boolean; lastOpenMs: number | null };
+  card: {
+    open: boolean;
+    lastOpenMs: number | null;
+    id: string | null;
+    kind: 'poi' | 'building' | null;
+  };
+  pick: PickSnapshot;
+  flight: FlightSnapshot;
+  poi: PoiSnapshot;
   /** 当前聚焦/开卡的标签 id */
   focus: string | null;
   ready: boolean;
@@ -53,6 +95,27 @@ export interface PerfApi {
   resetView(): void;
   /** QA / 评审截图：设置目标 ENU 坐标与缩放距离 */
   setView(east: number, north: number, distance: number): void;
+  /** 屏幕坐标拾取建筑（与真实点击同一条链路），返回记录下标并联动卡片 */
+  pickAt(clientX: number, clientY: number): number | null;
+  /** 只做拾取、不改卡片 / 高亮，供冒烟定位可点击像素 */
+  pickBuildingAt(clientX: number, clientY: number): number | null;
+  /** POI 轻量信息（含关联建筑下标） */
+  getPois(): PoiInfo[];
+  getBuildingRecord(buildingId: number): BuildingRecord | null;
+  /** ENU → 屏幕像素，冒烟用它定位可点击的建筑 */
+  projectToScreen(
+    east: number,
+    north: number,
+    height?: number,
+  ): { x: number; y: number; visible: boolean };
+  /** ENU 坐标处的地形高程（米），用于把点击点投到建筑中部 */
+  heightAt(east: number, north: number): number;
+  setHighlight(buildingId: number | null): void;
+  /** 返回切换后的开关状态 */
+  setHighlightEnabled(enabled: boolean): boolean;
+  isHighlightEnabled(): boolean;
+  flyTo(east: number, north: number, durationMs?: number): void;
+  isFlying(): boolean;
   /** 基准模式结果（?bench=1 采满后才有） */
   getBenchResult(): BenchResult | null;
   /** 基准是否还在采集 */

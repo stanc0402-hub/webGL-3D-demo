@@ -1,4 +1,5 @@
 import type { LoadedAssets } from '../assets/loadAssets';
+import type { Poi } from '../poi/pois';
 
 /**
  * DOM 标签层。
@@ -12,7 +13,7 @@ import type { LoadedAssets } from '../assets/loadAssets';
  *   权重排序每 250ms 重排一次，帧内只做屏幕 AABB 碰撞剔除。
  */
 
-export type LabelKind = 'landmark' | 'district' | 'park' | 'road';
+export type LabelKind = 'landmark' | 'district' | 'park' | 'bridge' | 'road';
 
 export type LabelLayerName = 'far' | 'mid' | 'near';
 
@@ -43,8 +44,8 @@ export interface LabelSpec {
 /** 各层允许出现的标签类型 */
 export const LABEL_LAYER_KINDS: Readonly<Record<LabelLayerName, readonly LabelKind[]>> = {
   far: ['landmark'],
-  mid: ['landmark', 'park'],
-  near: ['landmark', 'park', 'district', 'road'],
+  mid: ['landmark', 'park', 'bridge'],
+  near: ['landmark', 'park', 'bridge', 'district', 'road'],
 } as const;
 
 /** 像素/米阈值：低于 farMax 是远层，低于 midMax 是中层，否则近层 */
@@ -60,6 +61,7 @@ export const LABEL_RERANK_MS = 250;
 export const LABEL_BUCKET: Readonly<Record<LabelKind, number>> = {
   landmark: 4,
   park: 3,
+  bridge: 3,
   district: 2,
   road: 1,
 } as const;
@@ -194,12 +196,39 @@ function pathMidpoint(path: readonly number[]): { east: number; north: number } 
   return { east: path[index * 2], north: path[index * 2 + 1] };
 }
 
-/** 从真实资产派生全部标签候选（地标 1 + 公园 10 + 道路 + 片区 3） */
+/**
+ * 从真实资产派生全部标签候选（地标 1 + 公园 10 + 桥梁 + 道路 + 片区 3）。
+ *
+ * 传入 pois 时（M1），地标 / 公园 / 桥梁标签直接复用 POI 数据并带上详情，
+ * 近层点击才能开对应卡；不传 pois 时保持 M0 的轻量标签行为（单测 / 旧调用方）。
+ */
 export function buildLabelSpecs(
   assets: Pick<LoadedAssets, 'parks' | 'roads'>,
+  pois: readonly Poi[] = [],
 ): LabelSpec[] {
-  const specs: LabelSpec[] = [
-    {
+  const specs: LabelSpec[] = [];
+
+  if (pois.length > 0) {
+    for (const poi of pois) {
+      specs.push({
+        id: poi.id,
+        kind: poi.kind,
+        name: poi.titleZh,
+        east: poi.east,
+        north: poi.north,
+        bucket: LABEL_BUCKET[poi.kind],
+        // 桥梁与公园同桶，桥梁排前面（更少见、更值得先看到）
+        rank: poi.kind === 'bridge' ? 1 : 0,
+        detail: {
+          titleZh: poi.titleZh,
+          titleEn: poi.titleEn,
+          body: poi.body,
+          source: poi.source,
+        },
+      });
+    }
+  } else {
+    specs.push({
       id: LANDMARK_ID,
       kind: 'landmark',
       name: '神农城',
@@ -213,25 +242,28 @@ export function buildLabelSpecs(
         body: '以炎帝神农文化为主题的生态新城，含神农湖、神农塔与祭祀广场。M0 阶段使用程序化地形 + 真实路网 / 水系骨架，建筑为占位体块。',
         source: 'M0 数据集 ENU 原点（box_definition.json，27.8213698N / 113.1284767E）',
       },
-    },
-  ];
-
-  assets.parks.items.forEach((park, index) => {
-    const center = ringCentroid(park.ring ?? []);
-    specs.push({
-      id: `park-${index + 1}`,
-      kind: 'park',
-      name: park.name ?? `公园 ${index + 1}`,
-      east: center.east,
-      north: center.north,
-      bucket: LABEL_BUCKET.park,
-      rank: 0,
     });
-  });
+
+    assets.parks.items.forEach((park, index) => {
+      const center = ringCentroid(park.ring ?? []);
+      specs.push({
+        id: `park-${index + 1}`,
+        kind: 'park',
+        name: park.name ?? `公园 ${index + 1}`,
+        east: center.east,
+        north: center.north,
+        bucket: LABEL_BUCKET.park,
+        rank: 0,
+      });
+    });
+  }
 
   const seenRoads = new Set<string>();
+  // 桥已经作为 POI 标签出现，同名的道路标签不再重复
+  const poiNames = new Set(pois.map((poi) => poi.titleZh));
   for (const road of assets.roads.items) {
     if (!road.name) continue;
+    if (poiNames.has(road.name)) continue;
     const rank = ROAD_CLASS_RANK[road.class] ?? 0;
     if (rank < ROAD_MIN_CLASS_RANK) continue;
     if (seenRoads.has(road.name)) continue;
@@ -298,6 +330,7 @@ export interface LabelStats {
   visible: number;
   landmark: number;
   park: number;
+  bridge: number;
   road: number;
   district: number;
 }
@@ -470,6 +503,7 @@ export class LabelLayer {
       visible: this.visibleCount,
       landmark: 0,
       park: 0,
+      bridge: 0,
       road: 0,
       district: 0,
     };

@@ -1,7 +1,14 @@
 import { loadAssets, type LoadedAssets } from './assets/loadAssets';
-import type { AssetSummary, DemLevel } from './assets/schema';
+import {
+  BUILDING_FLAGS,
+  MATERIAL_LABELS,
+  type AssetSummary,
+  type BuildingRecord,
+  type DemLevel,
+} from './assets/schema';
 import { createEnuFrame } from './geo/enu';
 import { installPerfApi, type PerfApi, type PerfSnapshot } from './perf/api';
+import { buildPoiBuildingMap, buildPois, type Poi } from './poi/pois';
 import {
   BENCH_POSES,
   BenchTimeline,
@@ -141,6 +148,18 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
   // 详情卡经纬度换算使用数据集原点，与构建脚本保持一致
   const enuFrame = createEnuFrame(loaded.manifest.dataset.origin);
 
+  // M1 第一批 POI：神农城 + 10 个公园 + roads.json 里有名字的桥（120m 内有建筑才做拾取联动）
+  const pois = buildPois({
+    parks: loaded.parks,
+    roads: loaded.roads,
+    buildings: loaded.buildings.records,
+    frame: enuFrame,
+    heightAt: (x, z) => sceneBundle.heightAt(x, z),
+    landmarkBuildingId: sceneBundle.getLandmarkBuildingId(),
+  });
+  const poisById = new Map(pois.map((poi) => [poi.id, poi]));
+  const poiByBuildingId = buildPoiBuildingMap(pois);
+
   const labelRoot = document.querySelector<HTMLElement>('#label-layer');
   const cardRoot = document.querySelector<HTMLElement>('#detail-card');
   if (!labelRoot || !cardRoot) throw new Error('缺少标签层或详情卡容器');
@@ -150,39 +169,112 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
     projector: (east, north) => sceneBundle.projectToScreen(east, north),
     onSelect: (spec) => handleSelect(spec),
   });
-  labels.setSpecs(buildLabelSpecs(loaded));
+  labels.setSpecs(buildLabelSpecs(loaded, pois));
   labels.setCap(quality.tier === 'low' ? LABEL_CAP.low : LABEL_CAP.default);
 
   const card = createDetailCard(cardRoot);
   let activeLabelId: string | null = null;
 
+  function currentPoiId(): string | null {
+    return activeLabelId !== null && poisById.has(activeLabelId) ? activeLabelId : null;
+  }
+
   function closeAll(): void {
     card.close();
     sceneBundle.cancelFocus();
+    sceneBundle.cancelFlight();
+    sceneBundle.setHighlight(null);
     labels.setFocus(null);
     activeLabelId = null;
   }
 
   function focusLabel(spec: LabelSpec): void {
     card.close();
+    // 标签聚焦与 3D 高亮互斥
+    sceneBundle.setHighlight(null);
     sceneBundle.focusOn(spec.east, spec.north);
     labels.setFocus(spec.id);
     activeLabelId = spec.id;
   }
 
-  function openCard(spec: LabelSpec): void {
+  const POI_KIND_LABEL: Readonly<Record<Poi['kind'], string>> = {
+    landmark: 'POI · 地标',
+    park: 'POI · 公园',
+    bridge: 'POI · 桥梁',
+  };
+
+  function openPoiCard(poi: Poi): number {
+    // 卡片与聚焦互斥；飞行由 flyTo 负责，600ms 后落点误差写进快照
+    sceneBundle.cancelFocus();
+    labels.setFocus(null);
+
+    const elapsed = card.open({
+      id: poi.id,
+      mode: 'poi',
+      titleZh: poi.titleZh,
+      titleEn: poi.titleEn,
+      body: poi.body,
+      source: poi.source,
+      lat: poi.lat,
+      lon: poi.lon,
+      elevation: poi.elevation,
+      illustrationLabel: poi.illustrationLabel,
+      kindLabel: POI_KIND_LABEL[poi.kind],
+    });
+    sceneBundle.flyTo(poi.east, poi.north);
+    activeLabelId = poi.id;
+    return elapsed;
+  }
+
+  function openBuildingCard(buildingId: number, record: BuildingRecord): number {
+    const elevation = sceneBundle.heightAt(record.x, record.z);
+    const geo = enuFrame.fromScene({ x: record.x, y: elevation, z: record.z });
+    const isOsm = (record.flags & BUILDING_FLAGS.SOURCE_OSM) !== 0;
+    const material = MATERIAL_LABELS[record.materialId] ?? 'other';
+
+    sceneBundle.cancelFocus();
+    labels.setFocus(null);
+    activeLabelId = null;
+
+    return card.open({
+      id: `building-${buildingId}`,
+      mode: 'building',
+      titleZh: `建筑 #${buildingId}`,
+      titleEn: `Building #${buildingId}`,
+      body:
+        `普通建筑体块：${isOsm ? 'OSM 轮廓 AABB' : '程序化盒体'}，材质 ${material}。` +
+        '高度与占地来自 M0 建筑二进制记录，未接真实楼层 / 竣工资料。',
+      source: isOsm
+        ? 'OSM 建筑轮廓（buildings_filled.geojson）→ 32B 记录 AABB'
+        : '程序化占位体块（构建脚本生成）',
+      lat: geo.lat,
+      lon: geo.lon,
+      elevation,
+      kindLabel: '普通建筑',
+      heightM: record.height,
+      floors: Math.max(1, Math.round(record.height / 3.2)),
+      footprintM2: record.width * record.depth,
+      heightSource:
+        'buildings.bin height 字段（构建脚本取自 buildings_filled.geojson，缺省 6m）',
+    });
+  }
+
+  /** 旧调用方的兜底：有 detail 但不在 POI 表里的标签 */
+  function openSpecCard(spec: LabelSpec): void {
     if (!spec.detail) {
       focusLabel(spec);
       return;
     }
-    // 卡片与聚焦高亮互斥：开卡时清掉聚焦状态
     sceneBundle.cancelFocus();
+    sceneBundle.setHighlight(null);
     labels.setFocus(null);
 
     const elevation = sceneBundle.heightAt(spec.east, -spec.north);
     const geo = enuFrame.fromScene({ x: spec.east, y: elevation, z: -spec.north });
     card.open({
       ...spec.detail,
+      id: spec.id,
+      mode: 'poi',
       lat: geo.lat,
       lon: geo.lon,
       elevation,
@@ -191,16 +283,49 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
     activeLabelId = spec.id;
   }
 
+  /** 3D 拾取命中后统一入口：高亮 + 开 POI 卡 / 普通建筑卡 */
+  function selectBuilding(buildingId: number): void {
+    const record = sceneBundle.getBuildingRecord(buildingId);
+    if (!record) return;
+
+    // 3D 点选与标签聚焦互斥
+    labels.setFocus(null);
+    sceneBundle.setHighlight(buildingId);
+
+    const poi = poiByBuildingId.get(buildingId);
+    let openMs: number;
+    if (poi) {
+      openMs = openPoiCard(poi);
+    } else {
+      openMs = openBuildingCard(buildingId, record);
+    }
+
+    const pickMs = sceneBundle.getLastPickMs();
+    hud.setStatus(
+      `拾取建筑 #${buildingId}${poi ? ` · ${poi.titleZh}` : ' · 普通建筑'} · ` +
+        `${pickMs === null ? '—' : pickMs.toFixed(1)}ms · 开卡 ${openMs.toFixed(1)}ms`,
+    );
+  }
+
   function handleSelect(spec: LabelSpec): void {
     // 再点同一标签：取消聚焦 / 关卡
     if (activeLabelId === spec.id) {
       closeAll();
       return;
     }
-    // 远层/中层点击只聚焦，近层点击地标才开卡
-    if (labels.getLayer() === 'near' && spec.detail) {
-      openCard(spec);
-      return;
+    // 远层 / 中层点击只聚焦，近层点击才开卡
+    if (labels.getLayer() === 'near') {
+      const poi = poisById.get(spec.id);
+      if (poi) {
+        // 标签开卡不保留建筑高亮
+        sceneBundle.setHighlight(null);
+        openPoiCard(poi);
+        return;
+      }
+      if (spec.detail) {
+        openSpecCard(spec);
+        return;
+      }
     }
     focusLabel(spec);
   }
@@ -342,6 +467,10 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
       closeAll();
       sceneBundle.resetView();
     },
+    onToggleHighlight: () => {
+      sceneBundle.setHighlightEnabled(!sceneBundle.isHighlightEnabled());
+      hud.update(getSnapshot());
+    },
   });
 
   // 单一入口：按钮 / URL / 存储 / 脚本 API 都从这里重新应用档位
@@ -370,7 +499,7 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
   const resizeObserver = new ResizeObserver(() => sceneBundle.resize());
   resizeObserver.observe(canvas);
 
-  // 点击空白（非拖拽）取消聚焦 / 关卡
+  // 点击空白（非拖拽）清除选中；点中建筑开对应卡
   let pointerStart: { x: number; y: number } | null = null;
   const onPointerDown = (event: PointerEvent): void => {
     pointerStart = { x: event.clientX, y: event.clientY };
@@ -380,7 +509,15 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
     pointerStart = null;
     if (!start) return;
     if (Math.hypot(event.clientX - start.x, event.clientY - start.y) > 6) return;
-    closeAll();
+    // 飞行中拾取暂停：点击直接忽略，不误清当前卡片
+    if (sceneBundle.isFlying()) return;
+
+    const buildingId = sceneBundle.pickBuilding(event.clientX, event.clientY);
+    if (buildingId === null) {
+      closeAll();
+      return;
+    }
+    selectBuilding(buildingId);
   };
   const onKeyDown = (event: KeyboardEvent): void => {
     if (event.key === 'Escape') closeAll();
@@ -414,7 +551,24 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
         clamped: cameraState.clamped,
         raisedFromTerrain: cameraState.raisedFromTerrain,
       },
-      card: { open: card.isOpen(), lastOpenMs: card.getLastOpenMs() },
+      card: {
+        open: card.isOpen(),
+        lastOpenMs: card.getLastOpenMs(),
+        id: card.getCurrentId(),
+        kind: card.getCurrentMode(),
+      },
+      pick: {
+        lastMs: sceneBundle.getLastPickMs(),
+        selectedId: sceneBundle.getHighlight(),
+        highlightEnabled: sceneBundle.isHighlightEnabled(),
+        disabled: sceneBundle.isFlying(),
+      },
+      flight: sceneBundle.getFlightState(),
+      poi: {
+        total: pois.length,
+        mapped: poiByBuildingId.size,
+        selectedId: currentPoiId(),
+      },
       focus: activeLabelId,
       ready,
     };
@@ -499,6 +653,55 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
     setView(east: number, north: number, distance: number): void {
       closeAll();
       sceneBundle.setView(east, north, distance);
+    },
+    pickAt(clientX: number, clientY: number): number | null {
+      if (sceneBundle.isFlying()) return null;
+      const buildingId = sceneBundle.pickBuilding(clientX, clientY);
+      if (buildingId === null) {
+        closeAll();
+        return null;
+      }
+      selectBuilding(buildingId);
+      return buildingId;
+    },
+    pickBuildingAt(clientX: number, clientY: number): number | null {
+      return sceneBundle.pickBuilding(clientX, clientY);
+    },
+    getPois() {
+      return pois.map((poi) => ({
+        id: poi.id,
+        kind: poi.kind,
+        titleZh: poi.titleZh,
+        buildingId: poi.buildingId,
+        east: poi.east,
+        north: poi.north,
+      }));
+    },
+    getBuildingRecord(buildingId: number): BuildingRecord | null {
+      return sceneBundle.getBuildingRecord(buildingId);
+    },
+    projectToScreen(east: number, north: number, height?: number) {
+      return sceneBundle.projectToScreen(east, north, height);
+    },
+    heightAt(east: number, north: number): number {
+      return sceneBundle.heightAt(east, -north);
+    },
+    setHighlight(buildingId: number | null): void {
+      sceneBundle.setHighlight(buildingId);
+    },
+    setHighlightEnabled(enabled: boolean): boolean {
+      sceneBundle.setHighlightEnabled(enabled);
+      return sceneBundle.isHighlightEnabled();
+    },
+    isHighlightEnabled(): boolean {
+      return sceneBundle.isHighlightEnabled();
+    },
+    flyTo(east: number, north: number, durationMs?: number): void {
+      closeAll();
+      sceneBundle.flyTo(east, north, durationMs);
+    },
+    isFlying(): boolean {
+      return sceneBundle.isFlying();
     },
     getBenchResult(): BenchResult | null {
       return benchResult;

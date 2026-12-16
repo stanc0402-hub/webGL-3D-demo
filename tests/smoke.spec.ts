@@ -144,6 +144,7 @@ test('M0 标签层 / 神农城详情卡 / 地形 LOD / 相机边界', async ({ p
   );
 
   const initial = await page.evaluate(() => window.__PERF_API__!.getReport());
+  const canvas = page.locator('#scene-canvas');
   console.log('[smoke] 近层标签', {
     layer: initial.labels.layer,
     visible: initial.labels.visible,
@@ -198,11 +199,13 @@ test('M0 标签层 / 神农城详情卡 / 地形 LOD / 相机边界', async ({ p
   expect((await page.evaluate(() => window.__PERF_API__!.getReport())).card.open).toBe(false);
 
   // 缩到远层：标签收敛为 1 个地标，公园/道路/片区全部淡出
-  await page.mouse.move(720, 450);
-  for (let i = 0; i < 14; i += 1) {
-    await page.mouse.wheel(0, 600);
-    await page.waitForTimeout(60);
-  }
+  // 缩到远层：标签收敛为 1 个地标，公园 / 桥梁 / 道路 / 片区全部淡出。
+  // 直接向 canvas 派发 wheel，避免缩放后标签胶囊移到光标下方吞掉滚轮事件。
+  await canvas.evaluate((element) => {
+    for (let i = 0; i < 24; i += 1) {
+      element.dispatchEvent(new WheelEvent('wheel', { deltaY: 600, bubbles: true, cancelable: true }));
+    }
+  });
   await page.waitForFunction(
     () => window.__PERF_API__?.getReport().labels.layer === 'far',
     undefined,
@@ -225,6 +228,14 @@ test('M0 标签层 / 神农城详情卡 / 地形 LOD / 相机边界', async ({ p
   expect(far.labels.park).toBe(0);
   expect(far.labels.road).toBe(0);
   expect(far.labels.district).toBe(0);
+
+  // 远层点标签只聚焦、不开卡，且不产生 3D 高亮（标签与拾取互斥）
+  await page.locator('[data-label-id="landmark-shennongcheng"] .label__capsule').click();
+  await page.waitForTimeout(300);
+  const focusedOnly = await page.evaluate(() => window.__PERF_API__!.getReport());
+  expect(focusedOnly.card.open).toBe(false);
+  expect(focusedOnly.focus).toBe('landmark-shennongcheng');
+  expect(focusedOnly.pick.selectedId).toBeNull();
 
   // 复位视角
   await page.locator('#view-reset').click();
@@ -395,5 +406,266 @@ test('基准模式：运行中手动切档写入 downgrades（source=manual）',
   expect(result.framesTier.length).toBe(result.framesMs.length);
   // 切档后那一帧不进 steady
   expect(result.stats.steady.frames).toBeLessThan(result.stats.raw.frames);
+  expect(consoleErrors).toEqual([]);
+});
+
+test('M1 拾取闭环：3D 高亮 / POI 开卡 / 飞到 POI / 连续 20 次切换', async ({ page }) => {
+  const consoleErrors: string[] = [];
+  page.on('console', (message) => {
+    if (message.type() === 'error') consoleErrors.push(`console.error: ${message.text()}`);
+  });
+  page.on('pageerror', (error) => {
+    consoleErrors.push(`pageerror: ${error.message}`);
+  });
+
+  await page.goto('/?quality=high');
+  await page.waitForFunction(() => window.__PERF_API__?.ready === true, undefined, {
+    timeout: 60_000,
+  });
+  await page.waitForFunction(
+    () => (window.__PERF_API__?.getPois().length ?? 0) === 13,
+    undefined,
+    { timeout: 20_000 },
+  );
+
+  const pois = await page.evaluate(() => window.__PERF_API__!.getPois());
+  expect(pois).toHaveLength(13);
+  expect(pois.filter((poi) => poi.kind === 'park')).toHaveLength(10);
+  expect(pois.filter((poi) => poi.kind === 'bridge').map((poi) => poi.titleZh)).toEqual([
+    '株洲大桥',
+    '天元大桥',
+  ]);
+
+  const mapped = pois.filter((poi) => poi.buildingId !== null);
+  console.log('[smoke] POI 概览', {
+    total: pois.length,
+    mapped: mapped.length,
+    parks: pois.filter((poi) => poi.kind === 'park').length,
+    bridges: pois.filter((poi) => poi.kind === 'bridge').length,
+  });
+  expect(mapped.length).toBeGreaterThanOrEqual(8);
+
+  const landmark = pois.find((poi) => poi.kind === 'landmark');
+  expect(landmark).toBeTruthy();
+  if (!landmark || landmark.buildingId === null) throw new Error('神农城没有关联建筑');
+
+  // 扫出一个真正命中地标建筑的像素（只拾取，不改卡片 / 高亮）
+  const poiSpot = await page.evaluate(
+    ({ buildingId }) => {
+      const api = window.__PERF_API__!;
+      const record = api.getBuildingRecord(buildingId);
+      if (!record) return null;
+      const base = api.heightAt(record.x, -record.z);
+      const center = api.projectToScreen(record.x, -record.z, base + record.height * 0.5);
+      for (let dy = -120; dy <= 120; dy += 8) {
+        for (let dx = -45; dx <= 45; dx += 5) {
+          const x = center.x + dx;
+          const y = center.y + dy;
+          if (x < 4 || y < 4 || x > 1436 || y > 896) continue;
+          // 必须能真正点到 canvas（避开 HUD / 卡片 / 标签胶囊）
+          if (document.elementFromPoint(x, y)?.id !== 'scene-canvas') continue;
+          if (api.pickBuildingAt(x, y) === buildingId) return { x, y };
+        }
+      }
+      return null;
+    },
+    { buildingId: landmark.buildingId },
+  );
+  expect(poiSpot).not.toBeNull();
+  if (!poiSpot) return;
+
+  // 真实鼠标点击：3D 点 POI 建筑 → 高亮 + POI 卡 + 起飞
+  await page.mouse.click(poiSpot.x, poiSpot.y);
+  await expect(page.locator('#detail-card')).toBeVisible();
+
+  const opened = await page.evaluate(() => window.__PERF_API__!.getReport());
+  console.log('[smoke] 3D 点 POI', {
+    card: opened.card,
+    pick: opened.pick,
+    flight: opened.flight,
+    target: [opened.camera.targetX.toFixed(1), opened.camera.targetZ.toFixed(1)],
+  });
+  expect(opened.card.open).toBe(true);
+  expect(opened.card.kind).toBe('poi');
+  expect(opened.card.id).toBe(landmark.id);
+  expect(opened.card.lastOpenMs ?? 999).toBeLessThanOrEqual(150);
+  expect(opened.pick.selectedId).toBe(landmark.buildingId);
+  expect(opened.pick.highlightEnabled).toBe(true);
+  expect(opened.pick.lastMs ?? 999).toBeLessThanOrEqual(8);
+  expect(opened.poi.selectedId).toBe(landmark.id);
+
+  await expect(page.locator('#detail-card [data-card-field="location"]')).toContainText('°');
+  await expect(page.locator('#detail-card .card__media-badge')).toHaveText('AI 示意插画占位');
+
+  // 飞到 POI 后：终点误差 ≤5m，相机目标与 POI 坐标一致
+  await page.waitForFunction(
+    () => window.__PERF_API__!.getReport().flight.active === false,
+    undefined,
+    { timeout: 15_000 },
+  );
+  await page.waitForTimeout(150);
+  const flown = await page.evaluate(() => window.__PERF_API__!.getReport());
+  console.log('[smoke] 飞到 POI', {
+    flight: flown.flight,
+    target: [flown.camera.targetX.toFixed(1), flown.camera.targetZ.toFixed(1)],
+  });
+  expect(flown.flight.lastErrorM).not.toBeNull();
+  expect(flown.flight.lastErrorM ?? 999).toBeLessThanOrEqual(5);
+  expect(Math.abs(flown.camera.targetX - landmark.east)).toBeLessThanOrEqual(5);
+  expect(Math.abs(flown.camera.targetZ + landmark.north)).toBeLessThanOrEqual(5);
+
+  await page.screenshot({ path: resolve(OUT_DIR, 'm1-pick.png') });
+
+  // 飞行中禁用拾取，结束后恢复
+  const guard = await page.evaluate(
+    ({ east, north }) => {
+      const api = window.__PERF_API__!;
+      api.flyTo(east, north);
+      return { flying: api.isFlying(), picked: api.pickAt(720, 450) };
+    },
+    { east: landmark.east, north: landmark.north },
+  );
+  expect(guard.flying).toBe(true);
+  expect(guard.picked).toBeNull();
+  await page.waitForFunction(() => window.__PERF_API__!.isFlying() === false, undefined, {
+    timeout: 15_000,
+  });
+
+  // 高亮开关：关闭后选中不丢，再开恢复
+  const off = await page.evaluate(() => window.__PERF_API__!.setHighlightEnabled(false));
+  expect(off).toBe(false);
+  const disabled = await page.evaluate(() => window.__PERF_API__!.getReport());
+  expect(disabled.pick.highlightEnabled).toBe(false);
+  await page.evaluate(() => window.__PERF_API__!.setHighlightEnabled(true));
+
+  // 定位可点击的 POI 像素 + 普通建筑像素（只拾取，不改状态）
+  const spots = await page.evaluate(
+    ({ poiBuildingId }) => {
+      const api = window.__PERF_API__!;
+
+      const findHit = (buildingId: number) => {
+        const record = api.getBuildingRecord(buildingId);
+        if (!record) return null;
+        const base = api.heightAt(record.x, -record.z);
+        const center = api.projectToScreen(record.x, -record.z, base + record.height * 0.5);
+        for (let dy = -120; dy <= 120; dy += 6) {
+          for (let dx = -45; dx <= 45; dx += 5) {
+            const x = center.x + dx;
+            const y = center.y + dy;
+            if (x < 4 || y < 4 || x > 1436 || y > 896) continue;
+            if (document.elementFromPoint(x, y)?.id !== 'scene-canvas') continue;
+            if (api.pickBuildingAt(x, y) === buildingId) return { x, y, buildingId };
+          }
+        }
+        return null;
+      };
+
+      const poi = findHit(poiBuildingId);
+      const poiIds = new Set(
+        api
+          .getPois()
+          .map((item) => item.buildingId)
+          .filter((value): value is number => value !== null),
+      );
+
+      let ordinary: { x: number; y: number; buildingId: number } | null = null;
+      for (let id = 0; id < 1800 && !ordinary; id += 1) {
+        if (poiIds.has(id)) continue;
+        const record = api.getBuildingRecord(id);
+        if (!record || record.height < 8) continue;
+        const base = api.heightAt(record.x, -record.z);
+        const center = api.projectToScreen(record.x, -record.z, base + record.height * 0.5);
+        if (
+          !center.visible ||
+          center.x < 320 ||
+          center.x > 1080 ||
+          center.y < 110 ||
+          center.y > 860
+        ) {
+          continue;
+        }
+        for (let dy = -15; dy <= 15 && !ordinary; dy += 5) {
+          for (let dx = -15; dx <= 15; dx += 5) {
+            const x = center.x + dx;
+            const y = center.y + dy;
+            if (document.elementFromPoint(x, y)?.id !== 'scene-canvas') continue;
+            if (api.pickBuildingAt(x, y) === id) {
+              ordinary = { x, y, buildingId: id };
+              break;
+            }
+          }
+        }
+      }
+
+      return { poi, ordinary };
+    },
+    { poiBuildingId: landmark.buildingId },
+  );
+  expect(spots.poi).not.toBeNull();
+  expect(spots.ordinary).not.toBeNull();
+  if (!spots.poi || !spots.ordinary) return;
+  const ordinarySpot = spots.ordinary;
+
+  // 普通建筑卡：高度 / 层数 / 占地 / 几何来源 / 高度来源
+  await page.mouse.click(ordinarySpot.x, ordinarySpot.y);
+  await expect
+    .poll(() => page.evaluate(() => window.__PERF_API__!.getReport().card.id), {
+      timeout: 10_000,
+    })
+    .toBe(`building-${ordinarySpot.buildingId}`);
+
+  const buildingCard = await page.evaluate(() => window.__PERF_API__!.getReport());
+  console.log('[smoke] 普通建筑卡', {
+    card: buildingCard.card,
+    pick: buildingCard.pick,
+    building: ordinarySpot.buildingId,
+  });
+  expect(buildingCard.card.kind).toBe('building');
+  expect(buildingCard.pick.selectedId).toBe(ordinarySpot.buildingId);
+  expect(buildingCard.card.lastOpenMs ?? 999).toBeLessThanOrEqual(150);
+  for (const field of ['height', 'floors', 'footprint', 'heightSource']) {
+    await expect(page.locator(`#detail-card [data-card-field="${field}"]`)).toBeVisible();
+  }
+  await expect(page.locator('#detail-card [data-card-field="height"]')).toContainText('m');
+  await expect(page.locator('#detail-card [data-card-field="floors"]')).toContainText('层');
+  await expect(page.locator('#detail-card [data-card-field="footprint"]')).toContainText('m²');
+
+  // 连续 20 次切换：POI ↔ 普通建筑，卡片 id / 类型 / 高亮每次都对
+  for (let round = 0; round < 10; round += 1) {
+    await page.mouse.click(spots.poi.x, spots.poi.y);
+    await expect
+      .poll(() => page.evaluate(() => window.__PERF_API__!.getReport().card.id), {
+        timeout: 10_000,
+      })
+      .toBe(landmark.id);
+    let report = await page.evaluate(() => window.__PERF_API__!.getReport());
+    expect(report.card.kind).toBe('poi');
+    expect(report.pick.selectedId).toBe(landmark.buildingId);
+    expect(report.card.lastOpenMs ?? 999).toBeLessThanOrEqual(150);
+
+    // 飞行中禁用拾取，等结束后再切普通建筑
+    await page.waitForFunction(() => window.__PERF_API__!.isFlying() === false, undefined, {
+      timeout: 15_000,
+    });
+
+    await page.mouse.click(ordinarySpot.x, ordinarySpot.y);
+    await expect
+      .poll(() => page.evaluate(() => window.__PERF_API__!.getReport().card.id), {
+        timeout: 10_000,
+      })
+      .toBe(`building-${ordinarySpot.buildingId}`);
+    report = await page.evaluate(() => window.__PERF_API__!.getReport());
+    expect(report.card.kind).toBe('building');
+    expect(report.pick.selectedId).toBe(ordinarySpot.buildingId);
+    expect(report.card.lastOpenMs ?? 999).toBeLessThanOrEqual(150);
+  }
+
+  // ESC 清理：卡片、聚焦、高亮全部复位
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#detail-card')).toBeHidden();
+  const cleared = await page.evaluate(() => window.__PERF_API__!.getReport());
+  expect(cleared.card.open).toBe(false);
+  expect(cleared.pick.selectedId).toBeNull();
+
   expect(consoleErrors).toEqual([]);
 });

@@ -283,6 +283,15 @@ html[data-app-ready='1'] .boot-mask {
   border-color: rgba(47, 125, 82, 0.4);
 }
 
+.label[data-kind='bridge'] .label__capsule {
+  border-color: rgba(74, 127, 165, 0.55);
+  color: #2f5d7d;
+}
+
+.label[data-kind='bridge'] .label__dot {
+  background: #4a7fa5;
+}
+
 .label[data-kind='district'] .label__capsule {
   border-color: rgba(180, 83, 9, 0.35);
   color: #96601a;
@@ -416,6 +425,15 @@ html[data-app-ready='1'] .boot-mask {
 .card__meta dd {
   margin: 0;
   word-break: break-all;
+}
+
+.card__meta dt[hidden],
+.card__meta dd[hidden] {
+  display: none;
+}
+
+.card[data-card-kind='building'] .card__title {
+  color: #35506b;
 }
 
 /* ---------------- 基准模式面板 ---------------- */
