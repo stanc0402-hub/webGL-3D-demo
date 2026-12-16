@@ -1,19 +1,21 @@
 import {
+  BUILDING_FLAGS,
   BUILDING_RECORD_BYTES,
   DEM_GRID_SIZE,
   DEM_HEADER_BYTES,
   DEM_MAGIC,
+  DEM_SCALE,
+  DEM_VERSION,
   demLevelFromCode,
   type BuildingChunk,
   type BuildingRecord,
   type DemTile,
 } from './schema';
 
-const DEM_VERSION = 1;
-/** 小端序读取，与 schema 约定一致 */
+/** 小端序，与 schema 约定一致 */
 const LITTLE_ENDIAN = true;
 
-/** 解析建筑 .bin：N 条定长 32 字节记录 */
+/** 解析 buildings.bin：N 条定长 32 字节记录 */
 export function parseBuildings(buffer: ArrayBuffer): BuildingChunk {
   if (buffer.byteLength % BUILDING_RECORD_BYTES !== 0) {
     throw new Error(
@@ -24,6 +26,8 @@ export function parseBuildings(buffer: ArrayBuffer): BuildingChunk {
   const count = buffer.byteLength / BUILDING_RECORD_BYTES;
   const view = new DataView(buffer);
   const records: BuildingRecord[] = new Array(count);
+  const byMaterial: number[] = [];
+  let osmCount = 0;
 
   for (let i = 0; i < count; i += 1) {
     const base = i * BUILDING_RECORD_BYTES;
@@ -50,12 +54,18 @@ export function parseBuildings(buffer: ArrayBuffer): BuildingChunk {
     }
 
     records[i] = record;
+    byMaterial[record.materialId] = (byMaterial[record.materialId] ?? 0) + 1;
+    if ((record.flags & BUILDING_FLAGS.SOURCE_OSM) !== 0) osmCount += 1;
   }
 
-  return { count, records, byteLength: buffer.byteLength };
+  for (let i = 0; i < byMaterial.length; i += 1) {
+    if (byMaterial[i] === undefined) byMaterial[i] = 0;
+  }
+
+  return { count, records, byteLength: buffer.byteLength, byMaterial, osmCount };
 }
 
-/** 解析 DEM 瓦片：32 字节头 + gridSize² 个 f32 高程 */
+/** 解析 DEM 瓦片：32 字节头 + gridSize² 个 uint16（0.1m 量化） */
 export function parseDemTile(buffer: ArrayBuffer): DemTile {
   if (buffer.byteLength < DEM_HEADER_BYTES) {
     throw new Error(`DEM 数据仅 ${buffer.byteLength}B，不足 ${DEM_HEADER_BYTES}B 头部`);
@@ -85,23 +95,21 @@ export function parseDemTile(buffer: ArrayBuffer): DemTile {
     throw new Error(`DEM sampleCount=${sampleCount}，期望 ${gridSize * gridSize}`);
   }
 
-  const expectedBytes = DEM_HEADER_BYTES + sampleCount * 4;
+  const expectedBytes = DEM_HEADER_BYTES + sampleCount * 2;
   if (buffer.byteLength < expectedBytes) {
     throw new Error(`DEM 数据截断：${buffer.byteLength}B，期望至少 ${expectedBytes}B`);
   }
 
-  const heights = new Float32Array(sampleCount);
+  const heights = new Uint16Array(sampleCount);
   let minHeight = Number.POSITIVE_INFINITY;
   let maxHeight = Number.NEGATIVE_INFINITY;
 
   for (let i = 0; i < sampleCount; i += 1) {
-    const value = view.getFloat32(DEM_HEADER_BYTES + i * 4, LITTLE_ENDIAN);
-    if (!Number.isFinite(value)) {
-      throw new Error(`DEM 采样点 #${i} 含非法高程值`);
-    }
-    heights[i] = value;
-    if (value < minHeight) minHeight = value;
-    if (value > maxHeight) maxHeight = value;
+    const raw = view.getUint16(DEM_HEADER_BYTES + i * 2, LITTLE_ENDIAN);
+    heights[i] = raw;
+    const meters = raw / DEM_SCALE;
+    if (meters < minHeight) minHeight = meters;
+    if (meters > maxHeight) maxHeight = meters;
   }
 
   return {

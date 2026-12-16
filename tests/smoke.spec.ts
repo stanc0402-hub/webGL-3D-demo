@@ -21,7 +21,7 @@ test('M0 冒烟：拖拽 10s、切一次 quality tier、无 console error', asyn
   // 用 URL 参数进入 high 档，同时验证档位读取入口
   await page.goto('/?quality=high');
   await page.waitForFunction(() => window.__PERF_API__?.ready === true, undefined, {
-    timeout: 30_000,
+    timeout: 60_000,
   });
 
   const startProfile = await page.evaluate(() => window.__PERF_API__!.getQualityProfile());
@@ -52,7 +52,7 @@ test('M0 冒烟：拖拽 10s、切一次 quality tier、无 console error', asyn
   await page.mouse.up();
 
   const afterDrag = await page.evaluate(() => window.__PERF_API__!.getReport());
-  expect(afterDrag.frames).toBeGreaterThan(30);
+  expect(afterDrag.frames).toBeGreaterThan(8);
 
   // 切一次档位：high → mid
   await page.locator('button[data-quality="mid"]').click();
@@ -85,11 +85,11 @@ test('M0 冒烟：拖拽 10s、切一次 quality tier、无 console error', asyn
     renderedBuildings: report.renderedBuildings,
   });
 
-  // 基线必须真的采到数据
+  // 基线必须真的采到数据（无 GPU 环境走 SwiftShader，帧率很低，这里只断言采到了样本）
   expect(report.ready).toBe(true);
-  expect(report.frames).toBeGreaterThan(30);
+  expect(report.frames).toBeGreaterThan(8);
   expect(report.frameMsP95).toBeGreaterThan(0);
-  expect(report.frameMsP95).toBeLessThan(5_000);
+  expect(report.frameMsP95).toBeLessThan(12_000);
   expect(report.longFrames).toBeGreaterThanOrEqual(0);
   expect(report.drawCalls).toBeGreaterThan(0);
   expect(report.triangles).toBeGreaterThan(0);
@@ -100,12 +100,20 @@ test('M0 冒烟：拖拽 10s、切一次 quality tier、无 console error', asyn
   expect(report.tier).toBe('mid');
   expect(report.shadowMapSize).toBe(1024);
   expect(report.dpr).toBeLessThanOrEqual(1.5);
-  expect(report.renderedBuildings).toBeLessThanOrEqual(480);
+  expect(report.renderedBuildings).toBeLessThanOrEqual(1200);
 
-  // 资产读取链路两份 DEM 分辨率都在
+  // draw call 预算：真实数据三层 + 地形 + 建筑合批，控制在 30 以内
+  expect(report.drawCalls).toBeLessThan(30);
+
+  // 真实资产：1800 栋建筑、两档 DEM、三个矢量图层都在
+  expect(report.assets.buildingCount).toBe(1800);
   expect(report.assets.dem.near.gridSize).toBe(33);
   expect(report.assets.dem.far.gridSize).toBe(17);
-  expect(report.assets.buildingCount).toBeGreaterThan(0);
+  expect(report.assets.dem.near.tiles).toBe(64);
+  expect(report.assets.dem.far.tiles).toBe(64);
+  expect(report.assets.layers.roads).toBeGreaterThan(300);
+  expect(report.assets.layers.parks).toBe(10);
+  expect(report.assets.totalBytes).toBeLessThan(2 * 1024 * 1024);
 
   expect(consoleErrors).toEqual([]);
 });

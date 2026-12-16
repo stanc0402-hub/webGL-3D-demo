@@ -1,10 +1,12 @@
-# webGL-3D-demo · M0 最小可运行脚手架
+# webGL-3D-demo · M0 真实数据版
 
-Three.js 原生（不使用 react-three-fiber）的城市三维演示底座：最小 3D 场景、ENU 坐标、资产二进制 schema、性能基线、Playwright 冒烟。
+Three.js 原生（不使用 react-three-fiber）的城市三维演示：4km 真实地形 + 1800 栋建筑 + 公园/道路/水系图层，带 quality tier、ENU 坐标、性能基线与冒烟测试。
 
-## 1. 仓库原本状态
+## 1. 仓库演进
 
-接手时仓库只有一个 `Initial commit` 和一个 2 行 `README.md`：**没有构建工具、没有依赖、没有源码**。因此本轮按空仓库处理，用 Vite + TypeScript + three 从零搭建，依赖全部精确锁版本（`package.json` 无 `^`，`package-lock.json` 一并提交）。
+- 接手时仓库只有一个 `Initial commit` 和一个 2 行 README：没有构建工具、没有依赖、没有源码。
+- M0 第一阶段（main 上 `feat(m0)`）搭了 Vite + TypeScript + three 的最小脚手架、ENU 模块、资产 schema、性能面板与单测/冒烟。
+- 当前分支 `m0/data` 把 mock 数据换成共享目录里的真实数据：构建脚本产出 `public/assets`，运行时 fetch 并渲染 4km 地形、建筑、公园、道路、水系。
 
 | 依赖 | 版本 |
 | --- | --- |
@@ -17,151 +19,151 @@ Three.js 原生（不使用 react-three-fiber）的城市三维演示底座：�
 ## 2. 常用命令
 
 ```bash
-npm install         # 安装依赖（按 lockfile 锁定版本）
-npm run dev         # 开发服务器 http://127.0.0.1:5173
-npm run build       # tsc --noEmit + vite build → dist/
-npm run preview     # 预览构建产物 http://127.0.0.1:4173
-npm run typecheck   # 只做类型检查
-npm test            # 单元测试（vitest）
-npm run smoke       # Playwright 冒烟（自动拉起 dev server）
+npm install            # 按 lockfile 装依赖
+npm run dev            # 开发服务器 http://127.0.0.1:5173
+npm run build          # tsc --noEmit + vite build → dist/
+npm run preview        # 预览构建产物 http://127.0.0.1:4173
+npm run typecheck
+npm test               # 单元测试（vitest）
+npm run smoke          # Playwright 冒烟（自动拉起 dev server）
+
+# 从原始数据重建 public/assets（需要 --src 或 M0_DATA_DIR）
+npm run assets:build -- --src /path/to/m0-4km
 ```
+
+> 注意：`assets:build` 会整目录重建 `public/assets`，Vite dev server 会因此失去静态目录映射（`/assets/*` 返回 index.html）。重建资产后请**重启 dev server**。
 
 ## 3. 目录结构
 
 ```
 .
-├── index.html                  页面骨架：canvas + HUD + 档位按钮
+├── index.html                     canvas + HUD
+├── scripts/
+│   ├── build-assets.mjs           GeoTIFF/GeoJSON → public/assets（可复现构建）
+│   └── build-assets.test.mjs      构建确定性 / 切瓦片 / ENU 一致性测试
+├── public/assets/                 运行时资产（由脚本生成，已提交）
+│   ├── manifest.json              每个文件的字节数 + sha256 + 总量
+│   ├── buildings.bin              1800 × 32B 定长记录
+│   ├── dem/terrain_r{r}_c{c}_{near|far}.bin   8×8×2 = 128 块瓦片
+│   ├── parks.json / roads.json / water.json   ENU 米制矢量图层
 ├── src/
-│   ├── main.ts                 入口
-│   ├── app.ts                  渲染循环、档位切换、性能基线装配、window.__PERF_API__
-│   ├── styles.css
-│   ├── scene/createScene.ts    相机 / OrbitControls / 半球光+方向光 / PCFSoft 阴影 / 500m 网格 / 实例化建筑
-│   ├── quality/quality.ts      三档 tier 定义与读取入口
-│   ├── quality/quality.test.ts
-│   ├── geo/enu.ts              WGS84 ↔ ECEF ↔ ENU 正反算
-│   ├── geo/enu.test.ts
-│   ├── assets/schema.ts        二进制 schema（建筑 32B 定长、DEM 头 + 网格）
-│   ├── assets/readers.ts       DataView 解析与校验
-│   ├── assets/mock.ts          假数据生成（走同一 reader）
-│   ├── assets/readers.test.ts
-│   ├── perf/perfMonitor.ts     60s 滚动窗口：P95 / >100ms 卡顿 / draw call / 三角形 / 首屏可交互
-│   ├── perf/api.ts             window.__PERF_API__ 类型定义
-│   └── ui/hud.ts               HUD 渲染 + 档位按钮
-├── tests/smoke.spec.ts         Playwright 冒烟
-├── playwright.config.ts
-├── vite.config.ts
-└── tsconfig.json
+│   ├── app.ts                     装配：加载资产、渲染循环、档位切换、性能基线
+│   ├── scene/createScene.ts       相机/光照/阴影/地形/建筑合批/矢量图层
+│   ├── assets/schema.ts           二进制与 manifest schema
+│   ├── assets/readers.ts          建筑 32B + DEM2 uint16 解析
+│   ├── assets/terrain.ts          瓦片拼合、双线性高程采样、三角网格生成
+│   ├── assets/loadAssets.ts       manifest → 并发 fetch 全部资产
+│   ├── geo/enu.ts                 WGS84 ↔ ECEF ↔ ENU 正反算
+│   ├── quality/quality.ts         三档 tier 与读取入口
+│   ├── perf/perfMonitor.ts        60s 窗口：P95 / >100ms / draw call / 三角形 / 首屏
+│   ├── perf/api.ts                window.__PERF_API__
+│   └── ui/hud.ts                  HUD 与档位按钮
+├── tests/smoke.spec.ts            Playwright 冒烟
+└── vite.config.ts / playwright.config.ts / tsconfig.json
 ```
 
-## 4. 场景内容（M0 范围）
+## 4. 场景内容
 
-- `OrbitControls`：阻尼开启，限制俯仰角不低于地平线、距离 25–1400m。
-- 光照：`HemisphereLight` 环境色 + 单个 `DirectionalLight` 投影，`PCFSoftShadowMap`。
-- 阴影：**单张阴影贴图**，正交相机 ±500m（覆盖半径 500m）。
-- 地面占位：1000m × 1000m 网格（10m 一格）+ 接收阴影的底板平面。
-- 建筑：解析后的记录写入**单个 `InstancedMesh`**（1 次 draw call），盒体占位，4 色材质桶。
-- 窗口 resize：`ResizeObserver` 驱动 renderer / camera 更新，DPR 变化同步重建尺寸。
-- 本轮不做：水面反射、后处理、DOM 标签（后续单独实现）、移动端适配；桌面三端为目标。
+- `OrbitControls`：阻尼、俯仰角限制、距离 60–3200m。
+- 光照：`HemisphereLight` + 单个 `DirectionalLight`，`PCFSoftShadowMap`，**单张阴影贴图覆盖半径 500m**。
+- 地形：8×8 块 500m 瓦片拼成 4km × 4km 网格（近档 33×33 → 129×129 节点，远档 17×17 → 65×65）。
+- 建筑：1800 栋按 `materialId`（core/residential/industrial/其他）**合批成 4 个 `InstancedMesh`**，底部按地形高程落地。
+- 图层：公园（合并多边形 1 个 draw call）、水面（1 个）、河流线（1 个）、道路线（1 个），全部按地形高程重铺。
+- 不做：水面反射、后处理、DOM 标签、移动端适配。
 
 ## 5. 质量档位
 
-| tier | DPR 上限 | 阴影贴图 | 阴影 | 标签上限 | DEM 分辨率 | 建筑实例上限 |
+| tier | DPR 上限 | 阴影贴图 | 阴影 | 标签上限 | DEM | 建筑实例上限 |
 | --- | --- | --- | --- | --- | --- | --- |
-| high | 2 | 2048² | PCFSoft | 120 | 33×33 | 800 |
-| mid | 1.5 | 1024² | PCFSoft | 48 | 33×33 | 480 |
-| low | 1 | 512² | 关闭 | 12 | 17×17 | 240 |
+| high | 2 | 2048² | PCFSoft | 120 | 33×33 | 1800 |
+| mid | 1.5 | 1024² | PCFSoft | 48 | 33×33 | 1200 |
+| low | 1 | 512² | 关闭 | 12 | 17×17 | 600 |
 
-- DPR 硬上限 2（`MAX_DEVICE_PIXEL_RATIO`），实际取 `min(devicePixelRatio, 档位上限, 2)`。
-- 读取入口优先级：URL `?quality=high|mid|low` > `localStorage["webgl-3d-demo:quality"]` > 设备探测（`hardwareConcurrency` / `deviceMemory`）。
-- 切换即时生效（不刷新）：重建 DPR、阴影贴图尺寸、实例上限、DEM 档位选择。
-- 三种触发方式：HUD 按钮、URL 参数、脚本 `window.__PERF_API__.setQuality('low')`。
+- 读取入口优先级：`?quality=high|mid|low` > `localStorage` > 设备探测。
+- 切换即时生效：DPR、阴影贴图、建筑实例上限、DEM 档位（地形与所有图层按新地形高程重建）。
+- 触发方式：HUD 按钮、URL 参数、`window.__PERF_API__.setQuality('low')`。
 
 ## 6. 坐标系统
 
-默认原点 **27.8213698N / 113.1284767E**，可在 `src/geo/enu.ts` 用 `createEnuFrame({ lat, lon, height })` 换任意原点。
+默认原点 27.8213698N / 113.1284767E（即数据集的 4km 方框中心），可在 `src/geo/enu.ts` 用 `createEnuFrame()` 换原点。
 
-- 正算 `LocalEnuFrame.toEnu({lat, lon, height})` → `{ east, north, up }`（米）。
-- 反算 `LocalEnuFrame.toGeo({east, north, up})` → 经纬度 + 椭球高。
-- 场景坐标 `toScene()` / `fromScene()`：x = 东，y = 天，z = 南（北为 -Z），与 three.js 右手系一致。
-- 计算路径：WGS84 大地坐标 → ECEF → 以原点旋转平移；ECEF 反解用迭代法。
-- **禁止把 EPSG:3857 的 x/y 直接当米用**：该投影在纬度 27.8° 的出图比例约 1.127，1000m 实测会偏 113m，且误差随纬度变化。单测里专门有一条用例守住这个底线。
-- 精度：`enu.test.ts` 覆盖城市范围（±0.05°）与 ±0.5° 范围各数十个随机点，**往返误差 < 1cm**（实测约 1e-6 m 量级，测试断言 0.01m）。
+- 正算 `toEnu()`、反算 `toGeo()`、场景坐标 `toScene()/fromScene()`：x = 东，y = 天，z = 南（北为 -Z）。
+- **禁止把 EPSG:3857 的 x/y 当米**：27.8° 处比例误差约 1.13，1km 会偏 113m；单测有专门用例守住。
+- DEM 侧用 UTM 49N → 经纬度（Snyder 反算）→ 同一 ENU 原点，因此不引入格网北/真北的 0.994° 收敛角误差。
+- 往返精度：±0.5° 范围内随机点往返误差 < 1cm（实测 ~1e-6 m）。
 
-## 7. 资产 schema
+## 7. 资产 schema（由 `scripts/build-assets.mjs` 产出）
 
-全部小端序（little-endian），长度单位米、角度单位弧度。
+所有二进制小端序，长度米、角度弧度。完整字段偏移见 `src/assets/schema.ts`。
 
-### 建筑：定长 32 字节 / 条
+**建筑 32B / 条**
 
-| 偏移 | 字节 | 类型 | 字段 | 说明 |
-| --- | --- | --- | --- | --- |
-| 0 | 4 | f32 | x | ENU 东向偏移 |
-| 4 | 4 | f32 | z | -ENU 北向偏移（场景 z 轴朝南） |
-| 8 | 4 | f32 | w | 东西向宽度 |
-| 12 | 4 | f32 | d | 南北向进深 |
-| 16 | 4 | f32 | h | 建筑高度（从地面起算） |
-| 20 | 4 | f32 | rotation | 绕 +Y 偏航角 |
-| 24 | 2 | u16 | materialId | 材质/配色索引 |
-| 26 | 2 | u16 | flags | bit0 投阴影 / bit1 收阴影 / bit2 地标 / bit3 地下 |
-| 28 | 4 | u32 | reserved | 预留，写 0 |
+| 偏移 | 类型 | 字段 | 说明 |
+| --- | --- | --- | --- |
+| 0 | f32 | x | ENU 东向 |
+| 4 | f32 | z | -ENU 北向（场景 z 朝南） |
+| 8 | f32 | w | 东西向宽度 |
+| 12 | f32 | d | 南北向进深 |
+| 16 | f32 | h | 高度 |
+| 20 | f32 | rotation | 绕 +Y 偏航角（procedural 用；OSM 锚点为 0） |
+| 24 | u16 | materialId | 0 core / 1 residential / 2 industrial / 3 其他 |
+| 26 | u16 | flags | bit0 投阴影、bit1 收阴影、bit2 地标（h≥80）、bit3 地下、**bit4 来自 OSM** |
+| 28 | u32 | reserved | 0 |
 
-`flags.bit3`（地下）目前直接跳过不渲染；实例化网格的投影开关是整体属性，单栋 flags 暂只能影响是否参与渲染。
+**DEM 瓦片（DEM2）**：32B 头 + gridSize² 个 **uint16（0.1m 量化）**
 
-### DEM：32 字节头 + gridSize² 个 f32
+| 偏移 | 类型 | 字段 |
+| --- | --- | --- |
+| 0 | u32 | magic `'DEM2'` |
+| 4 | u16 | version = 2 |
+| 6 | u16 | gridSize（33 / 17） |
+| 8 | f32 | originEast（西北角） |
+| 12 | f32 | originNorth（西北角） |
+| 16 | f32 | spacing（近档 15.625m / 远档 31.25m） |
+| 20 | u16 | level（0 近档 / 1 远档） |
+| 22 | u16 | flags |
+| 24 | u32 | sampleCount |
+| 28 | u32 | reserved |
 
-| 偏移 | 字节 | 类型 | 字段 | 说明 |
-| --- | --- | --- | --- | --- |
-| 0 | 4 | u32 | magic | `'DEM1'` = 0x44454d31 |
-| 4 | 2 | u16 | version | 当前 1 |
-| 6 | 2 | u16 | gridSize | 33（近档）/ 17（远档） |
-| 8 | 4 | f32 | originEast | 首采样点 ENU 东向 |
-| 12 | 4 | f32 | originNorth | 首采样点 ENU 北向 |
-| 16 | 4 | f32 | spacing | 采样间距（近档 30m / 远档 60m） |
-| 20 | 2 | u16 | level | 0 = 近档，1 = 远档 |
-| 22 | 2 | u16 | flags | 预留 |
-| 24 | 4 | u32 | sampleCount | gridSize² |
-| 28 | 4 | u32 | reserved | 预留 |
+高程 `米 = uint16 / 10`；行主序、行北→南；相邻瓦片共享边节点，拼合无裂缝（有单测覆盖）。
 
-高程按行主序存放：行从北到南、列从西到东；两档都覆盖 ±480m 同一区域，便于切换对齐。
+**矢量图层 JSON**：`{version, units:"m", frame:"enu-x-east-y-north", items|areas|lines:[{name, type/class, ring|path:[x0,y0,x1,y1,...]}]}`，坐标 0.1m 取整、Douglas-Peucker 1.5m 简化，路径按 4km 方框裁剪。
 
-读取入口：`parseBuildings(buffer)`、`parseDemTile(buffer)`，都做长度/魔数/版本/gridSize/sampleCount/NaN 校验，出错直接抛异常而不是静默错位。
-
-M0 用 `createMockBuildings()` / `createMockDem()` 生成 ArrayBuffer，再走**同一套 reader**，链路已通；真实数据接入时只替换数据来源，解析与渲染代码不动。
+**manifest.json**：`dataset`（原点、DEM 参数、高程范围）、`terrain.tiles`（128 条瓦片元信息）、`assets`（每个文件的 bytes + sha256）、`totals`（文件数、总字节、2MB 预算）。构建脚本会回读校验每个文件的字节数与 sha256。
 
 ## 8. 性能基线
 
-60 秒滚动窗口，统计口径：
+60 秒滚动窗口：帧时间 P50/P95/Max、>100ms 卡顿帧数、draw call、三角形数、首屏可交互时间。
 
-- 帧时间 P50 / P95 / Max
-- 单帧 > 100ms 的卡顿帧数
-- draw call、三角形数（`renderer.info.render`）
-- 首屏可交互时间（首帧渲染完成的 `performance.now()`）
+三个出口：HUD（400ms 刷新）、窗口采满时 `console.info`、脚本 `window.__PERF_API__.getReport()`。
 
-三个出口：
+真实数据实测（Chromium 无 GPU，SwiftShader 软件光栅，1440×900）：
 
-1. **HUD**：左上角面板，每 400ms 刷新；
-2. **console**：窗口采满时 `console.info('[perf] 60s baseline window filled', snapshot)`；
-3. **脚本**：`window.__PERF_API__.getReport()` 返回 `PerfSnapshot`（帧统计 + tier + dpr + shadowMapSize + labelMax + renderedBuildings + assets + ready），另有 `reset()` / `setQuality()` / `getQualityProfile()`。
+| tier | draw call | 三角形 | 建筑实例 |
+| --- | --- | --- | --- |
+| high | 11 | 174k | 1800 |
+| mid | 11 | 160k | 1200 |
+| low | 8 | 40k | 600 |
 
-冒烟运行会把快照写到 `test-results/perf-report.json`，截图在 `test-results/smoke-scene.png`。
+软件光栅下 P95 帧时间约 2s，**不代表目标机**；真实 GPU 上这一规模的 draw call 与三角形量属于轻负载。冒烟结果落盘 `test-results/perf-report.json` 与 `smoke-scene.png`。
 
-> 注意：当前沙箱无 GPU，Chromium 走 SwiftShader 软件光栅（`WEBGL_debug_renderer_info` 显示 SwiftShader），帧时间是软件渲染指标，不代表目标机表现。真实 GPU 上 480 个实例盒体只有 4 个 draw call、约 1.2 万三角形，属于很轻的负载。
-
-## 9. 冒烟测试
+## 9. 测试
 
 ```bash
-npm run smoke
+npm test        # 26 个单测
+npm run smoke   # Chromium：拖拽 10s + 切档 + 无 console error + 帧统计
 ```
 
-流程：`?quality=high` 打开页面 → 等 `__PERF_API__.ready` → 画布中心画圈拖拽 10 秒 → 切到 `mid` 档 → 等待 2 秒 → 断言无 `console.error` / `pageerror`、帧统计有效、阴影贴图降到 1024、实例数不超过 480、两档 DEM 均已解析 → 输出帧时间统计并落盘 JSON + 截图。
+- `src/geo/enu.test.ts`：ENU 正反算、往返 < 1cm、EPSG:3857 反例。
+- `src/assets/readers.test.ts`：32B 建筑记录、DEM2 uint16、魔数/版本/截断报错。
+- `src/assets/terrain.test.ts`：4 块拼合、共享边一致、双线性插值、索引数。
+- `scripts/build-assets.test.mjs`：同输入两次构建字节一致、manifest sha 校验、切瓦片共享边、脚本 ENU 与运行时 ENU 一致。
+- `tests/smoke.spec.ts`：真实资产加载、draw call < 30、1800 栋、两档 DEM 各 64 块、无 console error。
 
-`playwright.config.ts` 会优先使用真实 Chrome 二进制（`/opt/google/chrome/chrome` 等），可用 `CHROMIUM_PATH` 覆盖；找不到时回退 Playwright 自带浏览器。无 GPU 环境默认加 `--use-angle=swiftshader` 保证 WebGL2 可用。
+## 10. 下一步
 
-## 10. 下一步：接真实数据要补什么
-
-1. **数据源**：`src/assets/mock.ts` 的 `loadMockAssets()` 换成 `fetch('/data/buildings.bin')` / DEM 分块请求，补缓存、失败重试、资产版本号（schema 版本不一致直接拒绝）。
-2. **建筑几何**：现在是盒体占位 + 4 色；需要真实轮廓（挤出/GLTF）、贴图、按材质合并批次，并补 LOD 与视锥剔除。
-3. **DEM 渲染**：现在只解析、未建网格；需要 `heightAt(east, north)` 双线性插值、近远档切换与接缝处理、建筑基座贴地。
-4. **标签**：DOM 覆盖层，按 `profile.labelMax` 截断，用 `enu.toScene()` + 投影矩阵算屏幕坐标并做遮挡剔除。
-5. **阴影**：单张 500m 贴图已定；接入真实高差后需要重调 `bias` / `normalBias`，并确认远处建筑是否需要第二级阴影。
-6. **性能**：真实数据量级下需要分块流式加载 + 实例批次合并；验收基线建议 P95 帧时间 < 16.7ms、draw call < 50（目前 HUD 已能直接读）。
+1. 近档 33×33 的地形目前只在 high/mid 使用，可加按相机距离的瓦片流式加载，避免一次加载 128 块。
+2. 建筑几何仍是盒体（procedural 用 w/d/rotation，OSM 用 AABB），后续接真实轮廓 + LOD + 材质分桶。
+3. 道路目前在高度图上抬 0.7m 画线，后续可做路宽挤出与交叉口处理。
+4. 标签（DOM 覆盖层）按 `profile.labelMax` 截断，用 `toScene()` + 投影矩阵算屏幕坐标。
+5. 数据侧：`server` 端缓存与 gzip/brotli，manifest 版本号变更时整体失效重拉。

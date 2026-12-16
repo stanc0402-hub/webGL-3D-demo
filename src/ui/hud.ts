@@ -50,6 +50,16 @@ const ROWS: readonly MetricRow[] = [
   { key: 'labels', label: '标签上限', format: (s) => `${s.labelMax}` },
   { key: 'buildings', label: '建筑实例', format: (s) => `${s.renderedBuildings}` },
   {
+    key: 'bytes',
+    label: '资产体积',
+    format: (s) => `${(s.assets.totalBytes / 1024).toFixed(0)} KB`,
+  },
+  {
+    key: 'layers',
+    label: '图层',
+    format: (s) => `道路 ${s.assets.layers.roads} / 公园 ${s.assets.layers.parks}`,
+  },
+  {
     key: 'dem',
     label: 'DEM 分辨率',
     format: (s) => {
