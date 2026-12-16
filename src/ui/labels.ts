@@ -317,6 +317,7 @@ export class LabelLayer {
   private lastRankAt = Number.NEGATIVE_INFINITY;
   private focusedId: string | null = null;
   private visibleCount = 0;
+  private paused = false;
 
   constructor(options: LabelLayerOptions) {
     this.root = options.root;
@@ -363,6 +364,12 @@ export class LabelLayer {
     this.lastRankAt = Number.NEGATIVE_INFINITY;
   }
 
+  /** 基准采集期间暂停重排与投影更新，避免把测量工具本身算进帧时间 */
+  setPaused(paused: boolean): void {
+    this.paused = paused;
+    if (!paused) this.lastRankAt = Number.NEGATIVE_INFINITY;
+  }
+
   setFocus(id: string | null): void {
     if (this.focusedId === id) return;
     if (this.focusedId) {
@@ -391,6 +398,7 @@ export class LabelLayer {
    * 每帧调用：每 250ms 重排一次候选；帧内只做投影 + 屏幕 AABB 剔除 + 写 transform。
    */
   update(now: number, viewport: LabelViewport): void {
+    if (this.paused) return;
     const layer = layerForPixelsPerMeter(viewport.pixelsPerMeter);
     const layerChanged = layer !== this.layer;
     this.layer = layer;

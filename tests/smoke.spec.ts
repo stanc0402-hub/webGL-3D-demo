@@ -284,3 +284,47 @@ test('M0 标签层 / 神农城详情卡 / 地形 LOD / 相机边界', async ({ p
 
   expect(consoleErrors).toEqual([]);
 });
+
+test('基准模式短跑：?bench=1&seconds=3 生成完整 JSON', async ({ page }) => {
+  const consoleErrors: string[] = [];
+  page.on('console', (message) => {
+    if (message.type() === 'error') consoleErrors.push(message.text());
+  });
+
+  await page.goto('/?bench=1&seconds=3&tier=high');
+  await page.waitForFunction(() => window.__PERF_API__?.ready === true, undefined, {
+    timeout: 60_000,
+  });
+
+  const result = await page
+    .waitForFunction(() => window.__PERF_API__?.getBenchResult() ?? null, undefined, {
+      timeout: 120_000,
+    })
+    .then((handle) => handle.jsonValue());
+
+  if (!result) throw new Error('基准结果为空');
+  expect(result.version).toBe('m0-bench-1');
+  expect(result.stats.frames).toBeGreaterThan(0);
+  const numericKeys = ['p50', 'p95', 'p99', 'max', 'avg', 'avgFps', 'longFrames'] as const;
+  for (const key of numericKeys) {
+    expect(typeof result.stats[key]).toBe('number');
+    expect(Number.isNaN(result.stats[key])).toBe(false);
+  }
+  expect(result.stats.p50).toBeLessThanOrEqual(result.stats.p95);
+  expect(result.stats.p95).toBeLessThanOrEqual(result.stats.p99);
+  expect(result.stats.p99).toBeLessThanOrEqual(result.stats.max);
+  expect(result.framesMs.length).toBe(result.stats.frames);
+  expect(result.rendererStats.avgDrawCalls).toBeGreaterThan(0);
+  expect(result.rendererStats.avgTriangles).toBeGreaterThan(0);
+  expect(result.gpu.renderer.length).toBeGreaterThan(0);
+  expect(result.gpu.vendor.length).toBeGreaterThan(0);
+  expect(Array.isArray(result.downgrades)).toBe(true);
+  expect(result.firstInteractiveMs).not.toBeNull();
+  expect(result.durationSeconds).toBe(3);
+  expect(result.poses).toBe(3);
+
+  // 两个出口都在
+  await expect(page.locator('[data-bench="copy"]')).toBeEnabled();
+  await expect(page.locator('[data-bench="download"]')).toBeEnabled();
+  expect(consoleErrors).toEqual([]);
+});

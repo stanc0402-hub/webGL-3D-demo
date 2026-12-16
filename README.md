@@ -67,8 +67,9 @@ npm run assets:build -- --src /path/to/m0-4km
 - `OrbitControls`：阻尼、俯仰角限制、距离 60–3200m。
 - 光照：`HemisphereLight` + 单个 `DirectionalLight`，`PCFSoftShadowMap`，**单张阴影贴图覆盖半径 500m**。
 - 地形：8×8 块 500m 瓦片拼成 4km × 4km 网格（近档 33×33 → 129×129 节点，远档 17×17 → 65×65）。
-- 建筑：1800 栋按 `materialId`（core/residential/industrial/其他）**合批成 4 个 `InstancedMesh`**，底部按地形高程落地。
-- 图层：公园（合并多边形 1 个 draw call）、水面（1 个）、河流线（1 个）、道路线（1 个），全部按地形高程重铺。
+- 建筑：1800 栋按「原型 × 冷暖」**合批成 6 个 `InstancedMesh`** + 1 个地标材质，底部按地形高程落地；每栋带 `aBaseY`（裙房从本栋地面起算）与实例色调微差。
+- 图层：公园（合并多边形 1 个 draw call）、水面（1 个）、道路 + 拱桥 + 水岸线合并成 1 个顶点色线图层，全部按地形高程重铺。
+- 阴影：单张 500m 阴影贴图按需重绘（阴影中心移动 ≥ 1 texel 或几何/档位变化才更新），静止时整帧复用。
 - 不做：水面反射、后处理、DOM 标签、移动端适配。
 
 ## 5. 质量档位
@@ -139,26 +140,54 @@ npm run assets:build -- --src /path/to/m0-4km
 
 真实数据实测（Chromium 无 GPU，SwiftShader 软件光栅，1440×900）：
 
-| tier | draw call | 三角形 | 建筑实例 |
+| tier | draw call（静止帧） | 三角形（静止帧） | 建筑实例 |
 | --- | --- | --- | --- |
-| high | 11 | 174k | 1800 |
-| mid | 11 | 160k | 1200 |
-| low | 8 | 40k | 600 |
+| high | 15–16 | 60k（移动/阴影重绘帧 82k） | 1800 |
+| mid | 16 | 53k（峰值 68k） | 1200 |
+| low | 15 | 41k | 600 |
 
 软件光栅下 P95 帧时间约 2s，**不代表目标机**；真实 GPU 上这一规模的 draw call 与三角形量属于轻负载。冒烟结果落盘 `test-results/perf-report.json` 与 `smoke-scene.png`。
+
+### 基准模式 `?bench=1`
+
+```
+http://127.0.0.1:5173/?bench=1&tier=high&seconds=60
+```
+
+- 自动按 3 个固定机位巡航：近 340m → 中 1250m → 远 2900m；每个机位先静止（阴影贴图复用），再用 3–4s 平滑移动。
+- 采集期间**暂停 DOM 标签重排与 HUD 的 400ms 刷新**，只有基准面板每 0.5s 更新一次进度，避免把测量工具算进帧时间。
+- 结果：P50/P95/P99、最长帧、>100ms 卡顿帧、平均 FPS、平均/峰值 draw call、平均三角形、JS heap（Chrome）、GPU vendor/renderer、首屏可交互、降档记录、原始帧序列。
+- 两个出口：面板「复制 JSON」（剪贴板）与「下载 JSON」（`m0-bench-<tier>-<ts>.json`）；脚本出口 `window.__PERF_API__.getBenchResult()`。
+
+### 真机基准怎么跑（macOS）
+
+1. 套完补丁后 `npm install && npm run dev`。
+2. 打开 `http://localhost:5173/?bench=1&tier=high`（默认 60 秒），窗口保持前台，不要切标签页或改窗口大小。
+3. 跑完点「下载 JSON」，把文件发我，并附机器型号 / 芯片 / 浏览器版本。
+4. 三档都要：把 `tier=high` 换成 `mid` / `low` 各跑一次。
+
+> sandbox 里没有 GPU（SwiftShader 软件光栅），P95 在 1–2s 量级，只能用于**同环境前后对比**，不能作为真机验收依据。
+
+### 自适应看门狗
+
+滚动 120 帧算 P95，连续 3 个窗口超过本档阈值（high 20ms / mid 25ms / low 33.3ms）自动降一档，**只降不升**；降档事件写入基准 JSON，并在 HUD 状态栏提示一次。已经在 low 时不再降。
 
 ## 9. 测试
 
 ```bash
-npm test        # 26 个单测
-npm run smoke   # Chromium：拖拽 10s + 切档 + 无 console error + 帧统计
+npm test        # 122 个单测
+npm run smoke   # Chromium：拖拽 10s + 切档 + 标签/卡片/边界 + 基准短跑
 ```
 
 - `src/geo/enu.test.ts`：ENU 正反算、往返 < 1cm、EPSG:3857 反例。
 - `src/assets/readers.test.ts`：32B 建筑记录、DEM2 uint16、魔数/版本/截断报错。
 - `src/assets/terrain.test.ts`：4 块拼合、共享边一致、双线性插值、索引数。
 - `scripts/build-assets.test.mjs`：同输入两次构建字节一致、manifest sha 校验、切瓦片共享边、脚本 ENU 与运行时 ENU 一致。
-- `tests/smoke.spec.ts`：真实资产加载、draw call < 30、1800 栋、两档 DEM 各 64 块、无 console error。
+- `src/scene/buildingStyles.test.ts`：原型判定阈值、批次上限 8、确定性、逐栋色调范围。
+- `src/perf/bench.test.ts`：P50/P95/P99、卡顿计数、固定机位时间线连续性与进度。
+- `src/perf/watchdog.test.ts`：滚动窗口、连续 3 窗口降档、只降不升、low 地板、reset。
+- `src/perf/budget.test.ts`：draw call ≤30、high/mid ≤500k、low ≤150k、资产 ≤1MB。
+- `tests/smoke.spec.ts`：真实资产加载、draw call < 30、1800 栋、两档 DEM 各 64 块、标签/开卡/相机边界、`?bench=1&seconds=3` 短跑 JSON 字段齐全、无 console error。
 
 ## 10. 下一步
 

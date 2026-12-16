@@ -1,5 +1,6 @@
 import { type QualityTier } from '../quality/quality';
 import type { PerfSnapshot } from '../perf/api';
+import { BUDGET_LIMITS, budgetsPass, evaluateBudgets, triangleBudget } from '../perf/budget';
 
 export interface HudOptions {
   onQualityChange: (tier: QualityTier) => void;
@@ -30,11 +31,33 @@ const ROWS: readonly MetricRow[] = [
     label: '>100ms 卡顿帧',
     format: (s) => `${s.longFrames}`,
   },
-  { key: 'calls', label: 'Draw call', format: (s) => `${s.drawCalls}` },
+  {
+    key: 'calls',
+    label: 'Draw call',
+    format: (s) => `${s.drawCalls} / ${BUDGET_LIMITS.drawCalls}`,
+  },
   {
     key: 'tris',
     label: '三角形',
-    format: (s) => (s.triangles >= 1000 ? `${(s.triangles / 1000).toFixed(1)}k` : `${s.triangles}`),
+    format: (s) => {
+      const limit = triangleBudget(s.tier);
+      const actual = s.triangles >= 1000 ? `${(s.triangles / 1000).toFixed(1)}k` : `${s.triangles}`;
+      return `${actual} / ${Math.round(limit / 1000)}k`;
+    },
+  },
+  {
+    key: 'budget',
+    label: '预算判定',
+    format: (s) => {
+      const checks = evaluateBudgets({
+        drawCalls: s.drawCalls,
+        triangles: s.triangles,
+        tier: s.tier,
+        totalBytes: s.assets.totalBytes,
+      });
+      const over = checks.filter((check) => !check.pass);
+      return budgetsPass(checks) ? '全部通过' : `超限：${over.map((c) => c.label).join(' / ')}`;
+    },
   },
   {
     key: 'tti',
@@ -74,7 +97,8 @@ const ROWS: readonly MetricRow[] = [
   {
     key: 'bytes',
     label: '资产体积',
-    format: (s) => `${(s.assets.totalBytes / 1024).toFixed(0)} KB`,
+    format: (s) =>
+      `${(s.assets.totalBytes / 1024).toFixed(0)} KB / ${BUDGET_LIMITS.assetsBytes / 1024} KB`,
   },
   {
     key: 'layers',
@@ -146,6 +170,20 @@ export function createHud(options: HudOptions): Hud {
         const el = valueEls.get(row.key);
         if (el) el.textContent = row.format(snapshot);
       }
+
+      // 预算超限标红（不只在数字上体现）
+      const checks = evaluateBudgets({
+        drawCalls: snapshot.drawCalls,
+        triangles: snapshot.triangles,
+        tier: snapshot.tier,
+        totalBytes: snapshot.assets.totalBytes,
+      });
+      for (const check of checks) {
+        const el = valueEls.get(check.id);
+        if (el) el.dataset.over = check.pass ? '0' : '1';
+      }
+      const allPass = budgetsPass(checks);
+      root?.setAttribute('data-budget', allPass ? 'pass' : 'over');
     },
     setTier,
     setStatus(text: string): void {

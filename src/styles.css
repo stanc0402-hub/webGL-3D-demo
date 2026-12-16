@@ -375,3 +375,98 @@ body {
   margin: 0;
   word-break: break-all;
 }
+
+/* ---------------- 基准模式面板 ---------------- */
+.bench {
+  position: fixed;
+  top: 16px;
+  right: 16px;
+  width: 320px;
+  max-height: calc(100vh - 32px);
+  overflow: auto;
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: rgba(247, 249, 248, 0.94);
+  border: 1px solid rgba(28, 38, 34, 0.12);
+  box-shadow: 0 18px 48px rgba(20, 28, 25, 0.16);
+  font-size: 12px;
+  color: #1f2a25;
+  z-index: 30;
+}
+
+.bench__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  margin-bottom: 6px;
+}
+
+.bench__title {
+  margin: 0;
+  font-size: 13px;
+  letter-spacing: 0.04em;
+}
+
+.bench__state {
+  font-size: 11px;
+  color: #5d6a64;
+}
+
+.bench__progress {
+  margin: 0 0 8px;
+  font-variant-numeric: tabular-nums;
+  color: #2f7d52;
+  font-weight: 600;
+}
+
+.bench__metrics {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 3px 10px;
+  margin: 0 0 8px;
+}
+
+.bench__metrics dt {
+  color: #6a7671;
+  white-space: nowrap;
+}
+
+.bench__metrics dd {
+  margin: 0;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: #1f2a25;
+}
+
+.bench__note {
+  margin: 0 0 10px;
+  color: #8a5a2b;
+  line-height: 1.4;
+  font-size: 11px;
+}
+
+.bench__actions {
+  display: flex;
+  gap: 8px;
+}
+
+.bench__button {
+  flex: 1;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid rgba(47, 125, 82, 0.35);
+  background: #ffffff;
+  color: #20503a;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.bench__button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.hud__metrics dd[data-over='1'] {
+  color: #c0392b;
+  font-weight: 600;
+}
