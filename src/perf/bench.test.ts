@@ -3,16 +3,27 @@ import {
   BENCH_POSES,
   BENCH_VERSION,
   BenchTimeline,
+  CYCLE_TIERS,
   DEFAULT_WARMUP_FRAMES,
+  LONG_BUCKET_MS,
   benchStats,
   buildBenchResult,
+  buildBuckets,
+  buildCyclePlan,
+  buildSegmentResults,
+  cycleSegmentAt,
   describeRenderer,
+  detectP95Drift,
+  heapSlopeMBPerMinute,
   isBenchComplete,
+  parseBenchMode,
   percentile,
   splitBenchStats,
+  summarizeHeap,
   summarizeRenderer,
   type BenchBuildInput,
   type BenchFrame,
+  type HeapSample,
 } from './bench';
 
 const frame = (
@@ -49,7 +60,7 @@ const buildInput = (frames: BenchFrame[], overrides: Partial<BenchBuildInput> = 
   hardwareConcurrency: 10,
   firstInteractiveMs: 210.5,
   prewarmMs: 820,
-  downgrades: [],
+  tierEvents: [],
   assetsBytes: 282_116,
   heapUsedMB: 26.6,
   poses: 3,
@@ -191,6 +202,15 @@ describe('结果装配', () => {
     expect(result.prewarmMs).toBe(820);
     expect(result.softwareRasterizer).toBe(false);
     expect(result.note).toContain('Apple M1 Max');
+    // bench-3 新增字段：pose 模式下 segments / buckets 为空，但字段必须存在
+    expect(result.mode).toBe('pose');
+    expect(result.segments).toEqual([]);
+    expect(result.buckets).toEqual([]);
+    expect(result.drift).toBeNull();
+    expect(result.heapSeries).toEqual([]);
+    expect(result.heapSummary).toBeNull();
+    expect(result.tierEvents).toEqual([]);
+    expect(result.watchdogEnabled).toBe(true);
   });
 
   it('预算用 steady 峰值判定，而不是 raw', () => {
@@ -206,20 +226,22 @@ describe('结果装配', () => {
     expect(result.budget.checks.every((check) => check.pass)).toBe(true);
   });
 
-  it('档位事件原样带出（manual / watchdog 都保留）', () => {
+  it('档位事件原样带出（manual / watchdog / bench 都保留）', () => {
     const result = buildBenchResult(
       buildInput(Array.from({ length: 130 }, () => frame(16.7)), {
         tierAtEnd: 'low',
-        downgrades: [
+        tierEvents: [
           { source: 'manual', atMs: 1000, from: 'high', to: 'mid', windowP95: 17.6, windowIndex: null, budgetMs: null },
           { source: 'watchdog', atMs: 5000, from: 'mid', to: 'low', windowP95: 24.3, windowIndex: 4, budgetMs: 25 },
+          { source: 'bench', atMs: 6000, from: 'low', to: 'high', windowP95: null, windowIndex: null, budgetMs: null },
         ],
       }),
     );
-    expect(result.downgrades).toHaveLength(2);
-    expect(result.downgrades[0].source).toBe('manual');
-    expect(result.downgrades[1].source).toBe('watchdog');
-    expect(result.downgrades[1].windowP95).toBe(24.3);
+    expect(result.tierEvents).toHaveLength(3);
+    expect(result.tierEvents[0].source).toBe('manual');
+    expect(result.tierEvents[1].source).toBe('watchdog');
+    expect(result.tierEvents[2].source).toBe('bench');
+    expect(result.tierEvents[1].windowP95).toBe(24.3);
     expect(result.tierAtEnd).toBe('low');
   });
 });
@@ -262,5 +284,260 @@ describe('采集完成判定', () => {
   it('按真实耗时而不是帧数', () => {
     expect(isBenchComplete(2999, 3000)).toBe(false);
     expect(isBenchComplete(3000, 3000)).toBe(true);
+  });
+});
+
+describe('bench 模式解析', () => {
+  it('cycle / long 显式识别，其它回落到 pose', () => {
+    expect(parseBenchMode('cycle')).toBe('cycle');
+    expect(parseBenchMode('long')).toBe('long');
+    expect(parseBenchMode('pose')).toBe('pose');
+    expect(parseBenchMode(null)).toBe('pose');
+    expect(parseBenchMode('unknown')).toBe('pose');
+  });
+});
+
+describe('cycle 分段', () => {
+  it('180s 均分 4 段：high → mid → low → high，每段 45s、切档后 2s 稳定', () => {
+    const plan = buildCyclePlan({ seconds: 180 });
+    expect(plan.map((segment) => segment.tier)).toEqual([...CYCLE_TIERS]);
+    expect(plan.map((segment) => segment.startMs)).toEqual([0, 45_000, 90_000, 135_000]);
+    expect(plan.map((segment) => segment.endMs)).toEqual([45_000, 90_000, 135_000, 180_000]);
+    expect(plan.map((segment) => segment.settleMs)).toEqual([0, 2_000, 2_000, 2_000]);
+    expect(plan.map((segment) => segment.measureStartMs)).toEqual([
+      0, 47_000, 92_000, 137_000,
+    ]);
+  });
+
+  it('5s 短跑自动压缩 settle，保证每段仍有测量窗口', () => {
+    const plan = buildCyclePlan({ seconds: 5 });
+    expect(plan).toHaveLength(4);
+    expect(plan[0].endMs).toBeCloseTo(1_250, 6);
+    // settle 压到段长的 1/4
+    expect(plan[1].settleMs).toBeCloseTo(312.5, 6);
+    expect(plan[1].measureStartMs).toBeLessThan(plan[1].endMs);
+  });
+
+  it('分段边界归属与 settling 标记', () => {
+    const plan = buildCyclePlan({ seconds: 180 });
+    expect(cycleSegmentAt(plan, 0)).toEqual({ segment: plan[0], settling: false });
+    expect(cycleSegmentAt(plan, 44_999).segment.index).toBe(0);
+    expect(cycleSegmentAt(plan, 45_000)).toEqual({ segment: plan[1], settling: true });
+    expect(cycleSegmentAt(plan, 47_000)).toEqual({ segment: plan[1], settling: false });
+    expect(cycleSegmentAt(plan, 179_999).segment.index).toBe(3);
+    // 超出终点仍落到最后一段，不越界
+    expect(cycleSegmentAt(plan, 200_000).segment.index).toBe(3);
+  });
+
+  const cycleFrame = (
+    timestampMs: number,
+    tier: BenchFrame['tier'],
+    warmup = false,
+  ): BenchFrame => ({
+    timestampMs,
+    frameMs: 16.7,
+    drawCalls: 20,
+    triangles: 80_000,
+    tier,
+    warmup,
+  });
+
+  it('分段统计：切档首帧 + 段首 2s 稳定帧不进 steady，切档耗时带出', () => {
+    const plan = buildCyclePlan({ seconds: 180 });
+    const startAtMs = 1_000;
+    const frames: BenchFrame[] = [];
+    const tierByIndex = ['high', 'mid', 'low', 'high'] as const;
+    for (let i = 0; i < 180; i += 1) {
+      const tier = tierByIndex[Math.floor(i / 45)];
+      // 切档发生在第 45/90/135 秒后的第一帧；随后 2s 也是 settle
+      const warmup = [45, 46, 90, 91, 135, 136].includes(i);
+      frames.push(cycleFrame(startAtMs + i * 1000, tier, warmup));
+    }
+    const switches = [
+      { atMs: startAtMs + 45_000, from: 'high' as const, to: 'mid' as const, applyMs: 3.5 },
+      { atMs: startAtMs + 90_000, from: 'mid' as const, to: 'low' as const, applyMs: 4.2 },
+      { atMs: startAtMs + 135_000, from: 'low' as const, to: 'high' as const, applyMs: 5.1 },
+    ];
+    const result = buildBenchResult(
+      buildInput(frames, {
+        mode: 'cycle',
+        durationSeconds: 180,
+        warmupFrames: 0,
+        startAtMs,
+        cyclePlan: plan,
+        switches,
+        tierAtEnd: 'high',
+        watchdogEnabled: false,
+      }),
+    );
+
+    expect(result.mode).toBe('cycle');
+    expect(result.segments).toHaveLength(4);
+    expect(result.segments.map((segment) => segment.tier)).toEqual([...CYCLE_TIERS]);
+    // 分段不重叠：raw 帧数正好铺满 180 帧
+    expect(result.segments.reduce((sum, segment) => sum + segment.stats.raw.frames, 0)).toBe(180);
+    // 第一段没有切档，steady 覆盖整段 45 帧
+    expect(result.segments[0].switch).toBeNull();
+    expect(result.segments[0].stats.steady.frames).toBe(45);
+    // 后三段各有 2 帧 settle 预热被排除
+    expect(result.segments[1].stats.raw.frames).toBe(45);
+    expect(result.segments[1].stats.steady.frames).toBe(43);
+    expect(result.segments[1].switch).toEqual({
+      from: 'high',
+      to: 'mid',
+      applyMs: 3.5,
+      firstFrameMs: 16.7,
+    });
+    expect(result.segments[2].switch?.applyMs).toBe(4.2);
+    expect(result.segments[3].switch?.to).toBe('high');
+    expect(result.segments[1].stats.steady.p95).toBe(16.7);
+    // 其它模式的字段保持为空
+    expect(result.buckets).toEqual([]);
+    expect(result.drift).toBeNull();
+  });
+
+  it('buildSegmentResults 可直接对帧序列切片（不依赖 buildBenchResult）', () => {
+    const plan = buildCyclePlan({ seconds: 4 });
+    const frames = [
+      cycleFrame(0, 'high'),
+      cycleFrame(500, 'high'),
+      cycleFrame(1000, 'mid', true),
+      cycleFrame(1500, 'mid'),
+      cycleFrame(2000, 'low'),
+      cycleFrame(2500, 'low'),
+      cycleFrame(3000, 'high'),
+      cycleFrame(3500, 'high'),
+    ];
+    const segments = buildSegmentResults(frames, plan, 0);
+    expect(segments.map((segment) => segment.stats.raw.frames)).toEqual([2, 2, 2, 2]);
+    expect(segments[1].stats.steady.frames).toBe(1);
+  });
+});
+
+describe('long 桶与 heap', () => {
+  const longFrame = (timestampMs: number, frameMs = 10): BenchFrame => ({
+    timestampMs,
+    frameMs,
+    drawCalls: 20,
+    triangles: 80_000,
+    tier: 'high',
+    warmup: false,
+  });
+
+  it('600s 按 60s 切成 10 个桶，边界与帧归属正确', () => {
+    const frames = Array.from({ length: 600 }, (_, index) => longFrame(index * 1000));
+    const buckets = buildBuckets(frames, LONG_BUCKET_MS, 600_000, 0);
+
+    expect(buckets).toHaveLength(10);
+    expect(buckets[0].startMs).toBe(0);
+    expect(buckets[0].endMs).toBe(60_000);
+    expect(buckets[9].startMs).toBe(540_000);
+    expect(buckets[9].endMs).toBe(600_000);
+    expect(buckets.reduce((sum, bucket) => sum + bucket.stats.frames, 0)).toBe(600);
+    expect(buckets[0].stats.p95).toBe(10);
+  });
+
+  it('5s 短跑只有 1 个桶，endMs 按实际时长截断', () => {
+    const frames = Array.from({ length: 5 }, (_, index) => longFrame(index * 1000));
+    const buckets = buildBuckets(frames, LONG_BUCKET_MS, 5_000, 0);
+    expect(buckets).toHaveLength(1);
+    expect(buckets[0].startMs).toBe(0);
+    expect(buckets[0].endMs).toBe(5_000);
+    expect(buckets[0].stats.frames).toBe(5);
+  });
+
+  it('最长帧与 >100ms 帧落在对应桶里', () => {
+    const frames = Array.from({ length: 600 }, (_, index) =>
+      longFrame(index * 1000, index === 300 ? 150 : 10),
+    );
+    const buckets = buildBuckets(frames, LONG_BUCKET_MS, 600_000, 0);
+    expect(buckets[5].stats.max).toBe(150);
+    expect(buckets[5].stats.longFrames).toBe(1);
+    expect(buckets[0].stats.longFrames).toBe(0);
+  });
+
+  it('heap 斜率：线性增长 1MB/min，首尾差与样本数正确', () => {
+    const samples: HeapSample[] = [
+      { atMs: 0, usedMB: 20 },
+      { atMs: 60_000, usedMB: 21 },
+      { atMs: 120_000, usedMB: 22 },
+    ];
+    expect(heapSlopeMBPerMinute(samples)).toBe(1);
+    const summary = summarizeHeap(samples);
+    expect(summary).toEqual({
+      samples: 3,
+      firstMB: 20,
+      lastMB: 22,
+      deltaMB: 2,
+      slopeMBPerMinute: 1,
+    });
+    expect(heapSlopeMBPerMinute([{ atMs: 0, usedMB: 20 }])).toBeNull();
+    expect(heapSlopeMBPerMinute([])).toBeNull();
+    expect(summarizeHeap([])).toBeNull();
+    // 完全持平的序列斜率为 0，而不是 null
+    expect(
+      heapSlopeMBPerMinute([
+        { atMs: 0, usedMB: 20 },
+        { atMs: 60_000, usedMB: 20 },
+      ]),
+    ).toBe(0);
+  });
+
+  it('P95 桶漂移：末桶超过首桶 15% 且 >2ms 才判漂移', () => {
+    const bucket = (p95: number, frames = 10) => ({
+      index: 0,
+      startMs: 0,
+      endMs: 60_000,
+      stats: {
+        frames,
+        p50: p95,
+        p95,
+        p99: p95,
+        max: p95,
+        avg: p95,
+        avgFps: 60,
+        longFrames: 0,
+      },
+      rendererStats: {
+        avgDrawCalls: 20,
+        maxDrawCalls: 20,
+        avgTriangles: 80_000,
+        maxTriangles: 80_000,
+      },
+    });
+    expect(detectP95Drift([bucket(20), bucket(30)])?.drifted).toBe(true);
+    expect(detectP95Drift([bucket(20), bucket(23)])?.drifted).toBe(false);
+    expect(detectP95Drift([bucket(20)])).toBeNull();
+    // 空桶不参与漂移判断
+    expect(detectP95Drift([bucket(20), bucket(0, 0), bucket(21)])?.lastP95).toBe(21);
+  });
+
+  it('long 结果带 buckets / heapSeries / drift / tierEvents', () => {
+    const frames = Array.from({ length: 600 }, (_, index) => longFrame(index * 1000));
+    const heapSeries: HeapSample[] = Array.from({ length: 11 }, (_, index) => ({
+      atMs: index * 60_000,
+      usedMB: 30 + index * 0.5,
+    }));
+    const result = buildBenchResult(
+      buildInput(frames, {
+        mode: 'long',
+        durationSeconds: 600,
+        warmupFrames: 0,
+        startAtMs: 0,
+        heapSeries,
+        tierAtEnd: 'high',
+      }),
+    );
+
+    expect(result.mode).toBe('long');
+    expect(result.segments).toEqual([]);
+    expect(result.buckets).toHaveLength(10);
+    expect(result.drift?.firstP95).toBe(10);
+    expect(result.drift?.drifted).toBe(false);
+    expect(result.heapSeries).toHaveLength(11);
+    expect(result.heapSummary?.slopeMBPerMinute).toBe(0.5);
+    expect(result.tierEvents).toEqual([]);
+    expect(result.watchdogEnabled).toBe(true);
+    expect(result.stats.raw.max).toBe(10);
   });
 });

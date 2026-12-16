@@ -373,7 +373,12 @@ test('基准模式短跑：?bench=1&seconds=3 生成 raw / steady 双统计', as
     .then((handle) => handle.jsonValue());
 
   if (!result) throw new Error('基准结果为空');
-  expect(result.version).toBe('m0-bench-2');
+  expect(result.version).toBe('m0-bench-3');
+  expect(result.mode).toBe('pose');
+  expect(result.segments).toEqual([]);
+  expect(result.buckets).toEqual([]);
+  expect(result.drift).toBeNull();
+  expect(Array.isArray(result.heapSeries)).toBe(true);
   expect(result.stats.raw.frames).toBeGreaterThan(0);
   expect(result.stats.steady.frames).toBeGreaterThan(0);
   expect(result.stats.warmup.frames).toBeGreaterThanOrEqual(2);
@@ -407,7 +412,8 @@ test('基准模式短跑：?bench=1&seconds=3 生成 raw / steady 双统计', as
   expect(result.tierAtStart).toBe('high');
   expect(result.tierAtEnd).toBe('high');
   expect(result.tier).toBe('high');
-  expect(Array.isArray(result.downgrades)).toBe(true);
+  expect(Array.isArray(result.tierEvents)).toBe(true);
+  expect(result.watchdogEnabled).toBe(true);
   expect(result.prewarmMs).toBeGreaterThanOrEqual(0);
 
   // 画布 / DPR 字段齐全（没有 GPU 的沙箱也能对上 canvas 尺寸）
@@ -427,7 +433,7 @@ test('基准模式短跑：?bench=1&seconds=3 生成 raw / steady 双统计', as
   expect(consoleErrors).toEqual([]);
 });
 
-test('基准模式：运行中手动切档写入 downgrades（source=manual）', async ({ page }) => {
+test('基准模式：运行中手动切档写入 tierEvents（source=manual）', async ({ page }) => {
   const consoleErrors: string[] = [];
   page.on('console', (message) => {
     if (message.type() === 'error') consoleErrors.push(message.text());
@@ -449,15 +455,143 @@ test('基准模式：运行中手动切档写入 downgrades（source=manual）',
   if (!result) throw new Error('基准结果为空');
   expect(result.tierAtStart).toBe('high');
   expect(result.tierAtEnd).toBe('mid');
-  expect(result.downgrades).toHaveLength(1);
-  expect(result.downgrades[0].source).toBe('manual');
-  expect(result.downgrades[0].from).toBe('high');
-  expect(result.downgrades[0].to).toBe('mid');
+  expect(result.tierEvents).toHaveLength(1);
+  expect(result.tierEvents[0].source).toBe('manual');
+  expect(result.tierEvents[0].from).toBe('high');
+  expect(result.tierEvents[0].to).toBe('mid');
   expect(result.framesTier).toContain('mid');
   // 逐帧档位与帧序列等长
   expect(result.framesTier.length).toBe(result.framesMs.length);
   // 切档后那一帧不进 steady
   expect(result.stats.steady.frames).toBeLessThan(result.stats.raw.frames);
+  expect(consoleErrors).toEqual([]);
+});
+
+test('基准 cycle 短跑：high→mid→low→high 四段 + 切档耗时 / 首帧排除', async ({ page }) => {
+  const consoleErrors: string[] = [];
+  page.on('console', (message) => {
+    if (message.type() === 'error') consoleErrors.push(message.text());
+  });
+  page.on('pageerror', (error) => consoleErrors.push(`pageerror: ${error.message}`));
+
+  // 5s 版本：4 段各 1.25s，settle 自动压到 312.5ms
+  await page.goto('/?bench=1&mode=cycle&seconds=5&warmup=1');
+  await page.waitForFunction(() => window.__PERF_API__?.ready === true, undefined, {
+    timeout: 120_000,
+  });
+
+  const result = await page
+    .waitForFunction(() => window.__PERF_API__?.getBenchResult() ?? null, undefined, {
+      timeout: 180_000,
+    })
+    .then((handle) => handle.jsonValue());
+  if (!result) throw new Error('基准结果为空');
+
+  console.log('[smoke] cycle 短跑', {
+    mode: result.mode,
+    segments: result.segments.map((segment: { tier: string; stats: { steady: { frames: number; p95: number } }; switch: { applyMs: number; firstFrameMs: number | null } | null }) => ({
+      tier: segment.tier,
+      steady: segment.stats.steady.frames,
+      p95: segment.stats.steady.p95,
+      applyMs: segment.switch?.applyMs ?? null,
+      firstFrameMs: segment.switch?.firstFrameMs ?? null,
+    })),
+    tierEvents: result.tierEvents,
+  });
+
+  expect(result.version).toBe('m0-bench-3');
+  expect(result.mode).toBe('cycle');
+  expect(result.segments).toHaveLength(4);
+  expect(result.segments.map((segment: { tier: string }) => segment.tier)).toEqual([
+    'high',
+    'mid',
+    'low',
+    'high',
+  ]);
+  // 第一段没有切档；后三段都要带 applyMs 与切档首帧
+  expect(result.segments[0].switch).toBeNull();
+  for (const segment of result.segments.slice(1)) {
+    expect(segment.switch).not.toBeNull();
+    const switchCost = segment.switch;
+    if (!switchCost) throw new Error('切档记录缺失');
+    expect(switchCost.to).toBe(segment.tier);
+    expect(switchCost.applyMs).toBeGreaterThanOrEqual(0);
+    expect(switchCost.firstFrameMs).not.toBeNull();
+  }
+  // cycle 自动切档写入 tierEvents，且看门狗关闭避免抢档
+  expect(result.tierEvents.filter((event: { source: string }) => event.source === 'bench')).toHaveLength(3);
+  expect(result.watchdogEnabled).toBe(false);
+  // 分段 stats 至少有一段采到 steady 帧（沙箱帧率低，不要求每段都有）
+  expect(
+    result.segments.some(
+      (segment: { stats: { steady: { frames: number } } }) => segment.stats.steady.frames > 0,
+    ),
+  ).toBe(true);
+  // 分段窗口按 [start, end) 划分，采集结束的那一帧可能落在最后一段之外，
+  // 所以只要求「段内帧数 ≤ 总帧数且大部分被覆盖」，精确铺满由单测保证。
+  const segmentFrames = result.segments.reduce(
+    (sum: number, segment: { stats: { raw: { frames: number } } }) => sum + segment.stats.raw.frames,
+    0,
+  );
+  expect(segmentFrames).toBeGreaterThan(0);
+  expect(segmentFrames).toBeLessThanOrEqual(result.stats.raw.frames);
+  expect(result.buckets).toEqual([]);
+  expect(consoleErrors).toEqual([]);
+});
+
+test('基准 long 短跑：60s 桶 / 10s heap 序列 / 漂移字段齐全', async ({ page }) => {
+  const consoleErrors: string[] = [];
+  page.on('console', (message) => {
+    if (message.type() === 'error') consoleErrors.push(message.text());
+  });
+  page.on('pageerror', (error) => consoleErrors.push(`pageerror: ${error.message}`));
+
+  // 5s 版本：1 个截断桶（0–5s），首尾各 1 次 heap 采样
+  await page.goto('/?bench=1&mode=long&seconds=5&tier=high&warmup=1');
+  await page.waitForFunction(() => window.__PERF_API__?.ready === true, undefined, {
+    timeout: 120_000,
+  });
+
+  const result = await page
+    .waitForFunction(() => window.__PERF_API__?.getBenchResult() ?? null, undefined, {
+      timeout: 180_000,
+    })
+    .then((handle) => handle.jsonValue());
+  if (!result) throw new Error('基准结果为空');
+
+  console.log('[smoke] long 短跑', {
+    mode: result.mode,
+    buckets: result.buckets.map((bucket: { index: number; stats: { frames: number; p95: number; max: number } }) => ({
+      index: bucket.index,
+      frames: bucket.stats.frames,
+      p95: bucket.stats.p95,
+      max: bucket.stats.max,
+    })),
+    heapSummary: result.heapSummary,
+    drift: result.drift,
+  });
+
+  expect(result.version).toBe('m0-bench-3');
+  expect(result.mode).toBe('long');
+  expect(result.buckets).toHaveLength(1);
+  expect(result.buckets[0].startMs).toBe(0);
+  expect(result.buckets[0].endMs).toBe(5_000);
+  expect(result.buckets[0].stats.frames).toBeGreaterThan(0);
+  expect(result.stats.raw.max).toBeGreaterThan(0);
+  // heap 序列：开始 + 结束至少 2 个点，斜率是数字
+  expect(result.heapSeries.length).toBeGreaterThanOrEqual(2);
+  expect(result.heapSummary).not.toBeNull();
+  const heap = result.heapSummary;
+  if (!heap) throw new Error('heap 汇总缺失');
+  expect(typeof heap.slopeMBPerMinute).toBe('number');
+  // 只有 1 个桶时无法判断漂移
+  expect(result.drift).toBeNull();
+  expect(result.segments).toEqual([]);
+  expect(Array.isArray(result.tierEvents)).toBe(true);
+  expect(result.watchdogEnabled).toBe(true);
+  // 面板与 JSON 导出复用
+  await expect(page.locator('[data-bench="copy"]')).toBeEnabled();
+  await expect(page.locator('[data-bench="download"]')).toBeEnabled();
   expect(consoleErrors).toEqual([]);
 });
 
