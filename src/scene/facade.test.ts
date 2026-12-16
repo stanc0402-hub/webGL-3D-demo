@@ -5,8 +5,12 @@ import {
   facadeMoireFade,
   facadePatternWeight,
   facadeRow,
+  floorLineMask,
   lowBandMask,
+  podiumMask,
+  shopWindowMask,
   windowMask,
+  windowShade,
 } from './facade';
 import { FACADE } from './palette';
 
@@ -98,5 +102,34 @@ describe('low 档单层暗窗带', () => {
     expect(lowBandMask(0.4)).toBeGreaterThan(0.9);
     expect(lowBandMask(0.02)).toBe(0);
     expect(lowBandMask(0.95)).toBe(0);
+  });
+});
+
+describe('裙房 / 楼层线 / 逐窗明暗', () => {
+  it('裙房遮罩只在基座高度以下为 1，无裙房类型恒为 0', () => {
+    expect(podiumMask(2, 6.6)).toBe(1);
+    expect(podiumMask(6.6, 6.6)).toBe(0);
+    expect(podiumMask(2, 0)).toBe(0);
+  });
+
+  it('楼层线在层边界处最重，层中间为 0', () => {
+    expect(floorLineMask(0)).toBe(1);
+    expect(floorLineMask(0.5)).toBe(0);
+    expect(floorLineMask(0.995)).toBeGreaterThan(0.9);
+  });
+
+  it('店面玻璃比标准窗更宽（margin 更小）', () => {
+    expect(shopWindowMask(0.08, 0.5, 0.06, 0.74)).toBe(1);
+    expect(windowMask(0.08, 0.5)).toBe(0);
+  });
+
+  it('逐窗明暗随 cell 随机值单调，强度 0 时等于 1', () => {
+    expect(windowShade(0, 1)).toBeCloseTo(0.86, 5);
+    expect(windowShade(1, 1)).toBeCloseTo(1.14, 5);
+    expect(windowShade(0, 0.5)).toBeCloseTo(0.93, 5);
+    expect(windowShade(0.37, 0)).toBe(1);
+    const low = windowShade(0.2, 0.6);
+    const high = windowShade(0.8, 0.6);
+    expect(high).toBeGreaterThan(low);
   });
 });

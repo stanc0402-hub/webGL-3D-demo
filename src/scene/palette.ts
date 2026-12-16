@@ -9,10 +9,12 @@
 
 export const PALETTE = {
   /** 背景（与 CSS 渐变保持一致） */
-  background: 0xf2f1ee,
-  backgroundCss: '#f2f1ee',
-  /** 建筑米白主调 4 个批次（略有色差，避免死板） */
-  building: [0xf1e9da, 0xe9e0cf, 0xf4ede1, 0xe3dac8] as const,
+  background: 0xeef2f1,
+  backgroundCss: '#eef2f1',
+  /** 建筑米白主调（按原型 × 冷暖分成 8 个批次，见 BUILDING_STYLES） */
+  building: [0xf3ead9, 0xece3d0, 0xf0e6d3, 0xe6ddcb, 0xe7e3d8, 0xdcd8cc, 0xf4ede1, 0xe9e0cd] as const,
+  /** 屋顶（柔和的灰米色，避免整块和立面同色） */
+  roof: 0xd6d1c6,
   /** 地标单独材质 */
   buildingLandmark: 0xefe2ca,
   /** 青蓝玻璃（只作点缀） */
@@ -20,18 +22,19 @@ export const PALETTE = {
   /** 亮灯窗（暖白） */
   windowLit: 0xffe6b8,
   /** 水面 */
-  water: 0x3f86bd,
-  waterDeep: 0x2b6a9c,
+  water: 0x4c9bc8,
+  waterDeep: 0x3179ad,
   foam: 0xeef3f5,
-  /** 地形三档低饱和绿 */
-  terrainLow: 0x7c8a66,
-  terrainMid: 0x74845d,
-  terrainHigh: 0x93a07c,
-  /** 公园 / 道路 */
-  park: 0x6f8a5e,
+  /** 地形三档绿：取参照图草地采样值（#b1cb74 / #b8d078 / #c0d889 一带） */
+  terrainLow: 0xb4cf78,
+  terrainMid: 0xc2d985,
+  terrainHigh: 0xd2e2a0,
+  /** 公园稍暖一档，和地形区分但不抢眼 */
+  park: 0xb7d079,
+  /** 道路 / 桥 */
   road: 0x9aa0a6,
   roadBridge: 0xc0503f,
-  waterLine: 0x4d86a8,
+  waterLine: 0x4f8fb4,
   /** POI 红环 */
   poi: 0xd0473d,
   /** 圆角厚板侧壁地质层 */
@@ -94,3 +97,104 @@ export const DIORAMA = {
   /** 顶面与侧壁颜色过渡高度（米） */
   topBlendMeters: 6,
 } as const;
+
+/**
+ * 光照现状（诊断用，改色后再看这里的值）。
+ * 半球光负责提亮背光面与地面反弹，方向光只负责形体和阴影。
+ */
+export const LIGHTING = {
+  hemiSky: 0xe8eff8,
+  hemiGround: 0xded7c6,
+  /** 半球光强度：从 0.9 提到 1.35，抬升背光面，避免整片发灰发暗 */
+  hemiIntensity: 1.5,
+  sunColor: 0xfff4e2,
+  /** 方向光强度：从 2.1 降到 1.8，压一点明暗反差 */
+  sunIntensity: 1.8,
+} as const;
+
+export type BuildingArchetype = 'slab' | 'tower' | 'industrial' | 'block';
+
+/** 一档立面风格 = 一个材质批次（材质上限 8，正好 4 原型 × 2 冷暖） */
+export interface BuildingStyle {
+  id: string;
+  archetype: BuildingArchetype;
+  color: number;
+  /** 层高（米） */
+  floorHeight: number;
+  windowWidth: number;
+  pierWidth: number;
+  windowHeightRatio: number;
+  windowMargin: number;
+  litRatio: number;
+  /** 裙房层数（0 = 无裙房） */
+  podiumFloors: number;
+  /** 裙房窗洞内缩（更小 = 更宽的店面玻璃） */
+  podiumMargin: number;
+  /** 裙房窗高比 */
+  podiumHeightRatio: number;
+  /** 楼层线强度 0..1 */
+  floorLine: number;
+  /** 逐窗明暗层次强度 0..1 */
+  windowVariation: number;
+  /** 玻璃基色（冷暖微差） */
+  glass: number;
+}
+
+/**
+ * 6 个建筑批次：板楼 / 塔楼 / 厂房 × 冷暖两档（矩阵上限 8，留 2 个余量给后续风格）。
+ * 目的不是换皮，而是让近景的层高、窗宽、裙房、亮灯比例有真实差异；
+ * 街区类归入板楼批次，避免为了色差再拆批次把 draw call 顶到 30。
+ */
+export const BUILDING_STYLES: readonly BuildingStyle[] = [
+  {
+    id: 'slab-warm', archetype: 'slab', color: 0xf3ead9,
+    floorHeight: 3.3, windowWidth: 2.1, pierWidth: 2.0, windowHeightRatio: 0.46, windowMargin: 0.2,
+    litRatio: 0.18, podiumFloors: 2, podiumMargin: 0.06, podiumHeightRatio: 0.74,
+    floorLine: 0.34, windowVariation: 0.5, glass: 0x5f7f96,
+  },
+  {
+    id: 'slab-cool', archetype: 'slab', color: 0xece3d0,
+    floorHeight: 3.3, windowWidth: 2.0, pierWidth: 2.1, windowHeightRatio: 0.44, windowMargin: 0.22,
+    litRatio: 0.14, podiumFloors: 2, podiumMargin: 0.1, podiumHeightRatio: 0.7,
+    floorLine: 0.3, windowVariation: 0.44, glass: 0x557a92,
+  },
+  {
+    id: 'tower-warm', archetype: 'tower', color: 0xf0e6d3,
+    floorHeight: 3.9, windowWidth: 1.7, pierWidth: 1.5, windowHeightRatio: 0.52, windowMargin: 0.22,
+    litRatio: 0.26, podiumFloors: 3, podiumMargin: 0.08, podiumHeightRatio: 0.78,
+    floorLine: 0.2, windowVariation: 0.72, glass: 0x4f7893,
+  },
+  {
+    id: 'tower-cool', archetype: 'tower', color: 0xe6ddcb,
+    floorHeight: 3.9, windowWidth: 1.6, pierWidth: 1.4, windowHeightRatio: 0.54, windowMargin: 0.24,
+    litRatio: 0.3, podiumFloors: 3, podiumMargin: 0.06, podiumHeightRatio: 0.8,
+    floorLine: 0.16, windowVariation: 0.8, glass: 0x4a7390,
+  },
+  {
+    id: 'industrial-warm', archetype: 'industrial', color: 0xe7e3d8,
+    floorHeight: 6.2, windowWidth: 3.2, pierWidth: 1.3, windowHeightRatio: 0.55, windowMargin: 0.14,
+    litRatio: 0.08, podiumFloors: 0, podiumMargin: 0.1, podiumHeightRatio: 0.62,
+    floorLine: 0.28, windowVariation: 0.22, glass: 0x6d8798,
+  },
+  {
+    id: 'industrial-cool', archetype: 'industrial', color: 0xdcd8cc,
+    floorHeight: 5.8, windowWidth: 2.9, pierWidth: 1.5, windowHeightRatio: 0.52, windowMargin: 0.16,
+    litRatio: 0.06, podiumFloors: 0, podiumMargin: 0.12, podiumHeightRatio: 0.6,
+    floorLine: 0.24, windowVariation: 0.18, glass: 0x66818f,
+  },
+] as const;
+
+/** 裙房基座压暗系数 / 楼层线宽度（格内归一化） */
+export const FACADE_EXTRAS = {
+  /** 裙房基座压暗系数（0.5 = 墙面亮度减半） */
+  podiumDarken: 0.52,
+  podiumLineWidth: 0.03,
+  /** 楼层线宽度（格内归一化，约 3.3m 层高的 15cm） */
+  floorLineWidth: 0.05,
+  /** 逐窗明暗的下限与幅度：拉大层次，近景能看出来 */
+  windowDarkest: 0.78,
+  windowBrightest: 1.3,
+} as const;
+
+/** 地形坡度明暗：从 0.78 提到 0.92，弱化坡面压暗 */
+export const TERRAIN_SHADING = { slopeFloor: 0.94 } as const;

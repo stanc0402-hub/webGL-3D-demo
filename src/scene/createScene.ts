@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { buildingTint, styleIndexFor } from './buildingStyles';
 import {
   BUILDING_FLAGS,
   type BuildingChunk,
@@ -14,7 +15,7 @@ import { resolveDpr, type QualityProfile } from '../quality/quality';
 import { applyCameraConstraints } from './cameraBounds';
 import { createDioramaBase, type DioramaBase } from './dioramaBase';
 import { createFacadeMaterials } from './facadeMaterial';
-import { PALETTE, WATER_LEVEL_M } from './palette';
+import { BUILDING_STYLES, LIGHTING, PALETTE, WATER_LEVEL_M } from './palette';
 import { snapShadowCenter } from './shadowSnap';
 import { createTerrainMaterial, type TerrainMaterial } from './terrainMaterial';
 import { createTerrainLodMesh, type TerrainLodMesh, type TerrainLodStats } from './terrainLodMesh';
@@ -151,10 +152,10 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
   controls.screenSpacePanning = false;
 
   // 半球光负责环境色，单方向光负责投影（浅色场景：天空冷、地面暖）
-  const hemi = new THREE.HemisphereLight(0xdfe7f2, 0xc9c2b4, 0.9);
+  const hemi = new THREE.HemisphereLight(LIGHTING.hemiSky, LIGHTING.hemiGround, LIGHTING.hemiIntensity);
   scene.add(hemi);
 
-  const sun = new THREE.DirectionalLight(0xfff3e0, 2.1);
+  const sun = new THREE.DirectionalLight(LIGHTING.sunColor, LIGHTING.sunIntensity);
   sun.position.set(320, SCENE_BASE_HEIGHT + 520, -180);
   sun.castShadow = true;
   sun.shadow.mapSize.set(2048, 2048);
@@ -445,9 +446,11 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
     boxGeometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
   }
 
-  // 4 个米白批次 + 1 个地标材质，全部走同一套程序化窗格 shader
-  const facadeBatches = PALETTE.building.map((color) => createFacadeMaterials({ color }));
+  // 6 个原型批次（板楼 / 塔楼 / 厂房 × 冷暖）+ 1 个地标材质，
+  // 全部走同一套程序化窗格 shader；materialId 上限按 8 控制，地标不占 materialId。
+  const facadeBatches = BUILDING_STYLES.map((style) => createFacadeMaterials({ style }));
   const landmarkBatch = createFacadeMaterials({
+    style: BUILDING_STYLES[2],
     color: PALETTE.buildingLandmark,
     landmark: true,
   });
@@ -460,6 +463,7 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
   function disposeBuildings(): void {
     for (const group of buildingGroups) {
       scene.remove(group.mesh);
+      group.mesh.geometry.dispose();
       group.mesh.dispose();
     }
     buildingGroups = [];
@@ -486,32 +490,53 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
     chunk.records.forEach((record, index) => {
       if ((record.flags & BUILDING_FLAGS.UNDERGROUND) !== 0) return;
       const materialIndex =
-        index === landmarkIndex ? buildingMaterials.length - 1 : Math.min(record.materialId, 3);
+        index === landmarkIndex
+          ? buildingMaterials.length - 1
+          : styleIndexFor({
+              x: record.x,
+              z: record.z,
+              width: record.width,
+              depth: record.depth,
+              height: record.height,
+            });
       (grouped[materialIndex] ??= []).push(record);
     });
 
     const dummy = new THREE.Object3D();
+    const tint = new THREE.Color();
     grouped.forEach((records, materialIndex) => {
       if (!records || records.length === 0) return;
-      const mesh = new THREE.InstancedMesh(
-        boxGeometry,
-        buildingMaterials[materialIndex],
-        records.length,
-      );
+      // 每个批次克隆一份几何，用来挂逐实例的基座高度（裙房从本栋地面起算）
+      const geometry = boxGeometry.clone();
+      const baseYs = new Float32Array(records.length);
+      geometry.setAttribute('aBaseY', new THREE.InstancedBufferAttribute(baseYs, 1));
+      const mesh = new THREE.InstancedMesh(geometry, buildingMaterials[materialIndex], records.length);
       mesh.instanceMatrix.setUsage(THREE.StaticDrawUsage);
       mesh.castShadow = true;
       mesh.receiveShadow = true;
 
       records.forEach((record, index) => {
         // 建筑落在真实地形上，略微下沉 1m 以免坡地悬空
-        dummy.position.set(record.x, heightAt(record.x, record.z) - 1, record.z);
+        const baseY = heightAt(record.x, record.z) - 1;
+        baseYs[index] = baseY;
+        dummy.position.set(record.x, baseY, record.z);
         dummy.rotation.set(0, record.rotation, 0);
         dummy.scale.set(record.width, record.height + 1, record.depth);
         dummy.updateMatrix();
         mesh.setMatrixAt(index, dummy.matrix);
+        const [r, g, b] = buildingTint({
+          x: record.x,
+          z: record.z,
+          width: record.width,
+          depth: record.depth,
+          height: record.height,
+        });
+        mesh.setColorAt(index, tint.setRGB(r, g, b));
       });
 
       mesh.instanceMatrix.needsUpdate = true;
+      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+      (geometry.getAttribute('aBaseY') as THREE.InstancedBufferAttribute).needsUpdate = true;
       scene.add(mesh);
       buildingGroups.push({ mesh, total: records.length });
     });

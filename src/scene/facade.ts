@@ -60,3 +60,35 @@ export function smoothstep(edge0: number, edge1: number, x: number): number {
   const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
   return t * t * (3 - 2 * t);
 }
+
+/** 裙房遮罩：localH < podiumHeight 为 1（0 = 无裙房类型恒为 0） */
+export function podiumMask(localH: number, podiumHeight: number): number {
+  if (!(podiumHeight > 0) || !Number.isFinite(localH)) return 0;
+  return 1 - smoothstep(podiumHeight - 0.35, podiumHeight, localH);
+}
+
+/** 楼层线遮罩：格内行坐标靠近 0/1 时为 1（与 shader 的 lineMask 一致） */
+export function floorLineMask(localRow: number, width = 0.035): number {
+  if (!Number.isFinite(localRow)) return 0;
+  const edge = Math.min(localRow, 1 - localRow);
+  return 1 - smoothstep(0, width, edge);
+}
+
+/** 裙房店面玻璃遮罩（更宽更矮的窗洞） */
+export function shopWindowMask(fx: number, fy: number, margin: number, heightRatio: number): number {
+  const halfGap = (1 - heightRatio) / 2;
+  const insideX = fx > margin && fx < 1 - margin;
+  const insideY = fy > halfGap && fy < 1 - halfGap;
+  return insideX && insideY ? 1 : 0;
+}
+
+/** 逐窗明暗系数：cellRandom ∈ [0,1]，variation 为风格强度 */
+export function windowShade(
+  cellRandom: number,
+  variation: number,
+  darkest = 0.86,
+  brightest = 1.14,
+): number {
+  const clamped = Math.max(0, Math.min(1, cellRandom));
+  return 1 + (darkest + (brightest - darkest) * clamped - 1) * variation;
+}
