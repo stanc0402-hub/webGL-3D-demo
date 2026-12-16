@@ -157,7 +157,7 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
   assetSummary.activeDemLevel = quality.profile.demLevel;
 
   sceneBundle.setTerrain(loaded.terrain);
-  sceneBundle.setBuildings(loaded.buildings);
+  sceneBundle.setBuildings(loaded.buildings, loaded.footprints);
   sceneBundle.setParks(loaded.parks.items);
   sceneBundle.setRoads(loaded.roads.items);
   sceneBundle.setWater(loaded.water);
@@ -656,6 +656,7 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
       labelMax: quality.profile.labelMax,
       renderedBuildings: sceneBundle.getRenderedBuildingCount(),
       assets: assetSummary,
+      footprints: sceneBundle.getFootprintStats(),
       labels: labels.getStats(),
       roadNames: sceneBundle.getRoadNameStats(),
       lod: { ...sceneBundle.getTerrainStats(), buildingLevel: sceneBundle.getBuildingLod() },

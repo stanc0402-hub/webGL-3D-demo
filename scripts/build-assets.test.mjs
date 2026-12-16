@@ -98,6 +98,10 @@ describe.skipIf(!existsSync(SOURCE_DIR))('资产构建确定性（真实数据�
       const buildingMeta = resultA.manifest.assets.find((asset) => asset.kind === 'buildings');
       expect(buildingMeta.bytes).toBe(buildingMeta.count * 32);
       expect(buildingMeta.count).toBe(1800);
+      // OSM 锚点 footprint 数量与源数据一致
+      const footprintMeta = resultA.manifest.assets.find((asset) => asset.kind === 'footprints');
+      expect(footprintMeta.count).toBe(100);
+      expect(footprintMeta.bytes).toBeGreaterThan(0);
       // 64 块近档 + 64 块远档
       expect(resultA.manifest.terrain.tiles.filter((tile) => tile.level === 'near')).toHaveLength(64);
       expect(resultA.manifest.terrain.tiles.filter((tile) => tile.level === 'far')).toHaveLength(64);

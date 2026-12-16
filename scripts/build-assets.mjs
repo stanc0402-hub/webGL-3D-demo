@@ -36,6 +36,12 @@ export const DEM_HEADER_BYTES = 32;
 export const DEM_MAGIC = 0x44454d32; // 'DEM2'
 export const DEM_VERSION = 2;
 
+/** footprints.bin（与 src/assets/schema.ts 保持一致） */
+export const FOOTPRINT_MAGIC = 0x46505431; // 'FPT1'
+export const FOOTPRINT_VERSION = 1;
+export const FOOTPRINT_HEADER_BYTES = 32;
+export const FOOTPRINT_RECORD_BYTES = 16;
+
 export const BUILDING_FLAGS = {
   CAST_SHADOW: 1 << 0,
   RECEIVE_SHADOW: 1 << 1,
@@ -264,6 +270,10 @@ export function parseGeoTiff(buffer) {
 
 function round1(value) {
   return Math.round(value * 10) / 10;
+}
+
+function round3(value) {
+  return Math.round(value * 1000) / 1000;
 }
 
 export function simplifyPath(points, tolerance = 1.5) {
@@ -495,6 +505,75 @@ export function encodeBuildings(records) {
   return buffer;
 }
 
+/** 局部顶点环归一化：去掉闭合重复点、按逆时针（x/z 俯视）定向、起点取最小坐标 */
+export function normalizeFootprintRing(points) {
+  const ring = [];
+  for (const [x, z] of points) {
+    const prev = ring[ring.length - 1];
+    if (!prev || Math.abs(prev[0] - x) > 1e-6 || Math.abs(prev[1] - z) > 1e-6) {
+      ring.push([round3(x), round3(z)]);
+    }
+  }
+  if (ring.length > 1) {
+    const first = ring[0];
+    const last = ring[ring.length - 1];
+    if (Math.abs(first[0] - last[0]) < 1e-6 && Math.abs(first[1] - last[1]) < 1e-6) ring.pop();
+  }
+  if (ring.length < 3) throw new Error('footprint 顶点不足 3 个');
+
+  // 场景平面 x=东、z=南：面积 < 0（俯视顺时针）时屋顶法线朝 +Y
+  let area2 = 0;
+  for (let i = 0; i < ring.length; i += 1) {
+    const [x0, z0] = ring[i];
+    const [x1, z1] = ring[(i + 1) % ring.length];
+    area2 += x0 * z1 - x1 * z0;
+  }
+  if (area2 > 0) ring.reverse();
+
+  // 起点固定为字典序最小点，保证同一栋楼多次构建字节一致
+  let start = 0;
+  for (let i = 1; i < ring.length; i += 1) {
+    if (ring[i][0] < ring[start][0] || (ring[i][0] === ring[start][0] && ring[i][1] < ring[start][1])) {
+      start = i;
+    }
+  }
+  return ring.slice(start).concat(ring.slice(0, start));
+}
+
+/** footprints.bin：32B 头 + N×16B 记录 + M×8B 局部 ENU 顶点 */
+export function encodeFootprints(records) {
+  const vertexTotal = records.reduce((sum, record) => sum + record.vertices.length / 2, 0);
+  const vertexOffset = FOOTPRINT_HEADER_BYTES + records.length * FOOTPRINT_RECORD_BYTES;
+  const buffer = Buffer.alloc(vertexOffset + vertexTotal * 8);
+
+  buffer.writeUInt32LE(FOOTPRINT_MAGIC, 0);
+  buffer.writeUInt16LE(FOOTPRINT_VERSION, 4);
+  buffer.writeUInt16LE(records.length, 6);
+  buffer.writeUInt32LE(vertexTotal, 8);
+  buffer.writeUInt32LE(FOOTPRINT_HEADER_BYTES, 12);
+  buffer.writeUInt32LE(vertexOffset, 16);
+
+  let cursor = 0;
+  records.forEach((record, index) => {
+    const base = FOOTPRINT_HEADER_BYTES + index * FOOTPRINT_RECORD_BYTES;
+    const vertexCount = record.vertices.length / 2;
+    buffer.writeUInt32LE(record.buildingId, base + 0);
+    buffer.writeUInt16LE(vertexCount, base + 4);
+    buffer.writeUInt16LE(record.materialId, base + 6);
+    buffer.writeFloatLE(record.height, base + 8);
+    buffer.writeUInt16LE(record.flags, base + 12);
+    buffer.writeUInt16LE(0, base + 14);
+    for (let v = 0; v < vertexCount; v += 1) {
+      const at = vertexOffset + (cursor + v) * 8;
+      buffer.writeFloatLE(record.vertices[v * 2], at);
+      buffer.writeFloatLE(record.vertices[v * 2 + 1], at + 4);
+    }
+    cursor += vertexCount;
+  });
+
+  return buffer;
+}
+
 /* ------------------------------------------------------------------ *
  * 主流程
  * ------------------------------------------------------------------ */
@@ -528,7 +607,7 @@ export function buildAssets({ srcDir, outDir, budgetBytes = DATASET.budgetBytes,
 
   /* --- 建筑 --- */
   const buildingsGeo = readJson(join(srcDir, 'buildings/buildings_filled.geojson'));
-  const records = [];
+  const entries = [];
 
   for (const feature of buildingsGeo.features) {
     const props = feature.properties;
@@ -568,25 +647,64 @@ export function buildAssets({ srcDir, outDir, budgetBytes = DATASET.budgetBytes,
     if (isOsm) flags |= BUILDING_FLAGS.SOURCE_OSM;
     if (props.height >= 80) flags |= BUILDING_FLAGS.LANDMARK;
 
-    records.push({
-      x,
-      z,
-      width,
-      depth,
-      height: Math.max(1, props.height ?? 6),
-      rotation,
-      materialId: materialIdFor(props.zone),
-      flags,
+    // OSM 锚点：把真实多边形转成相对记录中心的局部场景坐标（x=东、z=南）
+    const footprint = isOsm
+      ? normalizeFootprintRing(ring.map(([east, north]) => [east - x, -north - z]))
+      : null;
+
+    entries.push({
+      record: {
+        x,
+        z,
+        width,
+        depth,
+        height: Math.max(1, props.height ?? 6),
+        rotation,
+        materialId: materialIdFor(props.zone),
+        flags,
+      },
+      footprint,
     });
   }
 
   // 排序保证输出与 GeoJSON 顺序解耦（按坐标 + 尺寸），进一步强化确定性
-  records.sort((a, b) => a.x - b.x || a.z - b.z || a.height - b.height || a.materialId - b.materialId);
+  entries.sort(
+    (a, b) =>
+      a.record.x - b.record.x ||
+      a.record.z - b.record.z ||
+      a.record.height - b.record.height ||
+      a.record.materialId - b.record.materialId,
+  );
+  const records = entries.map((entry) => entry.record);
   emit('buildings.bin', encodeBuildings(records), {
     kind: 'buildings',
     count: records.length,
     recordBytes: BUILDING_RECORD_BYTES,
   });
+
+  const footprintRecords = [];
+  entries.forEach((entry, index) => {
+    if (!entry.footprint) return;
+    footprintRecords.push({
+      buildingId: index,
+      vertices: new Float32Array(entry.footprint.flat()),
+      height: entry.record.height,
+      materialId: entry.record.materialId,
+      flags: entry.record.flags,
+    });
+  });
+  const footprintBuffer = encodeFootprints(footprintRecords);
+  emit('footprints.bin', footprintBuffer, {
+    kind: 'footprints',
+    count: footprintRecords.length,
+    recordBytes: FOOTPRINT_RECORD_BYTES,
+  });
+  log(
+    `OSM footprint ${footprintRecords.length} 锚点 / ${footprintBuffer.length}B / ${footprintRecords.reduce(
+      (sum, item) => sum + item.vertices.length / 2,
+      0,
+    )} 顶点`,
+  );
 
   /* --- DEM --- */
   const tiffPath = join(srcDir, 'dem/dem_master_257node_grid_utm49n.tif');

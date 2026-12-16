@@ -2,17 +2,20 @@ import type {
   AssetManifest,
   BuildingChunk,
   DemLevel,
+  FootprintChunk,
   GeoJsonLayer,
   ParkFeature,
   RoadFeature,
   WaterLayer,
 } from './schema';
-import { parseBuildings, parseDemTile } from './readers';
+import { parseBuildings, parseDemTile, parseFootprints } from './readers';
 import { TerrainField, type TerrainTile } from './terrain';
 
 export interface LoadedAssets {
   manifest: AssetManifest;
   buildings: BuildingChunk;
+  /** OSM 锚点的真实多边形（其余建筑仍是程序化盒体） */
+  footprints: FootprintChunk;
   terrain: Record<DemLevel, TerrainField>;
   parks: GeoJsonLayer<ParkFeature>;
   roads: GeoJsonLayer<RoadFeature>;
@@ -64,8 +67,9 @@ async function loadTerrainLevel(
 export async function loadAssets(base = '/assets/'): Promise<LoadedAssets> {
   const manifest = await fetchJson<AssetManifest>(`${base}manifest.json`);
 
-  const [buildings, near, far, parks, roads, water] = await Promise.all([
+  const [buildings, footprints, near, far, parks, roads, water] = await Promise.all([
     fetchBuffer(`${base}buildings.bin`).then(parseBuildings),
+    fetchBuffer(`${base}footprints.bin`).then(parseFootprints),
     loadTerrainLevel(base, manifest, 'near'),
     loadTerrainLevel(base, manifest, 'far'),
     fetchJson<GeoJsonLayer<ParkFeature>>(`${base}parks.json`),
@@ -73,9 +77,16 @@ export async function loadAssets(base = '/assets/'): Promise<LoadedAssets> {
     fetchJson<WaterLayer>(`${base}water.json`),
   ]);
 
+  if (footprints.count !== buildings.osmCount) {
+    throw new Error(
+      `footprints ${footprints.count} 条与 buildings.bin 的 OSM 记录 ${buildings.osmCount} 条不一致`,
+    );
+  }
+
   return {
     manifest,
     buildings,
+    footprints,
     terrain: { near, far },
     parks,
     roads,

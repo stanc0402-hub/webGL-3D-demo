@@ -44,6 +44,7 @@ npm run assets:build -- --src /path/to/m0-4km
 ├── public/assets/                 运行时资产（由脚本生成，已提交）
 │   ├── manifest.json              每个文件的字节数 + sha256 + 总量
 │   ├── buildings.bin              1800 × 32B 定长记录
+│   ├── footprints.bin             100 个 OSM 锚点 × 真实多边形（663 顶点，6936B）
 │   ├── dem/terrain_r{r}_c{c}_{near|far}.bin   8×8×2 = 128 块瓦片
 │   ├── parks.json / roads.json / water.json   ENU 米制矢量图层
 ├── src/
@@ -70,9 +71,10 @@ npm run assets:build -- --src /path/to/m0-4km
 - `OrbitControls`：阻尼、俯仰角限制、距离 60–3200m。
 - 光照：`HemisphereLight` + 单个 `DirectionalLight`，`PCFSoftShadowMap`，**单张阴影贴图覆盖半径 500m**。
 - 地形：8×8 块 500m 瓦片拼成 4km × 4km 网格（近档 33×33 → 129×129 节点，远档 17×17 → 65×65）。
-- 建筑：1800 栋按「原型 × 冷暖」**合批成 6 个 `InstancedMesh`** + 1 个地标材质，底部按地形高程落地；每栋带 `aBaseY`（裙房从本栋地面起算）与实例色调微差。
+- 建筑：1800 栋中 **100 个 OSM 锚点用源数据真实多边形**（`footprints.bin`）合并成 **1 个 Mesh / 1 个 draw call**，其余 1700 栋按「原型 × 冷暖」合批成 6 个 `InstancedMesh` + 1 个地标材质；两类建筑都按 footprint 顶点（程序化为四角）+ 中心采样 DEM，基座取最低点、墙体向下延伸裙边（`max(2m, 3×高差)`，封顶 12m），每栋带 `aBaseY`（窗格从本栋地面起算）与色调微差。GLO-30 是 DSM，统一按 **3m 经验值**折回地面（见 §7 假设）。
 - 图层：公园（合并多边形 1 个 draw call）、水面（1 个）、道路 + 拱桥 + 水岸线合并成 1 个顶点色线图层，全部按地形高程重铺。
 - 路名（M1 第二批）：140 条带名记录去重成 57 个名称，剔除 2 个桥名（由 POI 卡承担）后烘焙 **55 条**，启动期用 canvas 烘焙成 **2048×768 图集（实测 PNG 233KB）+ 1 个合并网格 = 1 个 draw call**；文字沿道路方向角旋转、逐顶点贴地形抬高 1.6m，单屏 ≤60 / 总量 ≤200，按等级权重 → 距离排序、屏幕 AABB 重叠时丢低优先级；相机像素/米 < 0.6 全隐、> 0.85 全显。DOM 标签层不再出现道路名，只保留 POI / 公园 / 桥梁 / 片区，开关标签层不影响路名。
+- 真实 footprint（M2 第一批）：`source=osm` 的 100 个要素从 `buildings_filled.geojson` 提取真实多边形，构建期写成 `public/assets/footprints.bin`（32B 头 + 100×16B 记录 + 663×8B 局部 ENU 顶点，共 **6,936B**，sha256 进 manifest）；运行时耳切三角化 + 墙体/屋顶/裙边合并成 1 个 Mesh，复用立面窗格材质（世界坐标算 UV），三角形 → `buildingId` 映射用于拾取；程序化建筑仍是矩形 InstancedMesh。合并网格不参与实例裁剪，三档均保留 100 栋。
 - 交互（M1）：13 个 POI（神农城 + 10 个程序化公园 + 2 座有名字的桥），近层标签开卡、远层只聚焦；canvas 点击走「500m 瓦片 AABB 粗筛 → InstancedMesh raycast」，命中建筑用 instanceColor 提亮，普通建筑开通用卡；POI 卡打开时 600ms 缓动飞到目标点。
 - 阴影：单张 500m 阴影贴图按需重绘（阴影中心移动 ≥ 1 texel 或几何/档位变化才更新），静止时整帧复用。
 - 不做：水面反射、后处理、移动端适配。
@@ -117,6 +119,22 @@ npm run assets:build -- --src /path/to/m0-4km
 | 26 | u16 | flags | bit0 投阴影、bit1 收阴影、bit2 地标（h≥80）、bit3 地下、**bit4 来自 OSM** |
 | 28 | u32 | reserved | 0 |
 
+**OSM footprint（FPT1）**：32B 头 + `count×16B` 记录 + `vertexTotal×8B` 局部顶点
+
+| 偏移 | 类型 | 字段 |
+| --- | --- | --- |
+| 0 | u32 | magic `'FPT1'` |
+| 4 | u16 | version = 1 |
+| 6 | u16 | count（100） |
+| 8 | u32 | vertexTotal（663） |
+| 12 | u32 | recordOffset = 32 |
+| 16 | u32 | vertexOffset = 32 + count×16 |
+| 20–31 | u32×3 | reserved |
+
+记录 16B：`buildingId u32 | vertexCount u16 | materialId u16 | height f32 | flags u16 | reserved u16`；顶点为相对同下标 `buildings.bin` 记录 (x,z) 的局部 ENU `(x,z) f32`，环已归一化为「俯视顺时针 + 最小坐标起点」，运行时耳切三角化。当前 **100 个 OSM 锚点 / 663 个源顶点 / 6,936B**，sha256 写入 manifest，构建两次字节一致（`scripts/build-assets.test.mjs` 覆盖）。
+
+**DSM 3m 修正假设**：GLO-30 是 DSM，建成区屋顶/树冠会把地面高程抬高。本批对所有建筑采样值统一减去 **3m** 后再取最小值作为基座；假设 4km 研究区全部属于建成区。屋顶高度仍按记录 `height` 从修正后的地面起算，因此建筑不会被整体抬高；裙边向下 `max(2m, 3×局部高差)`（封顶 12m）主要作为 DEM 低估 / 插值误差的安全垫。后续若接入 landcover 掩膜，应只在 urban 类做该修正。
+
 **DEM 瓦片（DEM2）**：32B 头 + gridSize² 个 **uint16（0.1m 量化）**
 
 | 偏移 | 类型 | 字段 |
@@ -138,7 +156,7 @@ npm run assets:build -- --src /path/to/m0-4km
 
 **manifest.json**：`dataset`（原点、DEM 参数、高程范围）、`terrain.tiles`（128 条瓦片元信息）、`assets`（每个文件的 bytes + sha256）、`totals`（文件数、总字节、2MB 预算）。构建脚本会回读校验每个文件的字节数与 sha256。
 
-**资产体积与瓦片流式（M1 结论：不做）**：4×4 全套 132 个文件共 **282,116B（≈275.5KiB）**，manifest 的 2MB 预算只用了 13.5%；近档 DEM 单瓦片 **2210B**、远档 **610B**，距「单瓦片 120KB」上限差两个数量级。因此本轮仍然一次拉全量资产，**不引入瓦片流式加载**；等 M2 扩到多城市（城市数 ×N、单城资产量接近 120KB/瓦片）再按相机距离做瓦片调度。当前这套资产的瓶颈在 draw call 与几何量，不在网络。
+**资产体积与瓦片流式（M1 结论：不做）**：4×4 全套 **133 个文件共 289,052B（≈282.3KiB）**（含新增 `footprints.bin` 6,936B），manifest 的 2MB 预算只用了 14.4%；近档 DEM 单瓦片 **2210B**、远档 **610B**，距「单瓦片 120KB」上限差两个数量级。因此 M2 本轮仍然一次拉全量资产，**不引入瓦片流式加载**；等扩到多城市（城市数 ×N、单城资产量接近 120KB/瓦片）再按相机距离做瓦片调度。当前这套资产的瓶颈在 draw call 与几何量，不在网络。
 
 ## 8. 性能基线
 
@@ -150,13 +168,13 @@ npm run assets:build -- --src /path/to/m0-4km
 
 | tier | draw call（静止帧） | 三角形（静止帧） | 建筑实例 |
 | --- | --- | --- | --- |
-| high | 18 | 59k（移动/阴影重绘帧 82k） | 1800 |
-| mid | 18 | 52k（峰值 68k） | 1200 |
-| low | 17 | 42k | 600 |
+| high | 17 | 60k | 1800（含 OSM 合并 100） |
+| mid | 17 | 53k | 1200（含 OSM 合并 100） |
+| low | 16 | 42k | 600（含 OSM 合并 100） |
 
-贴地路名固定贡献 1 个 draw call（合并网格 + 单张图集），三档不变；相比 M1 第一批（high 16 / mid 16 / low 15）每个档位 +1。
+OSM 真实 footprint 合并网格固定 1 个 draw call / 1,789 三角形，三档都保留 100 栋（不参与实例裁剪）；贴地路名另固定 1 个 draw call。
 
-软件光栅下 P95 帧时间约 2s，**不代表目标机**；真实 GPU 上这一规模的 draw call 与三角形量属于轻负载。冒烟结果落盘 `test-results/perf-report.json`、`smoke-scene.png`、贴地路名截图 `m1-roadnames.png` / `m1-roadnames-zoom.png`（同图归档在 `handoff/`，便于前后对比）。
+软件光栅下 P95 帧时间约 2s，**不代表目标机**；真实 GPU 上这一规模的 draw call 与三角形量属于轻负载。冒烟结果落盘 `test-results/perf-report.json`、`smoke-scene.png`、贴地路名截图 `m1-roadnames.png` / `m1-roadnames-zoom.png`、坡地贴合截图 `m2-slope-building.png`（同图与 before/after 对比归档在 `handoff/`）。
 
 ### 基准模式 `?bench=1`
 
@@ -210,18 +228,19 @@ http://127.0.0.1:5173/?bench=1&mode=long&seconds=600&tier=high
 ## 9. 测试
 
 ```bash
-npm test        # 203 个单测
-npm run smoke   # Chromium：7 个用例（拖拽/切档、标签/路名/卡片/边界、基准三机位短跑、基准 cycle 短跑、基准 long 短跑、手动切档事件、3D 拾取闭环）
+npm test        # 216 个单测
+npm run smoke   # Chromium：8 个用例（拖拽/切档、标签/路名/卡片/边界、基准三机位短跑、基准 cycle 短跑、基准 long 短跑、手动切档事件、M2 坡地贴合、3D 拾取闭环）
 ```
 
 - `src/geo/enu.test.ts`：ENU 正反算、往返 < 1cm、EPSG:3857 反例。
 - `src/assets/readers.test.ts`：32B 建筑记录、DEM2 uint16、魔数/版本/截断报错。
 - `src/assets/terrain.test.ts`：4 块拼合、共享边一致、双线性插值、索引数。
-- `scripts/build-assets.test.mjs`：同输入两次构建字节一致、manifest sha 校验、切瓦片共享边、脚本 ENU 与运行时 ENU 一致。
+- `scripts/build-assets.test.mjs`：同输入两次构建字节一致、manifest sha 校验、切瓦片共享边、脚本 ENU 与运行时 ENU 一致、footprints 资产 100 条。
 - `src/scene/buildingStyles.test.ts`：原型判定阈值、批次上限 8、确定性、逐栋色调范围。
 - `src/scene/terrainLodMesh.test.ts`：切档不重建几何（几何 / position 属性 / 索引对象引用不变，只改 drawRange 与可见性）。
 - `src/poi/pois.test.ts`：POI 派生（神农城 + 10 公园 + 2 桥）、桥名去重 / 步行街排除、120m 关联半径、来源字段、连续 20 次切换反查。
 - `src/scene/picking.test.ts`：屏幕坐标 → NDC、500m 瓦片 AABB 粗筛、instanceId → 记录下标、高亮提亮与开关。
+- `src/scene/footprints.test.ts`：顺时针 / 逆时针 / 凹多边形三角化与绕向、裙边高度封顶、基座取最低采样点、DSM 3m 修正、矩形四角 + 中心采样、合并几何三角形 → buildingId 映射、基座间隙 ≤0.2m、坡度最大建筑定位。
 - `src/scene/flight.test.ts`：600ms 缓动、起止点、终点误差、飞行中缩放距离不变。
 - `src/perf/bench.test.ts`：P50/P95/P99、卡顿计数、raw/steady 拆分与预热排除、结果装配（画布/DPR/逐帧档位/预算判定）、固定机位时间线、cycle 分段边界与档位顺序、切档首帧排除与 applyMs、long 60s 桶划分 / P95 漂移判定 / heap 斜率。
 - `src/perf/tierEvents.test.ts`：手动切档、看门狗降档与 cycle 自动切档都落事件，`source` / `windowP95` 字段正确。
@@ -229,13 +248,13 @@ npm run smoke   # Chromium：7 个用例（拖拽/切档、标签/路名/卡片/
 - `src/perf/budget.test.ts`：draw call ≤30、high/mid ≤500k、low ≤150k、资产 ≤1MB。
 - `src/ui/labels.test.ts`：分层、权重分桶、AABB 剔除、POI 详情标签、桥梁与公园排序、DOM 标签不含道路名（road=0）、low 档上限 16。
 - `src/scene/roadNames.test.ts`：道路方向角翻转、按长度取折线中点、同名取最长、总量截断 200、单屏 60 与 AABB 重叠剔除、缩放淡入淡出区间、图集货架打包确定性 / UV 翻转 / 超限报错、贴地几何顶点（lift=1.6m）与索引数。
-- `tests/smoke.spec.ts`：真实资产加载、draw call < 30、1800 栋、两档 DEM 各 64 块、标签/开卡/相机边界、远层只聚焦、贴地路名 1 draw call / 单屏 ≤60 / 总量 ≤200 / 图集 ≤300KB、标签层开关不影响路名、切档后路名不变、远层路名淡出为 0、3D 点建筑高亮（拾取 ≤8ms）、点 POI 开卡、飞到 POI 终点误差 ≤5m、普通建筑卡字段、连续 20 次切换、基准 pose / cycle / long 短跑字段齐全（cycle 4 段顺序 + 切档耗时、long 桶 + heap 序列）、运行中手动切档写入 `tierEvents`、无 console error。
+- `tests/smoke.spec.ts`：真实资产加载、draw call < 30、1800 栋、两档 DEM 各 64 块、标签/开卡/相机边界、远层只聚焦、贴地路名 1 draw call / 单屏 ≤60 / 总量 ≤200 / 图集 ≤300KB、标签层开关不影响路名、切档后路名不变、远层路名淡出为 0、OSM footprint 100 锚点 / 663 源顶点 / 6936B / 1 draw call / 基座间隙 ≤0.2m、坡地贴合截图、切档后合并网格不丢、3D 点建筑高亮（拾取 ≤8ms）、点 POI 开卡、飞到 POI 终点误差 ≤5m、普通建筑卡字段、连续 20 次切换、基准 pose / cycle / long 短跑字段齐全（cycle 4 段顺序 + 切档耗时、long 桶 + heap 序列）、运行中手动切档写入 `tierEvents`、无 console error。
 
 ## 10. 下一步
 
-1. 瓦片流式：M1 实测 4×4 全套 282KB、单瓦片最坏 2210B，远低于 120KB/瓦片预算，**本轮不做**；M2 多城市数据量上来后再按相机距离调度。
+1. 瓦片流式：M1 实测 4×4 全套 289KB、单瓦片最坏 2210B，远低于 120KB/瓦片预算，**本轮不做**；扩到多城市、数据量上来后再按相机距离调度。
 2. 贴地路名现在是 32m 世界字高、单色无描边；后续可补屏幕空间最小字号与沿路曲线的逐字弯曲（描边会突破 300KB 图集预算，需要换 SDF 或分块图集）。
-3. 建筑几何仍是盒体（procedural 用 w/d/rotation，OSM 用 AABB），后续接真实轮廓 + LOD + 材质分桶。
+3. 建筑已接入 OSM 真实轮廓（100 个锚点、1 个合并 Mesh）；下一步补 OSM `height`/`levels` 标签优先级、带 landcover 掩膜的 DSM 修正，以及 OSM 合并网格的 LOD（当前 1,789 三角形全档常驻）。
 4. 道路目前在高度图上抬 0.7m 画线，后续可做路宽挤出与交叉口处理。
 5. POI 先覆盖 13 个数据内地点（其中 9 个 120m 内有建筑、可 3D 拾取）；补真实公园 / 桥梁资料前不写入史实，只保留数据来源说明。
 6. 数据侧：`server` 端缓存与 gzip/brotli，manifest 版本号变更时整体失效重拉。

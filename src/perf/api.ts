@@ -1,6 +1,6 @@
 import type { AssetSummary, BuildingRecord, DemLevel } from '../assets/schema';
 import type { QualityProfile, QualityTier } from '../quality/quality';
-import type { RoadNameStats } from '../scene/createScene';
+import type { FootprintStats, RoadNameStats } from '../scene/createScene';
 import type { TerrainLodStats } from '../scene/terrainLodMesh';
 import type { LabelStats } from '../ui/labels';
 import type { BenchResult } from './bench';
@@ -67,6 +67,8 @@ export interface PerfSnapshot extends PerfReport {
   labels: LabelStats;
   /** 贴地路名：1 个合并网格 + 2048 图集 */
   roadNames: RoadNameStats;
+  /** OSM 真实 footprint 合并网格与地形贴合统计 */
+  footprints: FootprintStats;
   lod: TerrainLodStats & { buildingLevel: DemLevel };
   camera: CameraSnapshot;
   card: {

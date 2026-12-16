@@ -539,6 +539,66 @@ test('基准 cycle 短跑：high→mid→low→high 四段 + 切档耗时 / 首�
   expect(consoleErrors).toEqual([]);
 });
 
+test('M2 坡地建筑贴合：footprint 合并 1 draw call、基座间隙 ≤0.2m、不悬空截图', async ({ page }) => {
+  const consoleErrors: string[] = [];
+  page.on('console', (message) => {
+    if (message.type() === 'error') consoleErrors.push(message.text());
+  });
+  page.on('pageerror', (error) => consoleErrors.push(`pageerror: ${error.message}`));
+
+  await page.goto('/?quality=high');
+  await page.waitForFunction(() => window.__PERF_API__?.ready === true, undefined, {
+    timeout: 120_000,
+  });
+  await page.waitForFunction(() => window.__PERF_API__!.getReport().footprints.count > 0, undefined, {
+    timeout: 30_000,
+  });
+
+  const report = await page.evaluate(() => window.__PERF_API__!.getReport());
+  console.log('[smoke] footprint', report.footprints, {
+    drawCalls: report.drawCalls,
+    renderedBuildings: report.renderedBuildings,
+  });
+
+  // 100 个 OSM 锚点 → 1 个合并 Mesh；三角形映射与贴合统计齐全
+  expect(report.footprints.count).toBe(100);
+  expect(report.footprints.sourceVertices).toBe(663);
+  expect(report.footprints.bytes).toBe(6936);
+  expect(report.footprints.meshVertices).toBeGreaterThan(report.footprints.sourceVertices);
+  expect(report.footprints.triangles).toBeGreaterThan(0);
+  expect(report.footprints.drawCalls).toBe(1);
+  expect(report.footprints.maxGapM).toBeLessThanOrEqual(0.2);
+  expect(report.footprints.slopeBuildingId).not.toBeNull();
+  expect(report.assets.buildingCount).toBe(1800);
+  expect(report.assets.layers.parks).toBe(10);
+  expect(report.drawCalls).toBeLessThan(30);
+  expect(report.renderedBuildings).toBeGreaterThanOrEqual(100);
+
+  // 飞到高差最大的 OSM 建筑，截图留档（与 AABB 版本对比见 handoff）
+  await page.evaluate(
+    ({ east, north }) => window.__PERF_API__!.setView(east, north, 240),
+    { east: report.footprints.slopeEast, north: report.footprints.slopeNorth },
+  );
+  await page.waitForTimeout(1_000);
+  await page.screenshot({ path: resolve(OUT_DIR, 'm2-slope-building.png') });
+
+  // 切档后合并网格仍在（OSM 不参与实例裁剪）
+  await page.locator('button[data-quality="mid"]').click();
+  await expect
+    .poll(() => page.evaluate(() => window.__PERF_API__!.getQualityProfile().tier), {
+      timeout: 10_000,
+    })
+    .toBe('mid');
+  await page.waitForTimeout(500);
+  const mid = await page.evaluate(() => window.__PERF_API__!.getReport());
+  expect(mid.footprints.count).toBe(100);
+  expect(mid.footprints.drawCalls).toBe(1);
+  expect(mid.footprints.maxGapM).toBeLessThanOrEqual(0.2);
+  expect(mid.renderedBuildings).toBeLessThanOrEqual(1200);
+  expect(mid.drawCalls).toBeLessThan(30);
+  expect(consoleErrors).toEqual([]);
+});
+
 test('基准 long 短跑：60s 桶 / 10s heap 序列 / 漂移字段齐全', async ({ page }) => {
   const consoleErrors: string[] = [];
   page.on('console', (message) => {
