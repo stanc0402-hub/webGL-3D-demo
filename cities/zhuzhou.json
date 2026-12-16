@@ -1,0 +1,19 @@
+{
+  "id": "zhuzhou",
+  "nameZh": "株洲",
+  "nameEn": "Zhuzhou",
+  "center": { "lon": 113.1284767, "lat": 27.8213698, "height": 0 },
+  "edgeMeters": 4000,
+  "tile": { "sizeMeters": 500, "tilesPerSide": 8, "nearNodes": 33, "farNodes": 17 },
+  "density": { "buildings": 1800, "clusters": 15, "parks": 10 },
+  "rules": {
+    "cluster": "按 500m 瓦片密度与中心距离聚成 15 个街区簇，东岸（湘江以东）清空",
+    "park": "10 个公园环来自 buildings/parks.geojson，名称由构建脚本程序化生成 P01–P10"
+  },
+  "poiFile": null,
+  "poiRule": "运行时派生：神农城 + 10 个公园 + 2 座有名称的桥（M1 第一批口径）",
+  "assetDir": "zhuzhou",
+  "dataDir": "m0-4km",
+  "crs": "WGS84 / ENU（DEM 源为 UTM 49N）",
+  "attribution": "© OpenStreetMap contributors；Copernicus DEM GLO-30（ESA/DLR）"
+}

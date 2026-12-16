@@ -10,7 +10,7 @@
  * 同样的输入重复执行会得到相同的 sha256。
  */
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { inflateSync } from 'node:zlib';
@@ -586,8 +586,17 @@ function readJson(path) {
   return JSON.parse(readFileSync(path, 'utf8'));
 }
 
-export function buildAssets({ srcDir, outDir, budgetBytes = DATASET.budgetBytes, log = () => {} }) {
-  const project = createEnuProjector();
+export function buildAssets({
+  srcDir,
+  outDir,
+  budgetBytes = DATASET.budgetBytes,
+  city = null,
+  poisFile = null,
+  log = () => {},
+}) {
+  const origin = city?.center ?? DATASET.origin;
+  const sideMeters = city?.edgeMeters ?? DATASET.sideMeters;
+  const project = createEnuProjector(origin);
   const assets = [];
   const emit = (relativePath, buffer, meta = {}) => {
     const target = join(outDir, relativePath);
@@ -812,6 +821,21 @@ export function buildAssets({ srcDir, outDir, budgetBytes = DATASET.budgetBytes,
     count: water.areas.length + water.lines.length,
   });
 
+  // POI 文件：长沙使用 OSM 清单；株洲仍由运行时派生（poiFile = null）
+  if (city?.poiFile) {
+    if (!poisFile || !existsSync(poisFile)) {
+      throw new Error(`城市 ${city.id} 的 POI 文件不存在：${poisFile}`);
+    }
+    const poiItems = readJson(poisFile);
+    if (!Array.isArray(poiItems) || poiItems.length === 0) {
+      throw new Error(`城市 ${city.id} 的 POI 文件为空或不是数组`);
+    }
+    emit('pois.json', Buffer.from(`${JSON.stringify(poiItems)}\n`), {
+      kind: 'pois',
+      count: poiItems.length,
+    });
+  }
+
   /* --- manifest --- */
   const heights = { min: Number.POSITIVE_INFINITY, max: Number.NEGATIVE_INFINITY };
   for (const value of tiff.values) {
@@ -821,11 +845,26 @@ export function buildAssets({ srcDir, outDir, budgetBytes = DATASET.budgetBytes,
 
   const totalBytes = assets.reduce((sum, item) => sum + item.bytes, 0);
   const manifest = {
-    version: 2,
+    version: 3,
+    city: city
+      ? {
+          id: city.id,
+          nameZh: city.nameZh,
+          nameEn: city.nameEn,
+          center: { lon: origin.lon, lat: origin.lat, height: origin.height ?? 0 },
+          edgeMeters: sideMeters,
+          tile: city.tile,
+          density: city.density,
+          rules: city.rules,
+          poiFile: city.poiFile ? 'pois.json' : null,
+          crs: city.crs,
+          attribution: city.attribution,
+        }
+      : null,
     dataset: {
-      label: 'M0 4km × 4km（UTM 49N / WGS84）',
-      origin: { lon: DATASET.origin.lon, lat: DATASET.origin.lat, height: DATASET.origin.height },
-      sideMeters: DATASET.sideMeters,
+      label: city ? `${city.nameZh} 4km × 4km（UTM 49N / WGS84）` : 'M0 4km × 4km（UTM 49N / WGS84）',
+      origin: { lon: origin.lon, lat: origin.lat, height: origin.height ?? 0 },
+      sideMeters,
       enuOriginOffset: { east: round1(originEnu.east), north: round1(originEnu.north) },
       dem: {
         source: 'Copernicus DEM GLO-30（ESA/DLR，需署名）',
@@ -874,29 +913,100 @@ export function buildAssets({ srcDir, outDir, budgetBytes = DATASET.budgetBytes,
  * ------------------------------------------------------------------ */
 
 function parseArgs(argv) {
-  const args = { src: process.env.M0_DATA_DIR ?? '', out: 'public/assets', budget: DATASET.budgetBytes };
+  const args = {
+    city: 'all',
+    dataRoot: process.env.M0_DATA_ROOT ?? (process.env.M0_DATA_DIR ? join(process.env.M0_DATA_DIR, '..') : ''),
+    src: '',
+    out: 'public/assets',
+    budget: DATASET.budgetBytes,
+  };
   for (let i = 0; i < argv.length; i += 1) {
-    if (argv[i] === '--src') args.src = argv[++i];
+    if (argv[i] === '--city') args.city = argv[++i];
+    else if (argv[i] === '--data-root') args.dataRoot = argv[++i];
+    else if (argv[i] === '--src') args.src = argv[++i];
     else if (argv[i] === '--out') args.out = argv[++i];
     else if (argv[i] === '--budget') args.budget = Number(argv[++i]);
   }
   return args;
 }
 
+/** 城市配置目录（cities/*.json，排除 *-pois.json） */
+export function listCityConfigs(configDir) {
+  return readdirSync(configDir)
+    .filter((name) => name.endsWith('.json') && !name.endsWith('-pois.json'))
+    .sort()
+    .map((name) => readJson(join(configDir, name)));
+}
+
+/** 校验城市配置必备字段，构建脚本只读配置、不再硬编码株洲 */
+export function validateCityConfig(config) {
+  const required = [
+    'id',
+    'nameZh',
+    'nameEn',
+    'center',
+    'edgeMeters',
+    'tile',
+    'density',
+    'rules',
+    'assetDir',
+    'dataDir',
+    'crs',
+    'attribution',
+  ];
+  for (const key of required) {
+    if (config[key] === undefined || config[key] === null) {
+      throw new Error(`城市配置 ${config.id ?? '?'} 缺字段 ${key}`);
+    }
+  }
+  if (!Number.isFinite(config.center.lon) || !Number.isFinite(config.center.lat)) {
+    throw new Error(`城市 ${config.id} 的中心经纬度非法`);
+  }
+  if (!(config.edgeMeters > 0) || !(config.tile?.sizeMeters > 0)) {
+    throw new Error(`城市 ${config.id} 的边长 / 瓦片尺寸非法`);
+  }
+  return config;
+}
+
 const isMain = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
 
 if (isMain) {
   const args = parseArgs(process.argv.slice(2));
-  if (!args.src) {
-    console.error('缺少 --src <数据目录>（或设置 M0_DATA_DIR）');
+  const rootDir = fileURLToPath(new URL('..', import.meta.url));
+  const configDir = join(rootDir, 'cities');
+  const outRoot = args.out === 'public/assets' ? join(rootDir, 'public/assets') : args.out;
+
+  const all = listCityConfigs(configDir).map(validateCityConfig);
+  const selected = args.city === 'all' ? all : all.filter((config) => config.id === args.city);
+  if (selected.length === 0) {
+    console.error(`未知城市：${args.city}（可选：${all.map((item) => item.id).join(' | ')} | all）`);
     process.exit(1);
   }
-  if (!existsSync(args.src)) {
-    console.error(`数据目录不存在：${args.src}`);
+  if (!args.src && !args.dataRoot) {
+    console.error('缺少 --data-root <两城数据父目录>（或设置 M0_DATA_ROOT / M0_DATA_DIR）');
     process.exit(1);
   }
-  const outDir = args.out === 'public/assets' ? join(fileURLToPath(new URL('..', import.meta.url)), 'public/assets') : args.out;
-  const result = buildAssets({ srcDir: args.src, outDir, budgetBytes: args.budget, log: console.log });
-  console.log(`输出目录：${outDir}`);
-  console.log(`总量：${result.totalBytes}B`);
+
+  // all：先清空 public/assets，避免旧扁平资产残留
+  if (args.city === 'all') rmSync(outRoot, { recursive: true, force: true });
+
+  for (const config of selected) {
+    const srcDir = args.src || join(args.dataRoot, config.dataDir);
+    if (!existsSync(srcDir)) {
+      console.error(`数据目录不存在：${srcDir}`);
+      process.exit(1);
+    }
+    const outDir = join(outRoot, config.assetDir);
+    const poisFile = config.poiFile ? join(rootDir, config.poiFile) : null;
+    const result = buildAssets({
+      srcDir,
+      outDir,
+      budgetBytes: args.budget,
+      city: config,
+      poisFile,
+      log: console.log,
+    });
+    console.log(`[${config.id}] 输出目录：${outDir}`);
+    console.log(`[${config.id}] 总量：${result.totalBytes}B（含 manifest）`);
+  }
 }

@@ -202,6 +202,8 @@ export interface SceneBundle {
     excludeNames?: readonly string[],
   ): Promise<RoadNameStats>;
   getRoadNameStats(): RoadNameStats;
+  /** 立即移除贴地路名层（切城时先清旧城市，再异步烘焙新城） */
+  clearRoadNames(): void;
   /** 当前烘焙的路名清单（只读） */
   getRoadNameLabels(): { id: string; name: string; east: number; north: number; angle: number; weight: number }[];
   setWater(water: WaterLayer): void;
@@ -360,23 +362,43 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
    * 启动期一次性烘焙：57 个唯一路名剔除桥名后 55 条 → 2048 图集 → 1 个合并网格。
    * 之后缩放 / 切档 / 开关 DOM 标签都只影响顶点 alpha，不重建几何。
    */
-  async function setRoadNames(
-    roads: readonly RoadFeature[],
-    excludeNames: readonly string[] = [],
-  ): Promise<RoadNameStats> {
+  function clearRoadNames(): void {
     if (roadNameLayer) {
       scene.remove(roadNameLayer.mesh);
       roadNameLayer.dispose();
       roadNameLayer = null;
     }
+    roadNameLabels = [];
     roadNameAtlasInfo = { width: 0, height: 0, bytes: 0, buildMs: 0, cached: false };
+  }
 
-    const labels = selectRoadNameLabels(roads, { excludeNames });
-    if (labels.length === 0) return { ...EMPTY_ROAD_NAME_STATS };
+  async function setRoadNames(
+    roads: readonly RoadFeature[],
+    excludeNames: readonly string[] = [],
+  ): Promise<RoadNameStats> {
+    clearRoadNames();
 
-    const atlas = await loadOrBuildRoadNameAtlas(
-      labels.map((label) => ({ id: label.id, text: label.name })),
-    );
+    // 长沙带名道路远多于株洲：2048×768 图集放不下 200 条时，按优先级递减重选，
+    // 保证「总量 ≤200」的同时图集不溢出；最终条数以 RoadNameStats.total 为准。
+    const caps = [200, 160, 120, 90, 70, 50, 35];
+    let labels = selectRoadNameLabels(roads, { excludeNames, cap: caps[0] });
+    let atlas: Awaited<ReturnType<typeof loadOrBuildRoadNameAtlas>> | null = null;
+    for (let index = 0; index < caps.length; index += 1) {
+      labels = selectRoadNameLabels(roads, { excludeNames, cap: caps[index] });
+      if (labels.length === 0) break;
+      try {
+        atlas = await loadOrBuildRoadNameAtlas(
+          labels.map((label) => ({ id: label.id, text: label.name })),
+        );
+        break;
+      } catch (error) {
+        if (index === caps.length - 1) throw error;
+        console.info(
+          `[road-names] 图集放不下 ${labels.length} 条，按优先级降到 ${caps[index + 1]} 条重试`,
+        );
+      }
+    }
+    if (!atlas || labels.length === 0) return { ...EMPTY_ROAD_NAME_STATS };
     roadNameAtlasInfo = {
       width: atlas.width,
       height: atlas.height,
@@ -981,8 +1003,12 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
   function applyInstanceLimit(): void {
     if (!currentProfile) return;
     const total = buildingGroups.reduce((sum, group) => sum + group.total, 0);
-    // OSM 合并网格固定常驻，实例预算先扣掉它们
-    let budget = Math.max(0, currentProfile.maxBuildings - osmCount);
+    // OSM 合并网格固定常驻；若它本身已超过档位预算（长沙 5387 > 1800），
+    // 剩余少量程序化建筑（177 栋）全部保留，避免数据口径里“有楼但没画”。
+    let budget =
+      osmCount >= currentProfile.maxBuildings
+        ? total
+        : Math.max(0, currentProfile.maxBuildings - osmCount);
     if (total === 0) return;
 
     const factor = Math.min(1, budget / total);
@@ -1382,6 +1408,7 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
     },
     setRoadNames,
     getRoadNameStats,
+    clearRoadNames,
     getRoadNameLabels: () => roadNameLabels,
     setRoads(items) {
       roadsData = items;

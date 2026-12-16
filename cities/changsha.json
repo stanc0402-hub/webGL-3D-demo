@@ -1,0 +1,19 @@
+{
+  "id": "changsha",
+  "nameZh": "长沙",
+  "nameEn": "Changsha",
+  "center": { "lon": 112.965967, "lat": 28.1960339, "height": 0 },
+  "edgeMeters": 4000,
+  "tile": { "sizeMeters": 500, "tilesPerSide": 8, "nearNodes": 33, "farNodes": 17 },
+  "density": { "buildings": 5564, "clusters": 15, "parks": 10 },
+  "rules": {
+    "cluster": "按 500m 瓦片密度与中心距离聚成 15 个街区簇；湘江两岸均保留，洲上仅 OSM 实测",
+    "park": "10 个公园环来自 buildings/parks.geojson；橘子洲与湘江风光带另由 POI 文件标注"
+  },
+  "poiFile": "cities/changsha-pois.json",
+  "poiRule": "14 个 POI 全部来自 OSM name（见 cities/changsha-pois.json），无史实加工",
+  "assetDir": "changsha",
+  "dataDir": "changsha-4km",
+  "crs": "WGS84 / ENU（DEM 源为 UTM 49N，收敛角 +0.929°）",
+  "attribution": "© OpenStreetMap contributors；Copernicus DEM GLO-30（ESA/DLR）"
+}

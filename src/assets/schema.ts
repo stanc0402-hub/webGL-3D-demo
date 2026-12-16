@@ -221,7 +221,7 @@ export interface AssetFileMeta {
   path: string;
   bytes: number;
   sha256: string;
-  kind: 'buildings' | 'footprints' | 'dem-tile' | 'parks' | 'roads' | 'water';
+  kind: 'buildings' | 'footprints' | 'pois' | 'dem-tile' | 'parks' | 'roads' | 'water';
   count?: number;
   recordBytes?: number;
   level?: DemLevel;
@@ -248,8 +248,23 @@ export interface DatasetMeta {
 }
 
 /** public/assets/manifest.json */
+export interface CityManifestMeta {
+  id: string;
+  nameZh: string;
+  nameEn: string;
+  center: { lon: number; lat: number; height: number };
+  edgeMeters: number;
+  tile: { sizeMeters: number; tilesPerSide: number; nearNodes: number; farNodes: number };
+  density: { buildings: number; clusters: number; parks: number };
+  rules: { cluster: string; park: string };
+  poiFile: string | null;
+  crs: string;
+  attribution: string;
+}
+
 export interface AssetManifest {
   version: number;
+  city: CityManifestMeta | null;
   dataset: DatasetMeta;
   terrain: { tiles: DemTileMeta[] };
   assets: AssetFileMeta[];

@@ -1,6 +1,6 @@
 # webGL-3D-demo · M0 真实数据版
 
-Three.js 原生（不使用 react-three-fiber）的城市三维演示：4km 真实地形 + 1800 栋建筑 + 公园/道路/水系图层，带 quality tier、ENU 坐标、性能基线与冒烟测试。
+Three.js 原生（不使用 react-three-fiber）的双城三维演示：株洲 1800 栋 / 长沙 5564 栋，4km 真实地形 + 公园/道路/水系图层，支持 `?city=` 运行时切换，带 quality tier、ENU 坐标、性能基线与冒烟测试。
 
 ## 1. 仓库演进
 
@@ -27,11 +27,12 @@ npm run typecheck
 npm test               # 单元测试（vitest）
 npm run smoke          # Playwright 冒烟（自动拉起 dev server）
 
-# 从原始数据重建 public/assets（需要 --src 或 M0_DATA_DIR）
-npm run assets:build -- --src /path/to/m0-4km
+# 从原始数据重建 public/assets/<city>（两城数据父目录需包含 m0-4km/ 与 changsha-4km/）
+npm run assets:build -- --city all --data-root /path/to/shared
+# 只重建单城：--city zhuzhou | changsha
 ```
 
-> 注意：`assets:build` 会整目录重建 `public/assets`，Vite dev server 会因此失去静态目录映射（`/assets/*` 返回 index.html）。重建资产后请**重启 dev server**。
+> 注意：`--city all` 会整目录重建 `public/assets`，Vite dev server 会因此失去静态目录映射（`/assets/*` 返回 index.html）。重建资产后请**重启 dev server**。城市参数：`?city=zhuzhou`（默认）/ `?city=changsha`，HUD 顶部下拉可运行时切换。
 
 ## 3. 目录结构
 
@@ -41,12 +42,19 @@ npm run assets:build -- --src /path/to/m0-4km
 ├── scripts/
 │   ├── build-assets.mjs           GeoTIFF/GeoJSON → public/assets（可复现构建）
 │   └── build-assets.test.mjs      构建确定性 / 切瓦片 / ENU 一致性测试
+├── cities/                        城市配置（构建脚本唯一事实来源）
+│   ├── zhuzhou.json               株洲：中心 / 4km / 瓦片 / 密度 / 规则 / POI 文件 / 署名
+│   ├── changsha.json              长沙：同上，14 POI 指向 changsha-pois.json
+│   └── changsha-pois.json         14 条 OSM name POI（构建时复制为 assets/changsha/pois.json）
 ├── public/assets/                 运行时资产（由脚本生成，已提交）
-│   ├── manifest.json              每个文件的字节数 + sha256 + 总量
-│   ├── buildings.bin              1800 × 32B 定长记录
-│   ├── footprints.bin             100 个 OSM 锚点 × 真实多边形（663 顶点，6936B）
-│   ├── dem/terrain_r{r}_c{c}_{near|far}.bin   8×8×2 = 128 块瓦片
-│   ├── parks.json / roads.json / water.json   ENU 米制矢量图层
+│   ├── zhuzhou/                   株洲 1800 栋（100 OSM footprint）
+│   └── changsha/                  长沙 5564 栋（5387 OSM footprint + 14 POI）
+│       ├── manifest.json          城市元数据 + 每个文件的字节数 / sha256 + 总量
+│       ├── buildings.bin          定长 32B 记录
+│       ├── footprints.bin         OSM 真实多边形（局部 ENU 顶点）
+│       ├── pois.json              文件驱动 POI（仅长沙）
+│       ├── dem/terrain_r{r}_c{c}_{near|far}.bin   8×8×2 = 128 块瓦片
+│       └── parks.json / roads.json / water.json   ENU 米制矢量图层
 ├── src/
 │   ├── app.ts                     装配：加载资产、渲染循环、档位切换、性能基线
 │   ├── scene/createScene.ts       相机/光照/阴影/地形/建筑合批/矢量图层
@@ -71,10 +79,11 @@ npm run assets:build -- --src /path/to/m0-4km
 - `OrbitControls`：阻尼、俯仰角限制、距离 60–3200m。
 - 光照：`HemisphereLight` + 单个 `DirectionalLight`，`PCFSoftShadowMap`，**单张阴影贴图覆盖半径 500m**。
 - 地形：8×8 块 500m 瓦片拼成 4km × 4km 网格（近档 33×33 → 129×129 节点，远档 17×17 → 65×65）。
-- 建筑：1800 栋中 **100 个 OSM 锚点用源数据真实多边形**（`footprints.bin`）合并成 **1 个 Mesh / 1 个 draw call**，其余 1700 栋按「原型 × 冷暖」合批成 6 个 `InstancedMesh` + 1 个地标材质；两类建筑都按 footprint 顶点（程序化为四角）+ 中心采样 DEM，基座取最低点、墙体向下延伸裙边（`max(2m, 3×高差)`，封顶 12m），每栋带 `aBaseY`（窗格从本栋地面起算）与色调微差。GLO-30 是 DSM，统一按 **3m 经验值**折回地面（见 §7 假设）。
+- 建筑：株洲 1800 栋（100 个 OSM 锚点用源数据真实多边形）与长沙 5564 栋（5387 个 OSM 锚点）分别把 OSM 部分合并成 **1 个 Mesh / 1 个 draw call**，其余程序化建筑按「原型 × 冷暖」合批成 6 个 `InstancedMesh` + 1 个地标材质；两类建筑都按 footprint 顶点（程序化为四角）+ 中心采样 DEM，基座取最低点、墙体向下延伸裙边（`max(2m, 3×高差)`，封顶 12m），每栋带 `aBaseY`（窗格从本栋地面起算）与色调微差。GLO-30 是 DSM，统一按 **3m 经验值**折回地面（见 §7 假设）。
 - 图层：公园（合并多边形 1 个 draw call）、水面（1 个）、道路 + 拱桥 + 水岸线合并成 1 个顶点色线图层，全部按地形高程重铺。
 - 路名（M1 第二批）：140 条带名记录去重成 57 个名称，剔除 2 个桥名（由 POI 卡承担）后烘焙 **55 条**，启动期用 canvas 烘焙成 **2048×768 图集（实测 PNG 233KB）+ 1 个合并网格 = 1 个 draw call**；文字沿道路方向角旋转、逐顶点贴地形抬高 1.6m，单屏 ≤60 / 总量 ≤200，按等级权重 → 距离排序、屏幕 AABB 重叠时丢低优先级；相机像素/米 < 0.6 全隐、> 0.85 全显。DOM 标签层不再出现道路名，只保留 POI / 公园 / 桥梁 / 片区，开关标签层不影响路名。
-- 真实 footprint（M2 第一批）：`source=osm` 的 100 个要素从 `buildings_filled.geojson` 提取真实多边形，构建期写成 `public/assets/footprints.bin`（32B 头 + 100×16B 记录 + 663×8B 局部 ENU 顶点，共 **6,936B**，sha256 进 manifest）；运行时耳切三角化 + 墙体/屋顶/裙边合并成 1 个 Mesh，复用立面窗格材质（世界坐标算 UV），三角形 → `buildingId` 映射用于拾取；程序化建筑仍是矩形 InstancedMesh。合并网格不参与实例裁剪，三档均保留 100 栋。
+- 真实 footprint（M2 第一批）：`source=osm` 的要素从 `buildings_filled.geojson` 提取真实多边形，构建期写成 `public/assets/<city>/footprints.bin`（32B 头 + 16B 记录 + 局部 ENU 顶点，sha256 进 manifest）；运行时耳切三角化 + 墙体/屋顶/裙边合并成 1 个 Mesh，复用立面窗格材质（世界坐标算 UV），三角形 → `buildingId` 映射用于拾取；程序化建筑仍是矩形 InstancedMesh。株洲 100 锚点 / 663 源顶点 / 6,936B，长沙 5387 锚点 / 38,223 源顶点 / 392,008B；合并网格不参与实例裁剪。
+- 多城市（M2 第二批）：`cities/<id>.json` 提供名称、中心、边长、瓦片网格、密度、簇/公园规则、POI 文件、资产子目录、CRS 与署名；`npm run assets:build -- --city all` 分别产出 `public/assets/zhuzhou|changsha/`，manifest 带城市元数据。运行时 `?city=` + HUD 下拉切换：重新加载 manifest、重建地形/建筑/图层/POI/标签，清空旧 DOM 与场景对象并复位相机；切城核心路径（不含路名异步烘焙）实测 345ms / 181ms，路名图集在后台烘焙完成后自动挂回（长沙 70 条 / 286,806B，图集放不下时按优先级降档重选）。
 - 交互（M1）：13 个 POI（神农城 + 10 个程序化公园 + 2 座有名字的桥），近层标签开卡、远层只聚焦；canvas 点击走「500m 瓦片 AABB 粗筛 → InstancedMesh raycast」，命中建筑用 instanceColor 提亮，普通建筑开通用卡；POI 卡打开时 600ms 缓动飞到目标点。
 - 阴影：单张 500m 阴影贴图按需重绘（阴影中心移动 ≥ 1 texel 或几何/档位变化才更新），静止时整帧复用。
 - 不做：水面反射、后处理、移动端适配。
@@ -156,7 +165,7 @@ npm run assets:build -- --src /path/to/m0-4km
 
 **manifest.json**：`dataset`（原点、DEM 参数、高程范围）、`terrain.tiles`（128 条瓦片元信息）、`assets`（每个文件的 bytes + sha256）、`totals`（文件数、总字节、2MB 预算）。构建脚本会回读校验每个文件的字节数与 sha256。
 
-**资产体积与瓦片流式（M1 结论：不做）**：4×4 全套 **133 个文件共 289,052B（≈282.3KiB）**（含新增 `footprints.bin` 6,936B），manifest 的 2MB 预算只用了 14.4%；近档 DEM 单瓦片 **2210B**、远档 **610B**，距「单瓦片 120KB」上限差两个数量级。因此 M2 本轮仍然一次拉全量资产，**不引入瓦片流式加载**；等扩到多城市（城市数 ×N、单城资产量接近 120KB/瓦片）再按相机距离做瓦片调度。当前这套资产的瓶颈在 draw call 与几何量，不在网络。
+**资产体积与瓦片流式（结论：仍不做）**：株洲全套 **289,052B（≈282.3KiB）**、长沙 **938,557B（≈916.6KiB）**，两城分别落在 2MB manifest 预算的 14.4% / 45.8%；近档 DEM 单瓦片 **2210B**、远档 **610B**，距「单瓦片 120KB」上限差两个数量级。虽然已经多城市，但单城资产仍不到 1MB，切城全量加载实测 181–345ms，因此**不做瓦片流式**；等到城市数继续增加、或单城资产接近 120KB/瓦片时再引入按相机距离的瓦片调度。当前瓶颈仍是 draw call 与几何量，不在网络。
 
 ## 8. 性能基线
 
@@ -166,15 +175,17 @@ npm run assets:build -- --src /path/to/m0-4km
 
 真实数据实测（Chromium 无 GPU，SwiftShader 软件光栅，1440×900）：
 
-| tier | draw call（静止帧） | 三角形（静止帧） | 建筑实例 |
-| --- | --- | --- | --- |
-| high | 17 | 60k | 1800（含 OSM 合并 100） |
-| mid | 17 | 53k | 1200（含 OSM 合并 100） |
-| low | 16 | 42k | 600（含 OSM 合并 100） |
+| 城市 | tier | draw call（静止帧） | 三角形（静止帧） | 建筑 |
+| --- | --- | --- | --- | --- |
+| 株洲 | high | 17 | 60k | 1800（OSM 合并 100 + 实例 1700） |
+| 株洲 | mid | 17 | 53k | 1200（OSM 100 + 实例 1100） |
+| 株洲 | low | 16 | 42k | 600（OSM 100 + 实例 500） |
+| 长沙 | high | 16 | 145k | 5564（OSM 合并 5387 + 实例 177） |
+| 长沙 | low | 13 | 141k | 5564（OSM 固定成本已超档位预算，177 栋程序化建筑全部保留） |
 
-OSM 真实 footprint 合并网格固定 1 个 draw call / 1,789 三角形，三档都保留 100 栋（不参与实例裁剪）；贴地路名另固定 1 个 draw call。
+两城的 OSM 真实 footprint 各 1 个合并 draw call（株洲 1,789 / 长沙 103,895 三角形），贴地路名另固定 1 个 draw call。长沙 low 档全览 141–145k ≤ 150k 预算；切城（本地资产、不含异步路名烘焙）实测 **长沙 234–345ms / 回株洲 181–234ms**，均 ≤1s。
 
-软件光栅下 P95 帧时间约 2s，**不代表目标机**；真实 GPU 上这一规模的 draw call 与三角形量属于轻负载。冒烟结果落盘 `test-results/perf-report.json`、`smoke-scene.png`、贴地路名截图 `m1-roadnames.png` / `m1-roadnames-zoom.png`、坡地贴合截图 `m2-slope-building.png`（同图与 before/after 对比归档在 `handoff/`）。
+软件光栅下 P95 帧时间约 2s，**不代表目标机**；真实 GPU 上这一规模的 draw call 与三角形量属于轻负载。冒烟结果落盘 `test-results/perf-report.json`、`smoke-scene.png`、贴地路名截图 `m1-roadnames.png` / `m1-roadnames-zoom.png`、坡地贴合截图 `m2-slope-building.png`、长沙切换截图 `m2-changsha.png` / `m2-changsha-low.png`（同图与 before/after 对比归档在 `handoff/`）。
 
 ### 基准模式 `?bench=1`
 
@@ -228,8 +239,8 @@ http://127.0.0.1:5173/?bench=1&mode=long&seconds=600&tier=high
 ## 9. 测试
 
 ```bash
-npm test        # 216 个单测
-npm run smoke   # Chromium：8 个用例（拖拽/切档、标签/路名/卡片/边界、基准三机位短跑、基准 cycle 短跑、基准 long 短跑、手动切档事件、M2 坡地贴合、3D 拾取闭环）
+npm test        # 222 个单测
+npm run smoke   # Chromium：9 个用例（拖拽/切档、标签/路名/卡片/边界、基准三机位短跑、基准 cycle 短跑、基准 long 短跑、手动切档事件、M2 坡地贴合、M1 拾取闭环、M2 双城切换）
 ```
 
 - `src/geo/enu.test.ts`：ENU 正反算、往返 < 1cm、EPSG:3857 反例。
@@ -248,11 +259,11 @@ npm run smoke   # Chromium：8 个用例（拖拽/切档、标签/路名/卡片/
 - `src/perf/budget.test.ts`：draw call ≤30、high/mid ≤500k、low ≤150k、资产 ≤1MB。
 - `src/ui/labels.test.ts`：分层、权重分桶、AABB 剔除、POI 详情标签、桥梁与公园排序、DOM 标签不含道路名（road=0）、low 档上限 16。
 - `src/scene/roadNames.test.ts`：道路方向角翻转、按长度取折线中点、同名取最长、总量截断 200、单屏 60 与 AABB 重叠剔除、缩放淡入淡出区间、图集货架打包确定性 / UV 翻转 / 超限报错、贴地几何顶点（lift=1.6m）与索引数。
-- `tests/smoke.spec.ts`：真实资产加载、draw call < 30、1800 栋、两档 DEM 各 64 块、标签/开卡/相机边界、远层只聚焦、贴地路名 1 draw call / 单屏 ≤60 / 总量 ≤200 / 图集 ≤300KB、标签层开关不影响路名、切档后路名不变、远层路名淡出为 0、OSM footprint 100 锚点 / 663 源顶点 / 6936B / 1 draw call / 基座间隙 ≤0.2m、坡地贴合截图、切档后合并网格不丢、3D 点建筑高亮（拾取 ≤8ms）、点 POI 开卡、飞到 POI 终点误差 ≤5m、普通建筑卡字段、连续 20 次切换、基准 pose / cycle / long 短跑字段齐全（cycle 4 段顺序 + 切档耗时、long 桶 + heap 序列）、运行中手动切档写入 `tierEvents`、无 console error。
+- `tests/smoke.spec.ts`：真实资产加载、draw call < 30、1800 栋、两档 DEM 各 64 块、标签/开卡/相机边界、远层只聚焦、贴地路名 1 draw call / 单屏 ≤60 / 总量 ≤200 / 图集 ≤300KB、标签层开关不影响路名、切档后路名不变、远层路名淡出为 0、OSM footprint 100 锚点 / 663 源顶点 / 6936B / 1 draw call / 基座间隙 ≤0.2m、坡地贴合截图、切档后合并网格不丢、3D 点建筑高亮（拾取 ≤8ms）、点 POI 开卡、飞到 POI 终点误差 ≤5m、普通建筑卡字段、连续 20 次切换、基准 pose / cycle / long 短跑字段齐全（cycle 4 段顺序 + 切档耗时、long 桶 + heap 序列）、运行中手动切档写入 `tierEvents`、双城切换（长沙 5564 栋 / 10 公园 / 5387 footprint / 14 POI / low ≤150k / 切城 ≤1s，切回株洲 1800 栋且 DOM 标签数量与相机复位）、无 console error。
 
 ## 10. 下一步
 
-1. 瓦片流式：M1 实测 4×4 全套 289KB、单瓦片最坏 2210B，远低于 120KB/瓦片预算，**本轮不做**；扩到多城市、数据量上来后再按相机距离调度。
+1. 瓦片流式：双城资产实测株洲 289KB / 长沙 939KB、单瓦片最坏 2210B，远低于 120KB/瓦片预算，**仍不做**；继续扩城市或单城资产接近上限时再按相机距离调度。
 2. 贴地路名现在是 32m 世界字高、单色无描边；后续可补屏幕空间最小字号与沿路曲线的逐字弯曲（描边会突破 300KB 图集预算，需要换 SDF 或分块图集）。
 3. 建筑已接入 OSM 真实轮廓（100 个锚点、1 个合并 Mesh）；下一步补 OSM `height`/`levels` 标签优先级、带 landcover 掩膜的 DSM 修正，以及 OSM 合并网格的 LOD（当前 1,789 三角形全档常驻）。
 4. 道路目前在高度图上抬 0.7m 画线，后续可做路宽挤出与交叉口处理。

@@ -915,3 +915,153 @@ test('M1 拾取闭环：3D 高亮 / POI 开卡 / 飞到 POI / 连续 20 次切�
 
   expect(consoleErrors).toEqual([]);
 });
+
+test('M2 多城市：切到长沙再切回株洲，≤1s 且无残留', async ({ page }) => {
+  const consoleErrors: string[] = [];
+  page.on('console', (message) => {
+    if (message.type() === 'error') consoleErrors.push(message.text());
+  });
+  page.on('pageerror', (error) => consoleErrors.push(`pageerror: ${error.message}`));
+
+  await page.goto('/?quality=high');
+  await page.waitForFunction(() => window.__PERF_API__?.ready === true, undefined, {
+    timeout: 120_000,
+  });
+  await page.waitForFunction(() => window.__PERF_API__!.getReport().roadNames.total > 0, undefined, {
+    timeout: 30_000,
+  });
+
+  const before = await page.evaluate(() => window.__PERF_API__!.getReport());
+  const beforeDom = await page.evaluate(
+    () => document.querySelectorAll('#label-layer .label').length,
+  );
+  expect(before.city.id).toBe('zhuzhou');
+  expect(before.city.buildings).toBe(1800);
+  expect(before.assets.layers.parks).toBe(10);
+  expect(before.footprints.count).toBe(100);
+
+  // 切长沙：核心切换（不含异步路名烘焙）必须 ≤1s
+  const toChangsha = await page.evaluate(() => window.__PERF_API__!.setCity('changsha'));
+  expect(toChangsha).toBeLessThanOrEqual(1_000);
+  await page.waitForFunction(
+    () =>
+      window.__PERF_API__!.getReport().city.id === 'changsha' &&
+      window.__PERF_API__!.getReport().roadNames.total > 0,
+    undefined,
+    { timeout: 45_000 },
+  );
+  await page.waitForTimeout(600);
+
+  const changsha = await page.evaluate(() => window.__PERF_API__!.getReport());
+  console.log('[smoke] 长沙', {
+    switchMs: toChangsha,
+    buildings: changsha.assets.buildingCount,
+    parks: changsha.assets.layers.parks,
+    roads: changsha.assets.layers.roads,
+    drawCalls: changsha.drawCalls,
+    triangles: changsha.triangles,
+    footprints: changsha.footprints,
+    roadNames: changsha.roadNames.total,
+    atlasBytes: changsha.roadNames.atlasBytes,
+    labels: changsha.labels.visible,
+    poi: changsha.poi.total,
+  });
+
+  expect(changsha.city.id).toBe('changsha');
+  expect(changsha.city.nameZh).toBe('长沙');
+  expect(changsha.assets.buildingCount).toBe(5564);
+  expect(changsha.assets.layers.parks).toBe(10);
+  expect(changsha.assets.layers.roads).toBeGreaterThan(1000);
+  expect(changsha.footprints.count).toBe(5387);
+  expect(changsha.poi.total).toBe(14);
+  expect(changsha.labels.visible).toBeGreaterThan(0);
+  expect(changsha.labels.visible).toBeLessThanOrEqual(40);
+  expect(changsha.roadNames.drawCalls).toBe(1);
+  expect(changsha.roadNames.total).toBeGreaterThan(0);
+  expect(changsha.roadNames.total).toBeLessThanOrEqual(200);
+  expect(changsha.roadNames.atlasBytes).toBeLessThanOrEqual(300 * 1024);
+  expect(changsha.drawCalls).toBeLessThan(30);
+  await page.screenshot({ path: resolve(OUT_DIR, 'm2-changsha.png') });
+
+  // 长沙的 POI 卡 / 标签点击 / 飞到 POI 与株洲同一条链路
+  const changshaPoi = await page.evaluate(
+    () =>
+      window.__PERF_API__!.getPois().find((poi) => poi.kind === 'landmark') ??
+      window.__PERF_API__!.getPois()[0],
+  );
+  expect(changshaPoi).toBeTruthy();
+  await page.evaluate(
+    ({ east, north }) => window.__PERF_API__!.setView(east, north, 360),
+    changshaPoi,
+  );
+  await page.waitForTimeout(900);
+  const poiCapsule = page.locator(
+    `[data-label-id="${changshaPoi.id}"] .label__capsule`,
+  );
+  await expect(poiCapsule).toBeVisible();
+  await poiCapsule.click();
+  await expect(page.locator('#detail-card')).toBeVisible();
+  expect((await page.evaluate(() => window.__PERF_API__!.getReport())).card.open).toBe(true);
+  await page.keyboard.press('Escape');
+  await page.evaluate(
+    ({ east, north }) => window.__PERF_API__!.flyTo(east, north, 300),
+    changshaPoi,
+  );
+  await expect
+    .poll(() => page.evaluate(() => window.__PERF_API__!.getReport().flight.active), {
+      timeout: 10_000,
+    })
+    .toBe(false);
+  const changshaFlight = await page.evaluate(() => window.__PERF_API__!.getReport());
+  expect(changshaFlight.flight.lastErrorM ?? 999).toBeLessThanOrEqual(5);
+  expect(consoleErrors).toEqual([]);
+
+  // 长沙 low 档全览三角形 ≤150k
+  await page.locator('button[data-quality="low"]').click();
+  await expect
+    .poll(() => page.evaluate(() => window.__PERF_API__!.getQualityProfile().tier), {
+      timeout: 10_000,
+    })
+    .toBe('low');
+  await page.waitForTimeout(1_000);
+  const changshaLow = await page.evaluate(() => window.__PERF_API__!.getReport());
+  console.log('[smoke] 长沙 low', {
+    drawCalls: changshaLow.drawCalls,
+    triangles: changshaLow.triangles,
+    rendered: changshaLow.renderedBuildings,
+  });
+  expect(changshaLow.triangles).toBeLessThanOrEqual(150_000);
+  expect(changshaLow.drawCalls).toBeLessThan(30);
+  await page.screenshot({ path: resolve(OUT_DIR, 'm2-changsha-low.png') });
+
+  // 切回株洲：相机复位、DOM 标签数量与初始一致、旧城市对象清空
+  const back = await page.evaluate(() => window.__PERF_API__!.setCity('zhuzhou'));
+  expect(back).toBeLessThanOrEqual(1_000);
+  await page.waitForFunction(
+    () =>
+      window.__PERF_API__!.getReport().city.id === 'zhuzhou' &&
+      window.__PERF_API__!.getReport().roadNames.total === 55,
+    undefined,
+    { timeout: 45_000 },
+  );
+  await page.waitForTimeout(400);
+  const zhuzhou = await page.evaluate(() => window.__PERF_API__!.getReport());
+  const afterDom = await page.evaluate(
+    () => document.querySelectorAll('#label-layer .label').length,
+  );
+  const search = await page.evaluate(() => window.location.search);
+
+  console.log('[smoke] 切回株洲', { switchMs: back, afterDom, beforeDom, search });
+  expect(zhuzhou.city.id).toBe('zhuzhou');
+  expect(zhuzhou.assets.buildingCount).toBe(1800);
+  expect(zhuzhou.footprints.count).toBe(100);
+  expect(zhuzhou.poi.total).toBe(13);
+  expect(zhuzhou.labels.total).toBe(before.labels.total);
+  expect(afterDom).toBe(beforeDom);
+  // 相机复位：距离与目标点回到初始值（浮点误差内）
+  expect(zhuzhou.camera.distance).toBeCloseTo(before.camera.distance, 1);
+  expect(zhuzhou.camera.targetX).toBeCloseTo(before.camera.targetX, 1);
+  expect(zhuzhou.camera.targetZ).toBeCloseTo(before.camera.targetZ, 1);
+  expect(search).toContain('city=zhuzhou');
+  expect(consoleErrors).toEqual([]);
+});

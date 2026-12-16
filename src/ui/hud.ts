@@ -2,7 +2,16 @@ import { type QualityTier } from '../quality/quality';
 import type { PerfSnapshot } from '../perf/api';
 import { BUDGET_LIMITS, budgetsPass, evaluateBudgets, triangleBudget } from '../perf/budget';
 
+export interface HudCityOption {
+  id: string;
+  nameZh: string;
+}
+
 export interface HudOptions {
+  /** 可选城市；缺省时不渲染城市下拉 */
+  cities?: readonly HudCityOption[];
+  initialCity?: string;
+  onCityChange?: (city: string) => void;
   onQualityChange: (tier: QualityTier) => void;
   onResetView: () => void;
   /** 建筑高亮开关 */
@@ -14,6 +23,7 @@ export interface HudOptions {
 export interface Hud {
   update(snapshot: PerfSnapshot): void;
   setTier(tier: QualityTier): void;
+  setCity(city: string): void;
   setStatus(text: string): void;
   setReady(ready: boolean): void;
   dispose(): void;
@@ -157,7 +167,19 @@ export function createHud(options: HudOptions): Hud {
   const resetButton = document.querySelector<HTMLButtonElement>('#view-reset');
   const highlightButton = document.querySelector<HTMLButtonElement>('#highlight-toggle');
   const labelButton = document.querySelector<HTMLButtonElement>('#label-toggle');
+  const citySelect = document.querySelector<HTMLSelectElement>('#city-select');
   const valueEls = new Map<string, HTMLElement>();
+
+  if (citySelect && options.cities && options.cities.length > 0) {
+    citySelect.textContent = '';
+    for (const city of options.cities) {
+      const optionEl = document.createElement('option');
+      optionEl.value = city.id;
+      optionEl.textContent = city.nameZh;
+      citySelect.append(optionEl);
+    }
+    citySelect.value = options.initialCity ?? options.cities[0].id;
+  }
 
   if (metricsRoot) {
     metricsRoot.textContent = '';
@@ -194,6 +216,15 @@ export function createHud(options: HudOptions): Hud {
 
   const handleLabelToggle = (): void => options.onToggleLabels();
   labelButton?.addEventListener('click', handleLabelToggle);
+
+  const handleCityChange = (): void => {
+    if (citySelect?.value) options.onCityChange?.(citySelect.value);
+  };
+  citySelect?.addEventListener('change', handleCityChange);
+
+  function setCity(city: string): void {
+    if (citySelect && citySelect.value !== city) citySelect.value = city;
+  }
 
   function setTier(tier: QualityTier): void {
     for (const button of buttons) {
@@ -239,6 +270,7 @@ export function createHud(options: HudOptions): Hud {
       }
     },
     setTier,
+    setCity,
     setStatus(text: string): void {
       if (statusEl) statusEl.textContent = text;
     },
@@ -255,6 +287,7 @@ export function createHud(options: HudOptions): Hud {
       resetButton?.removeEventListener('click', handleReset);
       highlightButton?.removeEventListener('click', handleHighlightToggle);
       labelButton?.removeEventListener('click', handleLabelToggle);
+      citySelect?.removeEventListener('change', handleCityChange);
     },
   };
 }

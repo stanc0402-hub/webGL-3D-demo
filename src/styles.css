@@ -161,6 +161,20 @@ html[data-app-ready='1'] .boot-mask {
   gap: 6px;
 }
 
+.hud__select {
+  width: 100%;
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+}
+
+.hud__select:focus-visible {
+  outline: 1px solid var(--accent);
+}
+
 .hud__buttons button {
   flex: 1;
   padding: 5px 0;

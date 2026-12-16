@@ -8,14 +8,19 @@ import type {
   RoadFeature,
   WaterLayer,
 } from './schema';
+import { cityAssetBase, DEFAULT_CITY_ID, type CityId } from '../cities';
+import type { PoiFileEntry } from '../poi/poiFile';
 import { parseBuildings, parseDemTile, parseFootprints } from './readers';
 import { TerrainField, type TerrainTile } from './terrain';
 
 export interface LoadedAssets {
+  cityId: CityId;
   manifest: AssetManifest;
   buildings: BuildingChunk;
   /** OSM 锚点的真实多边形（其余建筑仍是程序化盒体） */
   footprints: FootprintChunk;
+  /** 文件驱动 POI；null 表示该城市沿用运行时派生（株洲） */
+  poiFile: PoiFileEntry[] | null;
   terrain: Record<DemLevel, TerrainField>;
   parks: GeoJsonLayer<ParkFeature>;
   roads: GeoJsonLayer<RoadFeature>;
@@ -64,10 +69,16 @@ async function loadTerrainLevel(
  * 真实资产加载：manifest → 建筑二进制 + 64×2 块 DEM 瓦片 + 公园/道路/水系 JSON。
  * 真实数据替换时只需要改 public/assets 内容，加载与渲染代码不动。
  */
-export async function loadAssets(base = '/assets/'): Promise<LoadedAssets> {
+export async function loadAssets(
+  cityId: CityId = DEFAULT_CITY_ID,
+  base = cityAssetBase(cityId),
+): Promise<LoadedAssets> {
   const manifest = await fetchJson<AssetManifest>(`${base}manifest.json`);
+  if (manifest.city && manifest.city.id !== cityId) {
+    throw new Error(`manifest 城市 ${manifest.city.id} 与请求的 ${cityId} 不一致`);
+  }
 
-  const [buildings, footprints, near, far, parks, roads, water] = await Promise.all([
+  const [buildings, footprints, near, far, parks, roads, water, poiFile] = await Promise.all([
     fetchBuffer(`${base}buildings.bin`).then(parseBuildings),
     fetchBuffer(`${base}footprints.bin`).then(parseFootprints),
     loadTerrainLevel(base, manifest, 'near'),
@@ -75,6 +86,9 @@ export async function loadAssets(base = '/assets/'): Promise<LoadedAssets> {
     fetchJson<GeoJsonLayer<ParkFeature>>(`${base}parks.json`),
     fetchJson<GeoJsonLayer<RoadFeature>>(`${base}roads.json`),
     fetchJson<WaterLayer>(`${base}water.json`),
+    manifest.city?.poiFile
+      ? fetchJson<PoiFileEntry[]>(`${base}${manifest.city.poiFile}`)
+      : Promise.resolve(null),
   ]);
 
   if (footprints.count !== buildings.osmCount) {
@@ -84,9 +98,11 @@ export async function loadAssets(base = '/assets/'): Promise<LoadedAssets> {
   }
 
   return {
+    cityId,
     manifest,
     buildings,
     footprints,
+    poiFile,
     terrain: { near, far },
     parks,
     roads,
