@@ -1,0 +1,2819 @@
+From 6dd62211c0fc216beb0e086ef6ed0329d76d1ac5 Mon Sep 17 00:00:00 2001
+From: M0 Prototype <m0@example.com>
+Date: Wed, 16 Dec 2026 12:05:13 +0800
+Subject: [PATCH] =?UTF-8?q?feat(m1):=20=E5=A4=9A=20POI=20=E6=95=B0?=
+ =?UTF-8?q?=E6=8D=AE=E9=9B=86=20+=203D=20=E6=8B=BE=E5=8F=96=20/=20?=
+ =?UTF-8?q?=E9=AB=98=E4=BA=AE=20+=20=E9=A3=9E=E5=88=B0=20POI?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ README.md                 |  15 +-
+ index.html                |   8 +
+ src/app.ts                | 225 ++++++++++++++++++++++++++--
+ src/perf/api.ts           |  69 ++++++++-
+ src/poi/pois.test.ts      | 171 ++++++++++++++++++++++
+ src/poi/pois.ts           | 263 +++++++++++++++++++++++++++++++++
+ src/scene/createScene.ts  | 299 ++++++++++++++++++++++++++++++++++++--
+ src/scene/flight.test.ts  | 101 +++++++++++++
+ src/scene/flight.ts       |  78 ++++++++++
+ src/scene/picking.test.ts | 164 +++++++++++++++++++++
+ src/scene/picking.ts      | 164 +++++++++++++++++++++
+ src/styles.css            |  18 +++
+ src/ui/detailCard.ts      |  98 ++++++++++---
+ src/ui/hud.ts             |  39 ++++-
+ src/ui/labels.test.ts     |  92 +++++++++---
+ src/ui/labels.ts          |  72 ++++++---
+ tests/smoke.spec.ts       | 282 ++++++++++++++++++++++++++++++++++-
+ 17 files changed, 2064 insertions(+), 94 deletions(-)
+ create mode 100644 src/poi/pois.test.ts
+ create mode 100644 src/poi/pois.ts
+ create mode 100644 src/scene/flight.test.ts
+ create mode 100644 src/scene/flight.ts
+ create mode 100644 src/scene/picking.test.ts
+ create mode 100644 src/scene/picking.ts
+
+diff --git a/README.md b/README.md
+index 6867d03..72c6e53 100644
+--- a/README.md
++++ b/README.md
+@@ -69,8 +69,9 @@ npm run assets:build -- --src /path/to/m0-4km
+ - 地形：8×8 块 500m 瓦片拼成 4km × 4km 网格（近档 33×33 → 129×129 节点，远档 17×17 → 65×65）。
+ - 建筑：1800 栋按「原型 × 冷暖」**合批成 6 个 `InstancedMesh`** + 1 个地标材质，底部按地形高程落地；每栋带 `aBaseY`（裙房从本栋地面起算）与实例色调微差。
+ - 图层：公园（合并多边形 1 个 draw call）、水面（1 个）、道路 + 拱桥 + 水岸线合并成 1 个顶点色线图层，全部按地形高程重铺。
++- 交互（M1）：13 个 POI（神农城 + 10 个程序化公园 + 2 座有名字的桥），近层标签开卡、远层只聚焦；canvas 点击走「500m 瓦片 AABB 粗筛 → InstancedMesh raycast」，命中建筑用 instanceColor 提亮，普通建筑开通用卡；POI 卡打开时 600ms 缓动飞到目标点。
+ - 阴影：单张 500m 阴影贴图按需重绘（阴影中心移动 ≥ 1 texel 或几何/档位变化才更新），静止时整帧复用。
+-- 不做：水面反射、后处理、DOM 标签、移动端适配。
++- 不做：水面反射、后处理、移动端适配。
+ 
+ ## 5. 质量档位
+ 
+@@ -184,8 +185,8 @@ http://127.0.0.1:5173/?bench=1&tier=high&seconds=60
+ ## 9. 测试
+ 
+ ```bash
+-npm test        # 137 个单测
+-npm run smoke   # Chromium：拖拽 10s + 切档 + 标签/卡片/边界 + 基准短跑（raw/steady、手动切档事件）
++npm test        # 173 个单测
++npm run smoke   # Chromium：5 个用例（拖拽/切档、标签/卡片/边界、基准短跑、手动切档事件、3D 拾取闭环）
+ ```
+ 
+ - `src/geo/enu.test.ts`：ENU 正反算、往返 < 1cm、EPSG:3857 反例。
+@@ -194,16 +195,20 @@ npm run smoke   # Chromium：拖拽 10s + 切档 + 标签/卡片/边界 + 基准
+ - `scripts/build-assets.test.mjs`：同输入两次构建字节一致、manifest sha 校验、切瓦片共享边、脚本 ENU 与运行时 ENU 一致。
+ - `src/scene/buildingStyles.test.ts`：原型判定阈值、批次上限 8、确定性、逐栋色调范围。
+ - `src/scene/terrainLodMesh.test.ts`：切档不重建几何（几何 / position 属性 / 索引对象引用不变，只改 drawRange 与可见性）。
++- `src/poi/pois.test.ts`：POI 派生（神农城 + 10 公园 + 2 桥）、桥名去重 / 步行街排除、120m 关联半径、来源字段、连续 20 次切换反查。
++- `src/scene/picking.test.ts`：屏幕坐标 → NDC、500m 瓦片 AABB 粗筛、instanceId → 记录下标、高亮提亮与开关。
++- `src/scene/flight.test.ts`：600ms 缓动、起止点、终点误差、飞行中缩放距离不变。
+ - `src/perf/bench.test.ts`：P50/P95/P99、卡顿计数、raw/steady 拆分与预热排除、结果装配（画布/DPR/逐帧档位/预算判定）、固定机位时间线。
+ - `src/perf/tierEvents.test.ts`：手动切档与看门狗降档都落事件，`source` / `windowP95` 字段正确。
+ - `src/perf/watchdog.test.ts`：滚动窗口、连续 3 窗口降档、只降不升、low 地板、reset。
+ - `src/perf/budget.test.ts`：draw call ≤30、high/mid ≤500k、low ≤150k、资产 ≤1MB。
+-- `tests/smoke.spec.ts`：真实资产加载、draw call < 30、1800 栋、两档 DEM 各 64 块、标签/开卡/相机边界、`?bench=1&seconds=3&warmup=2` 短跑字段齐全、运行中手动切档写入 `downgrades`、无 console error。
++- `src/ui/labels.test.ts`：分层、权重分桶、AABB 剔除、POI 详情标签、桥梁与公园排序。
++- `tests/smoke.spec.ts`：真实资产加载、draw call < 30、1800 栋、两档 DEM 各 64 块、标签/开卡/相机边界、远层只聚焦、3D 点建筑高亮（拾取 ≤8ms）、点 POI 开卡、飞到 POI 终点误差 ≤5m、普通建筑卡字段、连续 20 次切换、基准短跑字段齐全、运行中手动切档写入 `downgrades`、无 console error。
+ 
+ ## 10. 下一步
+ 
+ 1. 近档 33×33 的地形目前只在 high/mid 使用，可加按相机距离的瓦片流式加载，避免一次加载 128 块。
+ 2. 建筑几何仍是盒体（procedural 用 w/d/rotation，OSM 用 AABB），后续接真实轮廓 + LOD + 材质分桶。
+ 3. 道路目前在高度图上抬 0.7m 画线，后续可做路宽挤出与交叉口处理。
+-4. 标签（DOM 覆盖层）按 `profile.labelMax` 截断，用 `toScene()` + 投影矩阵算屏幕坐标。
++4. POI 先覆盖 13 个数据内地点（其中 9 个 120m 内有建筑、可 3D 拾取）；补真实公园 / 桥梁资料前不写入史实，只保留数据来源说明。
+ 5. 数据侧：`server` 端缓存与 gzip/brotli，manifest 版本号变更时整体失效重拉。
+diff --git a/index.html b/index.html
+index e2b9345..2182da8 100644
+--- a/index.html
++++ b/index.html
+@@ -43,6 +43,14 @@
+         </div>
+ 
+         <button type="button" id="view-reset" class="hud__reset">复位视角</button>
++        <button
++          type="button"
++          id="highlight-toggle"
++          class="hud__reset"
++          aria-pressed="true"
++        >
++          建筑高亮：开
++        </button>
+ 
+         <p id="hud-status" class="hud__status">初始化中…</p>
+       </aside>
+diff --git a/src/app.ts b/src/app.ts
+index 12dc8b7..b39b51f 100644
+--- a/src/app.ts
++++ b/src/app.ts
+@@ -1,7 +1,14 @@
+ import { loadAssets, type LoadedAssets } from './assets/loadAssets';
+-import type { AssetSummary, DemLevel } from './assets/schema';
++import {
++  BUILDING_FLAGS,
++  MATERIAL_LABELS,
++  type AssetSummary,
++  type BuildingRecord,
++  type DemLevel,
++} from './assets/schema';
+ import { createEnuFrame } from './geo/enu';
+ import { installPerfApi, type PerfApi, type PerfSnapshot } from './perf/api';
++import { buildPoiBuildingMap, buildPois, type Poi } from './poi/pois';
+ import {
+   BENCH_POSES,
+   BenchTimeline,
+@@ -141,6 +148,18 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
+   // 详情卡经纬度换算使用数据集原点，与构建脚本保持一致
+   const enuFrame = createEnuFrame(loaded.manifest.dataset.origin);
+ 
++  // M1 第一批 POI：神农城 + 10 个公园 + roads.json 里有名字的桥（120m 内有建筑才做拾取联动）
++  const pois = buildPois({
++    parks: loaded.parks,
++    roads: loaded.roads,
++    buildings: loaded.buildings.records,
++    frame: enuFrame,
++    heightAt: (x, z) => sceneBundle.heightAt(x, z),
++    landmarkBuildingId: sceneBundle.getLandmarkBuildingId(),
++  });
++  const poisById = new Map(pois.map((poi) => [poi.id, poi]));
++  const poiByBuildingId = buildPoiBuildingMap(pois);
++
+   const labelRoot = document.querySelector<HTMLElement>('#label-layer');
+   const cardRoot = document.querySelector<HTMLElement>('#detail-card');
+   if (!labelRoot || !cardRoot) throw new Error('缺少标签层或详情卡容器');
+@@ -150,39 +169,112 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
+     projector: (east, north) => sceneBundle.projectToScreen(east, north),
+     onSelect: (spec) => handleSelect(spec),
+   });
+-  labels.setSpecs(buildLabelSpecs(loaded));
++  labels.setSpecs(buildLabelSpecs(loaded, pois));
+   labels.setCap(quality.tier === 'low' ? LABEL_CAP.low : LABEL_CAP.default);
+ 
+   const card = createDetailCard(cardRoot);
+   let activeLabelId: string | null = null;
+ 
++  function currentPoiId(): string | null {
++    return activeLabelId !== null && poisById.has(activeLabelId) ? activeLabelId : null;
++  }
++
+   function closeAll(): void {
+     card.close();
+     sceneBundle.cancelFocus();
++    sceneBundle.cancelFlight();
++    sceneBundle.setHighlight(null);
+     labels.setFocus(null);
+     activeLabelId = null;
+   }
+ 
+   function focusLabel(spec: LabelSpec): void {
+     card.close();
++    // 标签聚焦与 3D 高亮互斥
++    sceneBundle.setHighlight(null);
+     sceneBundle.focusOn(spec.east, spec.north);
+     labels.setFocus(spec.id);
+     activeLabelId = spec.id;
+   }
+ 
+-  function openCard(spec: LabelSpec): void {
++  const POI_KIND_LABEL: Readonly<Record<Poi['kind'], string>> = {
++    landmark: 'POI · 地标',
++    park: 'POI · 公园',
++    bridge: 'POI · 桥梁',
++  };
++
++  function openPoiCard(poi: Poi): number {
++    // 卡片与聚焦互斥；飞行由 flyTo 负责，600ms 后落点误差写进快照
++    sceneBundle.cancelFocus();
++    labels.setFocus(null);
++
++    const elapsed = card.open({
++      id: poi.id,
++      mode: 'poi',
++      titleZh: poi.titleZh,
++      titleEn: poi.titleEn,
++      body: poi.body,
++      source: poi.source,
++      lat: poi.lat,
++      lon: poi.lon,
++      elevation: poi.elevation,
++      illustrationLabel: poi.illustrationLabel,
++      kindLabel: POI_KIND_LABEL[poi.kind],
++    });
++    sceneBundle.flyTo(poi.east, poi.north);
++    activeLabelId = poi.id;
++    return elapsed;
++  }
++
++  function openBuildingCard(buildingId: number, record: BuildingRecord): number {
++    const elevation = sceneBundle.heightAt(record.x, record.z);
++    const geo = enuFrame.fromScene({ x: record.x, y: elevation, z: record.z });
++    const isOsm = (record.flags & BUILDING_FLAGS.SOURCE_OSM) !== 0;
++    const material = MATERIAL_LABELS[record.materialId] ?? 'other';
++
++    sceneBundle.cancelFocus();
++    labels.setFocus(null);
++    activeLabelId = null;
++
++    return card.open({
++      id: `building-${buildingId}`,
++      mode: 'building',
++      titleZh: `建筑 #${buildingId}`,
++      titleEn: `Building #${buildingId}`,
++      body:
++        `普通建筑体块：${isOsm ? 'OSM 轮廓 AABB' : '程序化盒体'}，材质 ${material}。` +
++        '高度与占地来自 M0 建筑二进制记录，未接真实楼层 / 竣工资料。',
++      source: isOsm
++        ? 'OSM 建筑轮廓（buildings_filled.geojson）→ 32B 记录 AABB'
++        : '程序化占位体块（构建脚本生成）',
++      lat: geo.lat,
++      lon: geo.lon,
++      elevation,
++      kindLabel: '普通建筑',
++      heightM: record.height,
++      floors: Math.max(1, Math.round(record.height / 3.2)),
++      footprintM2: record.width * record.depth,
++      heightSource:
++        'buildings.bin height 字段（构建脚本取自 buildings_filled.geojson，缺省 6m）',
++    });
++  }
++
++  /** 旧调用方的兜底：有 detail 但不在 POI 表里的标签 */
++  function openSpecCard(spec: LabelSpec): void {
+     if (!spec.detail) {
+       focusLabel(spec);
+       return;
+     }
+-    // 卡片与聚焦高亮互斥：开卡时清掉聚焦状态
+     sceneBundle.cancelFocus();
++    sceneBundle.setHighlight(null);
+     labels.setFocus(null);
+ 
+     const elevation = sceneBundle.heightAt(spec.east, -spec.north);
+     const geo = enuFrame.fromScene({ x: spec.east, y: elevation, z: -spec.north });
+     card.open({
+       ...spec.detail,
++      id: spec.id,
++      mode: 'poi',
+       lat: geo.lat,
+       lon: geo.lon,
+       elevation,
+@@ -191,16 +283,49 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
+     activeLabelId = spec.id;
+   }
+ 
++  /** 3D 拾取命中后统一入口：高亮 + 开 POI 卡 / 普通建筑卡 */
++  function selectBuilding(buildingId: number): void {
++    const record = sceneBundle.getBuildingRecord(buildingId);
++    if (!record) return;
++
++    // 3D 点选与标签聚焦互斥
++    labels.setFocus(null);
++    sceneBundle.setHighlight(buildingId);
++
++    const poi = poiByBuildingId.get(buildingId);
++    let openMs: number;
++    if (poi) {
++      openMs = openPoiCard(poi);
++    } else {
++      openMs = openBuildingCard(buildingId, record);
++    }
++
++    const pickMs = sceneBundle.getLastPickMs();
++    hud.setStatus(
++      `拾取建筑 #${buildingId}${poi ? ` · ${poi.titleZh}` : ' · 普通建筑'} · ` +
++        `${pickMs === null ? '—' : pickMs.toFixed(1)}ms · 开卡 ${openMs.toFixed(1)}ms`,
++    );
++  }
++
+   function handleSelect(spec: LabelSpec): void {
+     // 再点同一标签：取消聚焦 / 关卡
+     if (activeLabelId === spec.id) {
+       closeAll();
+       return;
+     }
+-    // 远层/中层点击只聚焦，近层点击地标才开卡
+-    if (labels.getLayer() === 'near' && spec.detail) {
+-      openCard(spec);
+-      return;
++    // 远层 / 中层点击只聚焦，近层点击才开卡
++    if (labels.getLayer() === 'near') {
++      const poi = poisById.get(spec.id);
++      if (poi) {
++        // 标签开卡不保留建筑高亮
++        sceneBundle.setHighlight(null);
++        openPoiCard(poi);
++        return;
++      }
++      if (spec.detail) {
++        openSpecCard(spec);
++        return;
++      }
+     }
+     focusLabel(spec);
+   }
+@@ -342,6 +467,10 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
+       closeAll();
+       sceneBundle.resetView();
+     },
++    onToggleHighlight: () => {
++      sceneBundle.setHighlightEnabled(!sceneBundle.isHighlightEnabled());
++      hud.update(getSnapshot());
++    },
+   });
+ 
+   // 单一入口：按钮 / URL / 存储 / 脚本 API 都从这里重新应用档位
+@@ -370,7 +499,7 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
+   const resizeObserver = new ResizeObserver(() => sceneBundle.resize());
+   resizeObserver.observe(canvas);
+ 
+-  // 点击空白（非拖拽）取消聚焦 / 关卡
++  // 点击空白（非拖拽）清除选中；点中建筑开对应卡
+   let pointerStart: { x: number; y: number } | null = null;
+   const onPointerDown = (event: PointerEvent): void => {
+     pointerStart = { x: event.clientX, y: event.clientY };
+@@ -380,7 +509,15 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
+     pointerStart = null;
+     if (!start) return;
+     if (Math.hypot(event.clientX - start.x, event.clientY - start.y) > 6) return;
+-    closeAll();
++    // 飞行中拾取暂停：点击直接忽略，不误清当前卡片
++    if (sceneBundle.isFlying()) return;
++
++    const buildingId = sceneBundle.pickBuilding(event.clientX, event.clientY);
++    if (buildingId === null) {
++      closeAll();
++      return;
++    }
++    selectBuilding(buildingId);
+   };
+   const onKeyDown = (event: KeyboardEvent): void => {
+     if (event.key === 'Escape') closeAll();
+@@ -414,7 +551,24 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
+         clamped: cameraState.clamped,
+         raisedFromTerrain: cameraState.raisedFromTerrain,
+       },
+-      card: { open: card.isOpen(), lastOpenMs: card.getLastOpenMs() },
++      card: {
++        open: card.isOpen(),
++        lastOpenMs: card.getLastOpenMs(),
++        id: card.getCurrentId(),
++        kind: card.getCurrentMode(),
++      },
++      pick: {
++        lastMs: sceneBundle.getLastPickMs(),
++        selectedId: sceneBundle.getHighlight(),
++        highlightEnabled: sceneBundle.isHighlightEnabled(),
++        disabled: sceneBundle.isFlying(),
++      },
++      flight: sceneBundle.getFlightState(),
++      poi: {
++        total: pois.length,
++        mapped: poiByBuildingId.size,
++        selectedId: currentPoiId(),
++      },
+       focus: activeLabelId,
+       ready,
+     };
+@@ -500,6 +654,55 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
+       closeAll();
+       sceneBundle.setView(east, north, distance);
+     },
++    pickAt(clientX: number, clientY: number): number | null {
++      if (sceneBundle.isFlying()) return null;
++      const buildingId = sceneBundle.pickBuilding(clientX, clientY);
++      if (buildingId === null) {
++        closeAll();
++        return null;
++      }
++      selectBuilding(buildingId);
++      return buildingId;
++    },
++    pickBuildingAt(clientX: number, clientY: number): number | null {
++      return sceneBundle.pickBuilding(clientX, clientY);
++    },
++    getPois() {
++      return pois.map((poi) => ({
++        id: poi.id,
++        kind: poi.kind,
++        titleZh: poi.titleZh,
++        buildingId: poi.buildingId,
++        east: poi.east,
++        north: poi.north,
++      }));
++    },
++    getBuildingRecord(buildingId: number): BuildingRecord | null {
++      return sceneBundle.getBuildingRecord(buildingId);
++    },
++    projectToScreen(east: number, north: number, height?: number) {
++      return sceneBundle.projectToScreen(east, north, height);
++    },
++    heightAt(east: number, north: number): number {
++      return sceneBundle.heightAt(east, -north);
++    },
++    setHighlight(buildingId: number | null): void {
++      sceneBundle.setHighlight(buildingId);
++    },
++    setHighlightEnabled(enabled: boolean): boolean {
++      sceneBundle.setHighlightEnabled(enabled);
++      return sceneBundle.isHighlightEnabled();
++    },
++    isHighlightEnabled(): boolean {
++      return sceneBundle.isHighlightEnabled();
++    },
++    flyTo(east: number, north: number, durationMs?: number): void {
++      closeAll();
++      sceneBundle.flyTo(east, north, durationMs);
++    },
++    isFlying(): boolean {
++      return sceneBundle.isFlying();
++    },
+     getBenchResult(): BenchResult | null {
+       return benchResult;
+     },
+diff --git a/src/perf/api.ts b/src/perf/api.ts
+index 4da7459..fb4eb6a 100644
+--- a/src/perf/api.ts
++++ b/src/perf/api.ts
+@@ -1,4 +1,4 @@
+-import type { AssetSummary, DemLevel } from '../assets/schema';
++import type { AssetSummary, BuildingRecord, DemLevel } from '../assets/schema';
+ import type { QualityProfile, QualityTier } from '../quality/quality';
+ import type { TerrainLodStats } from '../scene/terrainLodMesh';
+ import type { LabelStats } from '../ui/labels';
+@@ -21,7 +21,41 @@ export interface CameraSnapshot {
+   raisedFromTerrain: boolean;
+ }
+ 
+-/** 脚本可读的完整快照：帧时间统计 + 质量档位 + 资产概况 + 标签 / LOD / 相机 */
++/** 拾取快照：耗时、选中建筑、高亮开关、飞行中是否禁用 */
++export interface PickSnapshot {
++  lastMs: number | null;
++  selectedId: number | null;
++  highlightEnabled: boolean;
++  disabled: boolean;
++}
++
++/** 飞到 POI 快照：目标 ENU + 上一次终点误差 */
++export interface FlightSnapshot {
++  active: boolean;
++  targetEast: number | null;
++  targetNorth: number | null;
++  lastErrorM: number | null;
++}
++
++/** POI 概况 */
++export interface PoiSnapshot {
++  total: number;
++  /** 有关联建筑、可被 3D 拾取命中的 POI 数量 */
++  mapped: number;
++  selectedId: string | null;
++}
++
++/** 脚本可读的 POI 轻量信息 */
++export interface PoiInfo {
++  id: string;
++  kind: 'landmark' | 'park' | 'bridge';
++  titleZh: string;
++  buildingId: number | null;
++  east: number;
++  north: number;
++}
++
++/** 脚本可读的完整快照：帧时间统计 + 质量档位 + 资产概况 + 标签 / LOD / 相机 + 拾取 / 飞行 */
+ export interface PerfSnapshot extends PerfReport {
+   tier: QualityTier;
+   dpr: number;
+@@ -32,7 +66,15 @@ export interface PerfSnapshot extends PerfReport {
+   labels: LabelStats;
+   lod: TerrainLodStats & { buildingLevel: DemLevel };
+   camera: CameraSnapshot;
+-  card: { open: boolean; lastOpenMs: number | null };
++  card: {
++    open: boolean;
++    lastOpenMs: number | null;
++    id: string | null;
++    kind: 'poi' | 'building' | null;
++  };
++  pick: PickSnapshot;
++  flight: FlightSnapshot;
++  poi: PoiSnapshot;
+   /** 当前聚焦/开卡的标签 id */
+   focus: string | null;
+   ready: boolean;
+@@ -53,6 +95,27 @@ export interface PerfApi {
+   resetView(): void;
+   /** QA / 评审截图：设置目标 ENU 坐标与缩放距离 */
+   setView(east: number, north: number, distance: number): void;
++  /** 屏幕坐标拾取建筑（与真实点击同一条链路），返回记录下标并联动卡片 */
++  pickAt(clientX: number, clientY: number): number | null;
++  /** 只做拾取、不改卡片 / 高亮，供冒烟定位可点击像素 */
++  pickBuildingAt(clientX: number, clientY: number): number | null;
++  /** POI 轻量信息（含关联建筑下标） */
++  getPois(): PoiInfo[];
++  getBuildingRecord(buildingId: number): BuildingRecord | null;
++  /** ENU → 屏幕像素，冒烟用它定位可点击的建筑 */
++  projectToScreen(
++    east: number,
++    north: number,
++    height?: number,
++  ): { x: number; y: number; visible: boolean };
++  /** ENU 坐标处的地形高程（米），用于把点击点投到建筑中部 */
++  heightAt(east: number, north: number): number;
++  setHighlight(buildingId: number | null): void;
++  /** 返回切换后的开关状态 */
++  setHighlightEnabled(enabled: boolean): boolean;
++  isHighlightEnabled(): boolean;
++  flyTo(east: number, north: number, durationMs?: number): void;
++  isFlying(): boolean;
+   /** 基准模式结果（?bench=1 采满后才有） */
+   getBenchResult(): BenchResult | null;
+   /** 基准是否还在采集 */
+diff --git a/src/poi/pois.test.ts b/src/poi/pois.test.ts
+new file mode 100644
+index 0000000..bc67847
+--- /dev/null
++++ b/src/poi/pois.test.ts
+@@ -0,0 +1,171 @@
++import { describe, expect, it } from 'vitest';
++import { BUILDING_FLAGS, type BuildingRecord } from '../assets/schema';
++import {
++  POI_BUILDING_RADIUS_M,
++  buildPoiBuildingMap,
++  buildPois,
++  nearestBuilding,
++  resolveBuildingCard,
++  type Poi,
++} from './pois';
++
++const HEIGHT = 55;
++
++function building(x: number, z: number, flags = BUILDING_FLAGS.CAST_SHADOW): BuildingRecord {
++  return { x, z, width: 12, depth: 10, height: 18, rotation: 0, materialId: 0, flags };
++}
++
++function park(name: string, east: number, north: number) {
++  return {
++    name,
++    type: 'park',
++    source: 'procedural',
++    ring: [east - 10, north - 10, east + 10, north - 10, east + 10, north + 10, east - 10, north + 10],
++  };
++}
++
++const frame = {
++  toGeo: ({ east, north }: { east: number; north: number }) => ({
++    lat: 27.8213698 + north / 111_320,
++    lon: 113.1284767 + east / 98_000,
++    height: 0,
++  }),
++};
++
++describe('POI 数据集派生', () => {
++  // 建筑记录 z 是场景坐标（南为正），POI 的 north 取反
++  const buildings = [building(0, 0), building(100, -100), building(-500, 500)];
++  const parks = Array.from({ length: 10 }, (_, index) =>
++    park(`程序化公园 P${String(index + 1).padStart(2, '0')}`, index * 20, index * 20),
++  );
++  const roads = [
++    { name: '株洲大桥', class: 'primary', path: [500, 400, 600, 400] },
++    { name: '株洲大桥', class: 'primary', path: [500, 400, 600, 400] },
++    { name: '天元大桥', class: 'secondary', path: [-400, 300, -300, 300] },
++    { name: '徐家桥商业步行街', class: 'tertiary', path: [0, 0, 50, 0] },
++    { name: '海天路', class: 'primary', path: [0, 100, 100, 100] },
++  ];
++
++  const pois = buildPois({
++    parks: { items: parks },
++    roads: { items: roads },
++    buildings,
++    frame,
++    heightAt: () => HEIGHT,
++    landmarkBuildingId: 0,
++  });
++
++  it('神农城 + 10 个公园 + 2 座桥，id 唯一', () => {
++    expect(pois.filter((poi) => poi.kind === 'landmark')).toHaveLength(1);
++    expect(pois.filter((poi) => poi.kind === 'park')).toHaveLength(10);
++    // 同名桥去重、步行街排除
++    expect(pois.filter((poi) => poi.kind === 'bridge').map((poi) => poi.titleZh)).toEqual([
++      '株洲大桥',
++      '天元大桥',
++    ]);
++    expect(new Set(pois.map((poi) => poi.id)).size).toBe(pois.length);
++  });
++
++  it('公园名直接取 parks.json，不造新名字', () => {
++    const parksOut = pois.filter((poi) => poi.kind === 'park');
++    expect(parksOut.map((poi) => poi.titleZh)).toEqual(parks.map((item) => item.name));
++    expect(parksOut[0].titleEn).toBe('Procedural Park P01');
++  });
++
++  it('每个 POI 都有中英标题、正文、经纬度、DEM 高程、来源与插画占位', () => {
++    for (const poi of pois) {
++      expect(poi.titleZh.length).toBeGreaterThan(0);
++      expect(poi.titleEn.length).toBeGreaterThan(0);
++      expect(poi.body.length).toBeGreaterThan(0);
++      expect(Number.isFinite(poi.lat)).toBe(true);
++      expect(Number.isFinite(poi.lon)).toBe(true);
++      expect(poi.elevation).toBe(HEIGHT);
++      expect(poi.source).toMatch(/parks\.json|roads\.json|box_definition/);
++      expect(poi.illustrationLabel).toBe('AI 示意插画占位');
++    }
++  });
++
++  it('来源里写明派生方式，正文明确是程序化 / 示意数据', () => {
++    const landmark = pois[0];
++    expect(landmark.source).toContain('地标建筑记录 #0');
++    expect(landmark.body).toContain('程序化占位');
++    const parkPoi = pois.find((poi) => poi.kind === 'park');
++    expect(parkPoi?.source).toContain('环多边形质心');
++    expect(parkPoi?.body).toContain('程序化生成');
++    const bridge = pois.find((poi) => poi.kind === 'bridge');
++    expect(bridge?.source).toContain('折线中点');
++    expect(bridge?.body).toContain('未建模真实桥型');
++  });
++
++  it('关联建筑只在半径内，超出则 buildingId 为 null', () => {
++    for (const poi of pois) {
++      if (poi.buildingId === null) continue;
++      const record = buildings[poi.buildingId];
++      expect(Math.hypot(record.x - poi.east, record.z + poi.north)).toBeLessThanOrEqual(
++        POI_BUILDING_RADIUS_M,
++      );
++    }
++  });
++
++  it('数据里没有桥名时直接跳过，不补假数据', () => {
++    const noBridge = buildPois({
++      parks: { items: parks.slice(0, 1) },
++      roads: { items: [{ name: '海天路', class: 'primary', path: [0, 0, 100, 0] }] },
++      buildings,
++      frame,
++      heightAt: () => HEIGHT,
++      landmarkBuildingId: 0,
++    });
++    expect(noBridge.filter((poi) => poi.kind === 'bridge')).toHaveLength(0);
++    expect(noBridge).toHaveLength(2);
++  });
++});
++
++describe('建筑 → POI 反查', () => {
++  const buildings = [building(0, 0), building(100, -100), building(60, 0), building(900, -900)];
++  const parks = [park('程序化公园 P01', 100, 100), park('程序化公园 P02', 60, 0)];
++  const roads = [{ name: '株洲大桥', class: 'primary', path: [500, 0, 600, 0] }];
++  const pois = buildPois({
++    parks: { items: parks },
++    roads: { items: roads },
++    buildings,
++    frame,
++    heightAt: () => HEIGHT,
++    landmarkBuildingId: 0,
++  });
++
++  it('关联表只收有 buildingId 的 POI', () => {
++    const map = buildPoiBuildingMap(pois);
++    for (const [buildingId, poi] of map) {
++      expect(poi.buildingId).toBe(buildingId);
++      expect(poi.kind === 'landmark' || poi.kind === 'park' || poi.kind === 'bridge').toBe(true);
++    }
++    expect(map.size).toBeGreaterThanOrEqual(2);
++  });
++
++  it('连续 20 次切换（POI / 普通建筑交替）不串卡', () => {
++    const sequence = Array.from({ length: 20 }, (_, index) => (index % 2 === 0 ? 1 : 3));
++    let last: Poi | null = null;
++    for (const buildingId of sequence) {
++      const resolved = resolveBuildingCard(pois, buildingId);
++      if (buildingId === 1) {
++        expect(resolved?.kind).toBe('park');
++        expect(resolved?.titleZh).toBe('程序化公园 P01');
++      } else {
++        expect(resolved).toBeNull();
++      }
++      // 每次解析都独立于上一次结果
++      if (last && resolved) expect(resolved.id).not.toBe(last.id);
++      last = resolved;
++    }
++  });
++
++  it('nearestBuilding 跳过地下结构', () => {
++    const withUnderground = [
++      building(0, 0, BUILDING_FLAGS.UNDERGROUND),
++      building(40, 0),
++    ];
++    const nearest = nearestBuilding(withUnderground, 0, 0);
++    expect(nearest?.id).toBe(1);
++  });
++});
+diff --git a/src/poi/pois.ts b/src/poi/pois.ts
+new file mode 100644
+index 0000000..14e86b4
+--- /dev/null
++++ b/src/poi/pois.ts
+@@ -0,0 +1,263 @@
++import {
++  BUILDING_FLAGS,
++  type BuildingRecord,
++  type GeoJsonLayer,
++  type ParkFeature,
++  type RoadFeature,
++} from '../assets/schema';
++import type { LocalEnuFrame } from '../geo/enu';
++
++/**
++ * M1 第一批 POI 数据集。
++ *
++ * 数据来源只有三类，全部可追溯，不补充任何史实：
++ * - 神农城：数据集 ENU 原点 + createScene 选出的地标建筑记录；
++ * - 公园：parks.json 的环多边形（名称由构建脚本程序化生成，P01–P10）；
++ * - 桥梁：roads.json 里 name 含「桥」且不是步行街的道路折线，取同名首个记录的中线点。
++ *
++ * 每个 POI 的经纬度由 ENU 反算，高程取自 DEM 双线性插值，因此卡片不需要额外数据表。
++ */
++export type PoiKind = 'landmark' | 'park' | 'bridge';
++
++export interface Poi {
++  id: string;
++  kind: PoiKind;
++  /** 中文标题 */
++  titleZh: string;
++  /** 英文标题 */
++  titleEn: string;
++  /** 正文：只描述数据形态，不复述未经核实的历史 / 景点信息 */
++  body: string;
++  /** 定位来源（数据文件 + 派生方式） */
++  source: string;
++  /** ENU 东向，米 */
++  east: number;
++  /** ENU 北向，米 */
++  north: number;
++  /** 由 ENU 反算的纬度 */
++  lat: number;
++  /** 由 ENU 反算的经度 */
++  lon: number;
++  /** DEM 高程，米 */
++  elevation: number;
++  /** 示意插画占位文案（没有真实图片） */
++  illustrationLabel: string;
++  /** 关联建筑在 buildings.bin 记录数组中的下标；120m 内无建筑时为 null */
++  buildingId: number | null;
++}
++
++/** POI 与建筑的关联半径：超过这个距离就不做 3D 拾取联动，避免张冠李戴 */
++export const POI_BUILDING_RADIUS_M = 120;
++
++/** 所有 POI 共用的插画占位文案 */
++export const POI_ILLUSTRATION_LABEL = 'AI 示意插画占位';
++
++/** 已知桥名的英文标题；不在表内的桥名不硬翻，退化为 Bridge N */
++const BRIDGE_TITLE_EN: Readonly<Record<string, string>> = {
++  株洲大桥: 'Zhuzhou Bridge',
++  天元大桥: 'Tianyuan Bridge',
++};
++
++/** 步行街名字也含「桥」，但不是桥梁，建库时排除 */
++const BRIDGE_NAME_EXCLUDE = ['步行街', '商业街'];
++
++export interface PoiBuildInput {
++  parks: Pick<GeoJsonLayer<ParkFeature>, 'items'>;
++  roads: Pick<GeoJsonLayer<RoadFeature>, 'items'>;
++  buildings: readonly BuildingRecord[];
++  frame: Pick<LocalEnuFrame, 'toGeo'>;
++  /** 场景坐标（x=东，z=南）处的地形高程 */
++  heightAt: (x: number, z: number) => number;
++  /** createScene 选出的地标建筑下标；为空时神农城退回 ENU 原点 */
++  landmarkBuildingId?: number | null;
++}
++
++function ringCentroid(ring: readonly number[]): { east: number; north: number } {
++  let east = 0;
++  let north = 0;
++  let count = 0;
++  for (let i = 0; i + 1 < ring.length; i += 2) {
++    east += ring[i];
++    north += ring[i + 1];
++    count += 1;
++  }
++  return count === 0 ? { east: 0, north: 0 } : { east: east / count, north: north / count };
++}
++
++function pathMidpoint(path: readonly number[]): { east: number; north: number } | null {
++  const count = Math.floor(path.length / 2);
++  if (count === 0) return null;
++  const index = Math.floor(count / 2);
++  return { east: path[index * 2], north: path[index * 2 + 1] };
++}
++
++function isBridgeRoad(road: RoadFeature): boolean {
++  if (!road.name || !road.name.includes('桥')) return false;
++  return !BRIDGE_NAME_EXCLUDE.some((word) => road.name?.includes(word));
++}
++
++/** 最近的可见建筑（跳过地下结构），超出半径返回 null */
++export function nearestBuilding(
++  buildings: readonly BuildingRecord[],
++  east: number,
++  north: number,
++  radius = POI_BUILDING_RADIUS_M,
++): { id: number; distance: number } | null {
++  let bestId = -1;
++  let bestDistance = Number.POSITIVE_INFINITY;
++
++  for (let id = 0; id < buildings.length; id += 1) {
++    const record = buildings[id];
++    if ((record.flags & BUILDING_FLAGS.UNDERGROUND) !== 0) continue;
++    // 记录里的 z 是场景坐标（南为正），POI 用 ENU 北向，比较前先取反
++    const distance = Math.hypot(record.x - east, record.z + north);
++    if (distance < bestDistance) {
++      bestDistance = distance;
++      bestId = id;
++    }
++  }
++
++  if (bestId < 0 || bestDistance > radius) return null;
++  return { id: bestId, distance: bestDistance };
++}
++
++function makePoi(
++  input: PoiBuildInput,
++  base: Omit<Poi, 'lat' | 'lon' | 'elevation' | 'illustrationLabel'>,
++): Poi {
++  const elevation = input.heightAt(base.east, -base.north);
++  const geo = input.frame.toGeo({ east: base.east, north: base.north, up: elevation });
++  return {
++    ...base,
++    lat: geo.lat,
++    lon: geo.lon,
++    elevation,
++    illustrationLabel: POI_ILLUSTRATION_LABEL,
++  };
++}
++
++function parkTitleEn(name: string, index: number): string {
++  const match = /P(\d+)$/i.exec(name);
++  return match ? `Procedural Park P${match[1]}` : `Park ${index + 1}`;
++}
++
++function bridgeTitleEn(name: string, index: number): string {
++  return BRIDGE_TITLE_EN[name] ?? `Bridge ${index + 1}`;
++}
++
++/**
++ * 从真实资产派生 POI 列表：神农城 → 10 个公园 → 数据里存在的桥（按名称去重）。
++ * 桥梁名缺失时直接跳过，不造数据。
++ */
++export function buildPois(input: PoiBuildInput): Poi[] {
++  const pois: Poi[] = [];
++
++  // 神农城：位置取地标建筑（可点击、可飞达）；没有地标时退回 ENU 原点
++  const landmarkBuildingId =
++    input.landmarkBuildingId === null || input.landmarkBuildingId === undefined
++      ? null
++      : input.landmarkBuildingId;
++  const landmarkRecord =
++    landmarkBuildingId === null ? undefined : input.buildings[landmarkBuildingId];
++  const landmarkEast = landmarkRecord?.x ?? 0;
++  const landmarkNorth = landmarkRecord ? -landmarkRecord.z : 0;
++  pois.push(
++    makePoi(input, {
++      id: 'landmark-shennongcheng',
++      kind: 'landmark',
++      titleZh: '神农城',
++      titleEn: 'Shennong City',
++      body:
++        'M0 数据集的中心地标。场景中的塔体与周边体块是程序化占位几何，湖面边界取自 water.json 的「神农湖」；' +
++        '本卡只说明数据来源，不复述未经核实的景点与历史信息。',
++      source: landmarkBuildingId === null
++        ? 'M0 数据集 ENU 原点（box_definition.json，27.8213698N / 113.1284767E）'
++        : `M0 数据集 ENU 原点附近的地标建筑记录 #${landmarkBuildingId}（box_definition.json 原点 27.8213698N / 113.1284767E）`,
++      east: landmarkEast,
++      north: landmarkNorth,
++      buildingId: landmarkBuildingId,
++    }),
++  );
++
++  input.parks.items.forEach((park, index) => {
++    const center = ringCentroid(park.ring ?? []);
++    const nearest = nearestBuilding(input.buildings, center.east, center.north);
++    const name = park.name ?? `程序化公园 P${String(index + 1).padStart(2, '0')}`;
++    const vertices = Math.floor((park.ring?.length ?? 0) / 2);
++    pois.push(
++      makePoi(input, {
++        id: `park-${index + 1}`,
++        kind: 'park',
++        titleZh: name,
++        titleEn: parkTitleEn(name, index),
++        body:
++          `parks.json 中的公园边界环（${vertices} 个顶点，source=${park.source}）。` +
++          '名称由构建脚本程序化生成，未使用真实公园名；本卡用于验证标签、拾取与卡片联动，不含开放时间 / 设施等史实信息。',
++        source:
++          `parks.json #${index + 1} · 环多边形质心` +
++          (nearest
++            ? ` · 关联建筑 #${nearest.id}（${nearest.distance.toFixed(0)}m）`
++            : ` · ${POI_BUILDING_RADIUS_M}m 内无建筑，3D 拾取不关联`),
++        east: center.east,
++        north: center.north,
++        buildingId: nearest?.id ?? null,
++      }),
++    );
++  });
++
++  // 桥：同名道路可能重复出现，取首个折线中点；没有桥名就跳过
++  const seenBridges = new Set<string>();
++  let bridgeIndex = 0;
++  for (const road of input.roads.items) {
++    if (!isBridgeRoad(road) || !road.name || seenBridges.has(road.name)) continue;
++    const midpoint = pathMidpoint(road.path);
++    if (!midpoint) continue;
++
++    seenBridges.add(road.name);
++    bridgeIndex += 1;
++    const duplicateCount = input.roads.items.filter((item) => item.name === road.name).length;
++    const nearest = nearestBuilding(input.buildings, midpoint.east, midpoint.north);
++    pois.push(
++      makePoi(input, {
++        id: `bridge-${road.name}`,
++        kind: 'bridge',
++        titleZh: road.name,
++        titleEn: bridgeTitleEn(road.name, bridgeIndex),
++        body:
++          `桥名与走向来自 roads.json 的道路折线（class=${road.class}，同名记录 ${duplicateCount} 条）。` +
++          'M1 以道路线示意桥梁位置，未建模真实桥型、跨度或通航信息，卡片不含历史沿革。',
++        source:
++          `roads.json「${road.name}」折线中点` +
++          (nearest
++            ? ` · 关联建筑 #${nearest.id}（${nearest.distance.toFixed(0)}m）`
++            : ` · ${POI_BUILDING_RADIUS_M}m 内无建筑，3D 拾取不关联`),
++        east: midpoint.east,
++        north: midpoint.north,
++        buildingId: nearest?.id ?? null,
++      }),
++    );
++  }
++
++  return pois;
++}
++
++/** 建筑下标 → POI，供 3D 拾取反查；未关联建筑不在表内 */
++export function buildPoiBuildingMap(pois: readonly Poi[]): Map<number, Poi> {
++  const map = new Map<number, Poi>();
++  for (const poi of pois) {
++    if (poi.buildingId === null) continue;
++    map.set(poi.buildingId, poi);
++  }
++  return map;
++}
++
++/** 单次拾取应开哪种卡：命中关联建筑返回 POI，否则返回 null（普通建筑卡） */
++export function resolveBuildingCard(
++  pois: readonly Poi[],
++  buildingId: number,
++): Poi | null {
++  for (const poi of pois) {
++    if (poi.buildingId === buildingId) return poi;
++  }
++  return null;
++}
+diff --git a/src/scene/createScene.ts b/src/scene/createScene.ts
+index 732a228..e4e5c55 100644
+--- a/src/scene/createScene.ts
++++ b/src/scene/createScene.ts
+@@ -12,10 +12,19 @@ import {
+ } from '../assets/schema';
+ import type { TerrainField } from '../assets/terrain';
+ import { resolveDpr, type QualityProfile, type QualityTier } from '../quality/quality';
+-import { applyCameraConstraints } from './cameraBounds';
++import { applyCameraConstraints, clampHorizontal } from './cameraBounds';
+ import { createDioramaBase, type DioramaBase } from './dioramaBase';
+ import { createFacadeMaterials } from './facadeMaterial';
++import { FLY_DURATION_MS, flightError, flightProgress, flightSample, type FlightPlan } from './flight';
+ import { BUILDING_STYLES, LIGHTING, PALETTE, WATER_LEVEL_M } from './palette';
++import {
++  brightenColor,
++  buildPickTiles,
++  queryPickCandidates,
++  resolveInstanceId,
++  screenToNdc,
++  type PickTile,
++} from './picking';
+ import { snapShadowCenter } from './shadowSnap';
+ import { createTerrainMaterial, type TerrainMaterial } from './terrainMaterial';
+ import { createTerrainLodMesh, type TerrainLodMesh, type TerrainLodStats } from './terrainLodMesh';
+@@ -69,6 +78,15 @@ export interface PrewarmResult {
+   tiers: QualityTier[];
+ }
+ 
++/** 飞到 POI 的对外状态：目标 ENU 坐标与终点误差 */
++export interface FlightState {
++  active: boolean;
++  targetEast: number | null;
++  targetNorth: number | null;
++  /** 上一次飞行结束后的三维偏差，米 */
++  lastErrorM: number | null;
++}
++
+ export interface SceneBundle {
+   renderer: THREE.WebGLRenderer;
+   scene: THREE.Scene;
+@@ -82,6 +100,23 @@ export interface SceneBundle {
+   forceTerrainLevel(level: DemLevel | null): void;
+   getTerrainStats(): TerrainLodStats;
+   setBuildings(chunk: BuildingChunk): void;
++  /** 屏幕坐标拾取建筑（先 500m 瓦片 AABB 粗筛，再 InstancedMesh raycast） */
++  pickBuilding(clientX: number, clientY: number): number | null;
++  /** 最近一次拾取耗时（粗筛 + raycast），毫秒 */
++  getLastPickMs(): number | null;
++  getBuildingRecord(buildingId: number): BuildingRecord | null;
++  /** 地标建筑（createScene 内选出的那栋）的记录下标 */
++  getLandmarkBuildingId(): number | null;
++  /** 高亮指定建筑（instanceColor 提亮），null 清除 */
++  setHighlight(buildingId: number | null): void;
++  getHighlight(): number | null;
++  setHighlightEnabled(enabled: boolean): void;
++  isHighlightEnabled(): boolean;
++  /** 600ms 缓动飞到 ENU 坐标，终点保持 ±1900m 边界约束 */
++  flyTo(east: number, north: number, durationMs?: number): void;
++  cancelFlight(): void;
++  isFlying(): boolean;
++  getFlightState(): FlightState;
+   setParks(items: readonly ParkFeature[]): void;
+   setRoads(items: readonly RoadFeature[]): void;
+   setWater(water: WaterLayer): void;
+@@ -472,8 +507,24 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
+   const buildingMaterials = [...facadeBatches, landmarkBatch].map((batch) => batch.material);
+   const facadeUniforms = [...facadeBatches, landmarkBatch].map((batch) => batch.uniforms);
+ 
+-  let buildingGroups: { mesh: THREE.InstancedMesh; total: number }[] = [];
++  interface BuildingGroup {
++    mesh: THREE.InstancedMesh;
++    total: number;
++    /** 实例下标 → buildings.bin 记录下标（按材质合批后顺序不同，必须反查） */
++    ids: number[];
++    /** 每实例原始色调，取消高亮时还原 */
++    baseColors: Float32Array;
++  }
++
++  let buildingGroups: BuildingGroup[] = [];
++  let buildingRecords: readonly BuildingRecord[] = [];
++  let landmarkBuildingId: number | null = null;
++  /** 记录下标 → 实例位置，高亮时 O(1) 定位 */
++  const instanceLookup = new Map<number, { group: number; instance: number }>();
++  let pickTiles: PickTile[] = [];
+   let currentProfile: QualityProfile | null = null;
++  let highlightEnabled = true;
++  let highlightedBuildingId: number | null = null;
+ 
+   function disposeBuildings(): void {
+     for (const group of buildingGroups) {
+@@ -482,10 +533,14 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
+       group.mesh.dispose();
+     }
+     buildingGroups = [];
++    instanceLookup.clear();
++    pickTiles = [];
++    highlightedBuildingId = null;
+   }
+ 
+   function setBuildings(chunk: BuildingChunk): void {
+     disposeBuildings();
++    buildingRecords = chunk.records;
+ 
+     // 地标：原点附近最高的一栋，单独用 landmark 材质（第 5 个批次）
+     let landmarkIndex = -1;
+@@ -500,8 +555,15 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
+         landmarkIndex = index;
+       }
+     });
++    landmarkBuildingId = landmarkIndex >= 0 ? landmarkIndex : null;
++
++    interface BuildingEntry {
++      id: number;
++      record: BuildingRecord;
++      baseY: number;
++    }
+ 
+-    const grouped: BuildingRecord[][] = [];
++    const grouped: BuildingEntry[][] = [];
+     chunk.records.forEach((record, index) => {
+       if ((record.flags & BUILDING_FLAGS.UNDERGROUND) !== 0) return;
+       const materialIndex =
+@@ -514,26 +576,36 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
+               depth: record.depth,
+               height: record.height,
+             });
+-      (grouped[materialIndex] ??= []).push(record);
++      // 建筑落在真实地形上，略微下沉 1m 以免坡地悬空
++      (grouped[materialIndex] ??= []).push({
++        id: index,
++        record,
++        baseY: heightAt(record.x, record.z) - 1,
++      });
+     });
+ 
+     const dummy = new THREE.Object3D();
+     const tint = new THREE.Color();
+-    grouped.forEach((records, materialIndex) => {
+-      if (!records || records.length === 0) return;
++    grouped.forEach((entries, materialIndex) => {
++      if (!entries || entries.length === 0) return;
+       // 每个批次克隆一份几何，用来挂逐实例的基座高度（裙房从本栋地面起算）
+       const geometry = boxGeometry.clone();
+-      const baseYs = new Float32Array(records.length);
++      const baseYs = new Float32Array(entries.length);
+       geometry.setAttribute('aBaseY', new THREE.InstancedBufferAttribute(baseYs, 1));
+-      const mesh = new THREE.InstancedMesh(geometry, buildingMaterials[materialIndex], records.length);
++      const mesh = new THREE.InstancedMesh(geometry, buildingMaterials[materialIndex], entries.length);
+       mesh.instanceMatrix.setUsage(THREE.StaticDrawUsage);
+       mesh.castShadow = true;
+       mesh.receiveShadow = true;
+ 
+-      records.forEach((record, index) => {
+-        // 建筑落在真实地形上，略微下沉 1m 以免坡地悬空
+-        const baseY = heightAt(record.x, record.z) - 1;
++      const ids: number[] = new Array(entries.length);
++      const baseColors = new Float32Array(entries.length * 3);
++
++      entries.forEach((entry, index) => {
++        const { record, baseY } = entry;
+         baseYs[index] = baseY;
++        ids[index] = entry.id;
++        instanceLookup.set(entry.id, { group: buildingGroups.length, instance: index });
++
+         dummy.position.set(record.x, baseY, record.z);
+         dummy.rotation.set(0, record.rotation, 0);
+         dummy.scale.set(record.width, record.height + 1, record.depth);
+@@ -547,19 +619,120 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
+           height: record.height,
+         });
+         mesh.setColorAt(index, tint.setRGB(r, g, b));
++        baseColors[index * 3] = r;
++        baseColors[index * 3 + 1] = g;
++        baseColors[index * 3 + 2] = b;
+       });
+ 
+       mesh.instanceMatrix.needsUpdate = true;
+       if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+       (geometry.getAttribute('aBaseY') as THREE.InstancedBufferAttribute).needsUpdate = true;
+       scene.add(mesh);
+-      buildingGroups.push({ mesh, total: records.length });
++      buildingGroups.push({ mesh, total: entries.length, ids, baseColors });
+     });
+ 
++    // 500m 瓦片 AABB 粗筛索引（与地形 LOD 瓦片同尺寸）
++    pickTiles = buildPickTiles(
++      buildingGroups.flatMap((group) =>
++        group.ids.map((id) => {
++          const record = chunk.records[id];
++          return {
++            id,
++            x: record.x,
++            z: record.z,
++            width: record.width,
++            depth: record.depth,
++            height: record.height,
++            rotation: record.rotation,
++            baseY: heightAt(record.x, record.z) - 1,
++          };
++        }),
++      ),
++    );
++
+     applyInstanceLimit();
+     markShadowDirty();
+   }
+ 
++  /* --------------------------- 拾取 / 高亮 --------------------------- */
++
++  const pickRaycaster = new THREE.Raycaster();
++  const pickNdc = new THREE.Vector2();
++  const pickCandidates = new Set<number>();
++  let lastPickMs: number | null = null;
++  const highlightColor = new THREE.Color();
++
++  function writeInstanceColor(group: BuildingGroup, instance: number, boosted: boolean): void {
++    const index = instance * 3;
++    const base = group.baseColors;
++    const color = boosted
++      ? brightenColor({ r: base[index], g: base[index + 1], b: base[index + 2] })
++      : { r: base[index], g: base[index + 1], b: base[index + 2] };
++    group.mesh.setColorAt(instance, highlightColor.setRGB(color.r, color.g, color.b));
++    if (group.mesh.instanceColor) group.mesh.instanceColor.needsUpdate = true;
++  }
++
++  function applyHighlightColor(buildingId: number | null, boosted: boolean): void {
++    if (buildingId === null) return;
++    const location = instanceLookup.get(buildingId);
++    if (!location) return;
++    const group = buildingGroups[location.group];
++    if (!group) return;
++    writeInstanceColor(group, location.instance, boosted);
++  }
++
++  function setHighlight(buildingId: number | null): void {
++    if (buildingId === highlightedBuildingId) return;
++    if (highlightedBuildingId !== null) applyHighlightColor(highlightedBuildingId, false);
++    highlightedBuildingId = buildingId;
++    if (highlightEnabled) applyHighlightColor(buildingId, true);
++  }
++
++  function setHighlightEnabled(enabled: boolean): void {
++    if (enabled === highlightEnabled) return;
++    highlightEnabled = enabled;
++    applyHighlightColor(highlightedBuildingId, enabled);
++  }
++
++  /**
++   * 屏幕拾取：像素 → NDC → 射线 → 500m 瓦片 AABB 粗筛 → InstancedMesh raycast。
++   * 飞行中直接返回 null（拾取暂停），耗时记录在 lastPickMs 供 HUD / 冒烟断言。
++   */
++  function pickBuilding(clientX: number, clientY: number): number | null {
++    if (isFlying()) return null;
++    const startedAt = performance.now();
++
++    const rect = canvas.getBoundingClientRect();
++    const ndc = screenToNdc(clientX, clientY, {
++      left: rect.left,
++      top: rect.top,
++      width: rect.width,
++      height: rect.height,
++    });
++    pickRaycaster.setFromCamera(pickNdc.set(ndc.x, ndc.y), camera);
++
++    queryPickCandidates(pickTiles, pickRaycaster.ray, pickCandidates);
++    let result: number | null = null;
++
++    if (pickCandidates.size > 0) {
++      const meshes = buildingGroups
++        .filter((group) => group.mesh.count > 0)
++        .map((group) => group.mesh);
++      const hits = pickRaycaster.intersectObjects(meshes, false);
++      for (const hit of hits) {
++        const group = buildingGroups.find((item) => item.mesh === hit.object);
++        if (!group) continue;
++        const id = resolveInstanceId(hit.instanceId, group.ids, group.mesh.count);
++        if (id === null || !pickCandidates.has(id)) continue;
++        result = id;
++        break;
++      }
++    }
++
++    lastPickMs = performance.now() - startedAt;
++    return result;
++  }
++
+   function applyInstanceLimit(): void {
+     if (!currentProfile) return;
+     const total = buildingGroups.reduce((sum, group) => sum + group.total, 0);
+@@ -638,6 +811,11 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
+     await renderer.compileAsync(scene, camera);
+     render();
+ 
++    // 拾取预热：先跑一次完整粗筛 + raycast，避免首次点击把 JIT / boundingSphere
++    // 初始化算进 8ms 拾取预算；预热结果不保留
++    pickBuilding(viewport.width * 0.5, viewport.height * 0.5);
++    lastPickMs = null;
++
+     return {
+       frames: profiles.length + 1,
+       elapsedMs: Math.round((performance.now() - startedAt) * 10) / 10,
+@@ -655,7 +833,82 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
+   const projectionVector = new THREE.Vector3();
+   let lastClamp = { clampedHorizontal: false, raisedFromTerrain: false };
+ 
++  /* ----------------------- 飞到 POI（600ms 缓动） ----------------------- */
++
++  let flightPlan: FlightPlan | null = null;
++  let lastFlightTarget: { east: number; north: number } | null = null;
++  let lastFlightError: number | null = null;
++
++  function flyTo(east: number, north: number, durationMs = FLY_DURATION_MS): void {
++    // 终点先做 ±1900m 边界夹取，飞行过程与落点都不会越界
++    const targetEast = clampHorizontal(east);
++    const targetNorth = clampHorizontal(north);
++    const targetZ = -targetNorth;
++    const targetY = heightAt(targetEast, targetZ);
++    const delta = {
++      x: targetEast - controls.target.x,
++      y: targetY - controls.target.y,
++      z: targetZ - controls.target.z,
++    };
++
++    flightPlan = {
++      fromTarget: { x: controls.target.x, y: controls.target.y, z: controls.target.z },
++      toTarget: { x: targetEast, y: targetY, z: targetZ },
++      fromCamera: { x: camera.position.x, y: camera.position.y, z: camera.position.z },
++      toCamera: {
++        x: camera.position.x + delta.x,
++        y: camera.position.y + delta.y,
++        z: camera.position.z + delta.z,
++      },
++      startedAt: performance.now(),
++      durationMs: Math.max(1, durationMs),
++    };
++    focusPoint = null;
++    lastFlightTarget = { east: targetEast, north: targetNorth };
++    lastFlightError = null;
++    // 飞行期间关掉轨道控制，结束后再打开，避免阻尼和缓动互相打架
++    controls.enabled = false;
++  }
++
++  function cancelFlight(): void {
++    if (!flightPlan) return;
++    flightPlan = null;
++    controls.enabled = true;
++    lastFlightError = null;
++    controls.update();
++  }
++
++  function isFlying(): boolean {
++    return flightPlan !== null;
++  }
++
++  function stepFlight(now: number): void {
++    if (!flightPlan) return;
++    const plan = flightPlan;
++    const sample = flightSample(plan, flightProgress(now, plan));
++    controls.target.set(sample.target.x, sample.target.y, sample.target.z);
++    camera.position.set(sample.camera.x, sample.camera.y, sample.camera.z);
++
++    if (sample.done) {
++      // 终点误差用采样目标与计划目标比较，正常应为 0（浮点误差量级）
++      lastFlightError = flightError(sample.target, plan.toTarget);
++      flightPlan = null;
++      controls.enabled = true;
++      controls.update();
++    }
++  }
++
++  function getFlightState(): FlightState {
++    return {
++      active: flightPlan !== null,
++      targetEast: lastFlightTarget?.east ?? null,
++      targetNorth: lastFlightTarget?.north ?? null,
++      lastErrorM: lastFlightError,
++    };
++  }
++
+   function focusOn(east: number, north: number): void {
++    cancelFlight();
+     focusPoint = new THREE.Vector3(east, heightAt(east, -north), -north);
+   }
+ 
+@@ -679,6 +932,7 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
+   }
+ 
+   function resetView(): void {
++    cancelFlight();
+     focusPoint = null;
+     camera.position.copy(initialCameraPosition);
+     controls.target.copy(initialTarget);
+@@ -687,6 +941,7 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
+ 
+   /** QA / 评审截图用：把目标点放到指定 ENU 坐标，并按给定距离沿初始视线摆放相机 */
+   function setView(east: number, north: number, distance: number): void {
++    cancelFlight();
+     focusPoint = null;
+     const targetY = heightAt(east, -north);
+     controls.target.set(east, targetY, -north);
+@@ -790,8 +1045,12 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
+   }
+ 
+   function render(): void {
+-    controls.update();
+-    stepFocus();
++    if (flightPlan) {
++      stepFlight(performance.now());
++    } else {
++      controls.update();
++      stepFocus();
++    }
+     lastClamp = applyCameraConstraints(camera.position, controls.target, heightAt);
+     updateShadowCamera();
+     if (terrainLod) terrainStats = terrainLod.update(camera.position);
+@@ -843,6 +1102,18 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
+     },
+     getTerrainStats: () => terrainStats,
+     setBuildings,
++    pickBuilding,
++    getLastPickMs: () => lastPickMs,
++    getBuildingRecord: (buildingId) => buildingRecords[buildingId] ?? null,
++    getLandmarkBuildingId: () => landmarkBuildingId,
++    setHighlight,
++    getHighlight: () => highlightedBuildingId,
++    setHighlightEnabled,
++    isHighlightEnabled: () => highlightEnabled,
++    flyTo,
++    cancelFlight,
++    isFlying,
++    getFlightState,
+     prewarm,
+     setParks(items) {
+       parksData = items;
+diff --git a/src/scene/flight.test.ts b/src/scene/flight.test.ts
+new file mode 100644
+index 0000000..62cfaae
+--- /dev/null
++++ b/src/scene/flight.test.ts
+@@ -0,0 +1,101 @@
++import { describe, expect, it } from 'vitest';
++import {
++  FLY_DURATION_MS,
++  easeInOutCubic,
++  flightError,
++  flightProgress,
++  flightSample,
++  type FlightPlan,
++} from './flight';
++
++function plan(): FlightPlan {
++  return {
++    fromTarget: { x: 0, y: 55, z: 0 },
++    toTarget: { x: 400, y: 70, z: -300 },
++    fromCamera: { x: 620, y: 515, z: 760 },
++    toCamera: { x: 1020, y: 530, z: 460 },
++    startedAt: 1000,
++    durationMs: FLY_DURATION_MS,
++  };
++}
++
++describe('缓动函数', () => {
++  it('起止点精确为 0 / 1，中点为 0.5', () => {
++    expect(easeInOutCubic(0)).toBe(0);
++    expect(easeInOutCubic(1)).toBe(1);
++    expect(easeInOutCubic(0.5)).toBeCloseTo(0.5, 12);
++  });
++
++  it('越界与非法输入被夹到 [0,1]', () => {
++    expect(easeInOutCubic(-1)).toBe(0);
++    expect(easeInOutCubic(2)).toBe(1);
++    expect(easeInOutCubic(Number.NaN)).toBe(0);
++  });
++
++  it('缓动单调递增', () => {
++    let previous = -1;
++    for (let i = 0; i <= 10; i += 1) {
++      const value = easeInOutCubic(i / 10);
++      expect(value).toBeGreaterThan(previous);
++      previous = value;
++    }
++  });
++});
++
++describe('飞行进度', () => {
++  it('600ms 内线性推进，结束后停在 1', () => {
++    const p = plan();
++    expect(flightProgress(1000, p)).toBe(0);
++    expect(flightProgress(1300, p)).toBeCloseTo(0.5, 12);
++    expect(flightProgress(1600, p)).toBe(1);
++    expect(flightProgress(99999, p)).toBe(1);
++  });
++
++  it('时钟回退 / NaN 不产生负进度', () => {
++    const p = plan();
++    expect(flightProgress(900, p)).toBe(0);
++    expect(flightProgress(Number.NaN, p)).toBe(0);
++  });
++
++  it('非法时长直接完成，不除零', () => {
++    const p = { ...plan(), durationMs: 0 };
++    expect(flightProgress(1000, p)).toBe(1);
++  });
++});
++
++describe('飞行采样与终点误差', () => {
++  it('t=0 保持原机位，t=1 精确到达目标', () => {
++    const p = plan();
++    const start = flightSample(p, 0);
++    expect(start.target).toEqual(p.fromTarget);
++    expect(start.camera).toEqual(p.fromCamera);
++    expect(start.done).toBe(false);
++
++    const end = flightSample(p, 1);
++    expect(end.target).toEqual(p.toTarget);
++    expect(end.camera).toEqual(p.toCamera);
++    expect(end.done).toBe(true);
++    expect(flightError(end.target, p.toTarget)).toBeLessThanOrEqual(5);
++    expect(flightError(end.target, p.toTarget)).toBe(0);
++  });
++
++  it('中途相机与目标同步平移，缩放距离不变', () => {
++    const p = plan();
++    const mid = flightSample(p, 0.5);
++    const before = Math.hypot(
++      p.fromCamera.x - p.fromTarget.x,
++      p.fromCamera.y - p.fromTarget.y,
++      p.fromCamera.z - p.fromTarget.z,
++    );
++    const after = Math.hypot(
++      mid.camera.x - mid.target.x,
++      mid.camera.y - mid.target.y,
++      mid.camera.z - mid.target.z,
++    );
++    expect(after).toBeCloseTo(before, 9);
++  });
++
++  it('终点误差函数对偏差点返回真实距离', () => {
++    expect(flightError({ x: 0, y: 0, z: 0 }, { x: 3, y: 4, z: 0 })).toBe(5);
++  });
++});
+diff --git a/src/scene/flight.ts b/src/scene/flight.ts
+new file mode 100644
+index 0000000..23c5e87
+--- /dev/null
++++ b/src/scene/flight.ts
+@@ -0,0 +1,78 @@
++/**
++ * 「飞到 POI」的纯缓动逻辑（不依赖 three / DOM，可单测）。
++ *
++ * 相机与轨道目标点同时沿同一条 delta 平移，因此飞行过程中缩放距离、俯仰角保持不变；
++ * 终点由调用方先做 ±1900m 边界夹取，保证落点始终在数据集内。
++ */
++
++/** 飞到 POI 的默认时长，毫秒 */
++export const FLY_DURATION_MS = 600;
++
++export interface Vec3Like {
++  x: number;
++  y: number;
++  z: number;
++}
++
++export interface FlightPlan {
++  fromTarget: Vec3Like;
++  toTarget: Vec3Like;
++  fromCamera: Vec3Like;
++  toCamera: Vec3Like;
++  startedAt: number;
++  durationMs: number;
++}
++
++export interface FlightSample {
++  target: Vec3Like;
++  camera: Vec3Like;
++  done: boolean;
++}
++
++/** 三次缓入缓出：t=0/1 时导数为 0，起停不顿挫 */
++export function easeInOutCubic(t: number): number {
++  const clamped = Math.min(1, Math.max(0, Number.isFinite(t) ? t : 0));
++  return clamped < 0.5
++    ? 4 * clamped * clamped * clamped
++    : 1 - Math.pow(-2 * clamped + 2, 3) / 2;
++}
++
++/** 当前进度 [0,1]；时长非法时直接完成，避免除零卡死 */
++export function flightProgress(now: number, plan: FlightPlan): number {
++  const duration = plan.durationMs;
++  if (!(duration > 0) || !Number.isFinite(duration)) return 1;
++  const elapsed = now - plan.startedAt;
++  if (!Number.isFinite(elapsed) || elapsed <= 0) return 0;
++  return Math.min(1, elapsed / duration);
++}
++
++function lerp(from: number, to: number, t: number): number {
++  return from + (to - from) * t;
++}
++
++/** 按进度采样目标点与相机位置 */
++export function flightSample(plan: FlightPlan, progress: number): FlightSample {
++  const eased = easeInOutCubic(progress);
++  return {
++    target: {
++      x: lerp(plan.fromTarget.x, plan.toTarget.x, eased),
++      y: lerp(plan.fromTarget.y, plan.toTarget.y, eased),
++      z: lerp(plan.fromTarget.z, plan.toTarget.z, eased),
++    },
++    camera: {
++      x: lerp(plan.fromCamera.x, plan.toCamera.x, eased),
++      y: lerp(plan.fromCamera.y, plan.toCamera.y, eased),
++      z: lerp(plan.fromCamera.z, plan.toCamera.z, eased),
++    },
++    done: progress >= 1,
++  };
++}
++
++/** 终点与目标点的三维偏差（米），冒烟断言 ≤5m */
++export function flightError(target: Vec3Like, destination: Vec3Like): number {
++  return Math.hypot(
++    target.x - destination.x,
++    target.y - destination.y,
++    target.z - destination.z,
++  );
++}
+diff --git a/src/scene/picking.test.ts b/src/scene/picking.test.ts
+new file mode 100644
+index 0000000..0ce1346
+--- /dev/null
++++ b/src/scene/picking.test.ts
+@@ -0,0 +1,164 @@
++import * as THREE from 'three';
++import { describe, expect, it } from 'vitest';
++import {
++  HIGHLIGHT_BOOST,
++  brightenColor,
++  buildPickTiles,
++  isHighlighted,
++  queryPickCandidates,
++  resolveInstanceId,
++  screenToNdc,
++  tileKeyAt,
++  type PickableBuilding,
++} from './picking';
++
++function building(overrides: Partial<PickableBuilding> = {}): PickableBuilding {
++  return {
++    id: 0,
++    x: 0,
++    z: 0,
++    width: 10,
++    depth: 10,
++    height: 20,
++    rotation: 0,
++    baseY: 55,
++    ...overrides,
++  };
++}
++
++describe('屏幕坐标反查 NDC', () => {
++  const rect = { left: 100, top: 50, width: 800, height: 600 };
++
++  it('画布中心映射到 (0,0)', () => {
++    const point = screenToNdc(500, 350, rect);
++    expect(point.x).toBeCloseTo(0, 12);
++    expect(point.y).toBeCloseTo(0, 12);
++  });
++
++  it('四角映射到 ±1，且 y 轴向上', () => {
++    expect(screenToNdc(100, 50, rect)).toEqual({ x: -1, y: 1 });
++    expect(screenToNdc(900, 650, rect)).toEqual({ x: 1, y: -1 });
++  });
++
++  it('画布有偏移时先减掉 left/top', () => {
++    const point = screenToNdc(500, 350, { left: 0, top: 0, width: 800, height: 600 });
++    expect(point.x).toBeCloseTo(0.25, 10);
++    expect(point.y).toBeCloseTo(-1 / 6, 10);
++  });
++
++  it('画布外返回超界值，由调用方丢弃', () => {
++    const point = screenToNdc(1000, 350, rect);
++    expect(point.x).toBeGreaterThan(1);
++  });
++
++  it('宽高为 0 时不会除零', () => {
++    const point = screenToNdc(10, 10, { left: 0, top: 0, width: 0, height: 0 });
++    expect(Number.isFinite(point.x)).toBe(true);
++    expect(Number.isFinite(point.y)).toBe(true);
++  });
++});
++
++describe('500m 瓦片键', () => {
++  it('正负坐标都能落到稳定瓦片', () => {
++    expect(tileKeyAt(0, 0)).toBe('0:0');
++    expect(tileKeyAt(499, 499)).toBe('0:0');
++    expect(tileKeyAt(-1, 0)).toBe('-1:0');
++    expect(tileKeyAt(500, 500)).toBe('1:1');
++    expect(tileKeyAt(-500, -500)).toBe('-1:-1');
++    expect(tileKeyAt(1500, -1500)).toBe('3:-3');
++  });
++});
++
++describe('瓦片 AABB 粗筛', () => {
++  const buildings = [
++    building({ id: 7, x: 10, z: 10 }),
++    building({ id: 3, x: 20, z: 20 }),
++    building({ id: 9, x: 600, z: 600, baseY: 62 }),
++  ];
++  const tiles = buildPickTiles(buildings);
++
++  it('同瓦片建筑分到一组，不同瓦片各自成组', () => {
++    const zero = tiles.find((tile) => tile.key === '0:0');
++    expect(zero?.ids.sort()).toEqual([3, 7]);
++    expect(tiles.find((tile) => tile.key === '1:1')?.ids).toEqual([9]);
++  });
++
++  it('瓦片 AABB 覆盖基底与屋顶', () => {
++    const zero = tiles.find((tile) => tile.key === '0:0');
++    expect(zero?.box.min.y).toBe(55);
++    expect(zero?.box.max.y).toBe(55 + 20 + 1);
++    expect(zero?.box.min.x).toBeLessThanOrEqual(5);
++    expect(zero?.box.max.x).toBeGreaterThanOrEqual(25);
++  });
++
++  it('旋转后的角点也被 AABB 包住', () => {
++    const rotated = buildPickTiles([building({ id: 1, rotation: Math.PI / 4 })]);
++    // 10×10 旋转 45° 后半宽 ≈ 7.07，AABB 从 ±5 扩张到 ±7.07
++    expect(rotated[0].box.max.x).toBeGreaterThan(6.9);
++    expect(rotated[0].box.min.x).toBeLessThan(-6.9);
++    expect(rotated[0].box.min.z).toBeLessThan(-6.9);
++  });
++
++  it('竖直射线穿过某瓦片时只返回该瓦片内的建筑', () => {
++    const ray = new THREE.Ray(new THREE.Vector3(10, 1000, 10), new THREE.Vector3(0, -1, 0));
++    const candidates = queryPickCandidates(tiles, ray);
++    expect([...candidates].sort()).toEqual([3, 7]);
++  });
++
++  it('射线落在瓦片外时候选为空，可直接跳过 raycast', () => {
++    const ray = new THREE.Ray(new THREE.Vector3(1800, 1000, 1800), new THREE.Vector3(0, -1, 0));
++    expect(queryPickCandidates(tiles, ray).size).toBe(0);
++  });
++
++  it('候选集合可复用，每次查询先清空', () => {
++    const out = new Set<number>([99]);
++    const hit = new THREE.Ray(new THREE.Vector3(600, 1000, 600), new THREE.Vector3(0, -1, 0));
++    queryPickCandidates(tiles, hit, out);
++    expect([...out]).toEqual([9]);
++    queryPickCandidates(
++      tiles,
++      new THREE.Ray(new THREE.Vector3(1800, 1000, 1800), new THREE.Vector3(0, -1, 0)),
++      out,
++    );
++    expect(out.size).toBe(0);
++  });
++});
++
++describe('instanceId → 建筑记录下标', () => {
++  const ids = [5, 2, 9];
++
++  it('合批后实例顺序与记录顺序不同，必须经 ids 反查', () => {
++    expect(resolveInstanceId(0, ids, 3)).toBe(5);
++    expect(resolveInstanceId(1, ids, 3)).toBe(2);
++    expect(resolveInstanceId(2, ids, 3)).toBe(9);
++  });
++
++  it('档位降载后 count 之外的实例不可拾取', () => {
++    expect(resolveInstanceId(2, ids, 2)).toBeNull();
++  });
++
++  it('非法 instanceId 返回 null', () => {
++    expect(resolveInstanceId(undefined, ids, 3)).toBeNull();
++    expect(resolveInstanceId(-1, ids, 3)).toBeNull();
++    expect(resolveInstanceId(1.5, ids, 3)).toBeNull();
++    expect(resolveInstanceId(3, ids, 3)).toBeNull();
++  });
++});
++
++describe('高亮提亮与开关', () => {
++  it('提亮倍数生效并 clamp 到 1', () => {
++    expect(brightenColor({ r: 0.2, g: 0.4, b: 0.5 })).toEqual({
++      r: 0.2 * HIGHLIGHT_BOOST,
++      g: Math.min(1, 0.4 * HIGHLIGHT_BOOST),
++      b: Math.min(1, 0.5 * HIGHLIGHT_BOOST),
++    });
++    expect(brightenColor({ r: 0.9, g: 0.9, b: 0.9 }).r).toBe(1);
++  });
++
++  it('关闭高亮后任何建筑都不亮；开启时只亮选中的那栋', () => {
++    expect(isHighlighted(true, 12, 12)).toBe(true);
++    expect(isHighlighted(true, 12, 13)).toBe(false);
++    expect(isHighlighted(false, 12, 12)).toBe(false);
++    expect(isHighlighted(true, null, 12)).toBe(false);
++  });
++});
+diff --git a/src/scene/picking.ts b/src/scene/picking.ts
+new file mode 100644
+index 0000000..4423c92
+--- /dev/null
++++ b/src/scene/picking.ts
+@@ -0,0 +1,164 @@
++import * as THREE from 'three';
++
++/**
++ * 3D 拾取的纯逻辑部分（可单测，不依赖 WebGL）。
++ *
++ * 流程：canvas 像素坐标 → NDC → Raycaster 射线 → 500m 瓦片 AABB 粗筛候选建筑
++ * → InstancedMesh raycast 拿 instanceId → 按批次的 ids 数组反查 buildings.bin 记录下标。
++ *
++ * 瓦片只是粗筛：真正判断命中仍然交给 three 的 InstancedMesh.raycast，
++ * 这样盒体的旋转 / 缩放 / 地形基座高度都不用自己重写一套求交。
++ */
++
++/** 粗筛瓦片边长，与地形 LOD 的 500m 瓦片对齐 */
++export const PICK_TILE_SIZE_M = 500;
++
++/** 高亮提亮倍数：instanceColor 直接乘，最终 clamp 到 1 */
++export const HIGHLIGHT_BOOST = 2.2;
++
++export interface CanvasRect {
++  left: number;
++  top: number;
++  width: number;
++  height: number;
++}
++
++export interface NdcPoint {
++  x: number;
++  y: number;
++}
++
++/** 屏幕像素 → NDC（[-1,1]，y 向上）；canvas 不铺满窗口时用 rect 抵消偏移 */
++export function screenToNdc(clientX: number, clientY: number, rect: CanvasRect): NdcPoint {
++  const width = Math.max(1, rect.width);
++  const height = Math.max(1, rect.height);
++  return {
++    x: ((clientX - rect.left) / width) * 2 - 1,
++    y: -(((clientY - rect.top) / height) * 2 - 1),
++  };
++}
++
++/** 场景坐标（x=东，z=南）所属瓦片的键 */
++export function tileKeyAt(x: number, z: number, size = PICK_TILE_SIZE_M): string {
++  const safeSize = Math.max(1, size);
++  return `${Math.floor(x / safeSize)}:${Math.floor(z / safeSize)}`;
++}
++
++/** 建瓦片索引所需的最小建筑字段（与 buildings.bin 记录 + 地形基座对应） */
++export interface PickableBuilding {
++  id: number;
++  x: number;
++  z: number;
++  width: number;
++  depth: number;
++  height: number;
++  rotation: number;
++  /** 建筑底面世界高程 */
++  baseY: number;
++}
++
++export interface PickTile {
++  key: string;
++  box: THREE.Box3;
++  ids: number[];
++}
++
++/** 按 500m 网格把建筑分桶，并给每桶算覆盖全部建筑的世界 AABB */
++export function buildPickTiles(
++  buildings: readonly PickableBuilding[],
++  size = PICK_TILE_SIZE_M,
++): PickTile[] {
++  const tiles = new Map<string, PickTile>();
++  const point = new THREE.Vector3();
++
++  for (const building of buildings) {
++    const key = tileKeyAt(building.x, building.z, size);
++    let tile = tiles.get(key);
++    if (!tile) {
++      tile = { key, box: new THREE.Box3(), ids: [] };
++      tiles.set(key, tile);
++    }
++
++    const halfW = Math.abs(building.width) / 2;
++    const halfD = Math.abs(building.depth) / 2;
++    const cos = Math.cos(building.rotation);
++    const sin = Math.sin(building.rotation);
++    const minY = building.baseY;
++    const maxY = building.baseY + Math.abs(building.height) + 1;
++
++    for (const [sx, sz] of [
++      [-halfW, -halfD],
++      [halfW, -halfD],
++      [-halfW, halfD],
++      [halfW, halfD],
++    ] as const) {
++      // three.js 的 rotationY：x' = x·cos + z·sin，z' = -x·sin + z·cos
++      const px = building.x + sx * cos + sz * sin;
++      const pz = building.z - sx * sin + sz * cos;
++      tile.box.expandByPoint(point.set(px, minY, pz));
++      tile.box.expandByPoint(point.set(px, maxY, pz));
++    }
++
++    tile.ids.push(building.id);
++  }
++
++  return [...tiles.values()];
++}
++
++/**
++ * 瓦片 AABB 粗筛：返回射线可能穿过的瓦片内建筑下标集合。
++ * 命中集合为空时可以直接跳过 InstancedMesh raycast。
++ */
++export function queryPickCandidates(
++  tiles: readonly PickTile[],
++  ray: THREE.Ray,
++  out: Set<number> = new Set(),
++): Set<number> {
++  out.clear();
++  const hit = new THREE.Vector3();
++  for (const tile of tiles) {
++    if (!ray.intersectBox(tile.box, hit)) continue;
++    for (const id of tile.ids) out.add(id);
++  }
++  return out;
++}
++
++/**
++ * instanceId → 建筑记录下标。
++ * InstancedMesh 按材质合批后实例顺序与记录顺序不同，必须经 ids 数组反查；
++ * 档位降载时 mesh.count 之外的实例不参与拾取。
++ */
++export function resolveInstanceId(
++  instanceId: number | undefined,
++  ids: readonly number[],
++  count: number,
++): number | null {
++  if (instanceId === undefined || !Number.isInteger(instanceId)) return null;
++  if (instanceId < 0 || instanceId >= count) return null;
++  const id = ids[instanceId];
++  return id === undefined ? null : id;
++}
++
++export interface Rgb {
++  r: number;
++  g: number;
++  b: number;
++}
++
++/** 高亮颜色：按倍数提亮并 clamp 到 [0,1] */
++export function brightenColor(color: Rgb, boost = HIGHLIGHT_BOOST): Rgb {
++  return {
++    r: Math.min(1, Math.max(0, color.r * boost)),
++    g: Math.min(1, Math.max(0, color.g * boost)),
++    b: Math.min(1, Math.max(0, color.b * boost)),
++  };
++}
++
++/** 某实例当前是否应显示高亮（高亮可整体关闭） */
++export function isHighlighted(
++  enabled: boolean,
++  selectedId: number | null,
++  buildingId: number,
++): boolean {
++  return enabled && selectedId === buildingId;
++}
+diff --git a/src/styles.css b/src/styles.css
+index b07734b..d6e25ac 100644
+--- a/src/styles.css
++++ b/src/styles.css
+@@ -283,6 +283,15 @@ html[data-app-ready='1'] .boot-mask {
+   border-color: rgba(47, 125, 82, 0.4);
+ }
+ 
++.label[data-kind='bridge'] .label__capsule {
++  border-color: rgba(74, 127, 165, 0.55);
++  color: #2f5d7d;
++}
++
++.label[data-kind='bridge'] .label__dot {
++  background: #4a7fa5;
++}
++
+ .label[data-kind='district'] .label__capsule {
+   border-color: rgba(180, 83, 9, 0.35);
+   color: #96601a;
+@@ -418,6 +427,15 @@ html[data-app-ready='1'] .boot-mask {
+   word-break: break-all;
+ }
+ 
++.card__meta dt[hidden],
++.card__meta dd[hidden] {
++  display: none;
++}
++
++.card[data-card-kind='building'] .card__title {
++  color: #35506b;
++}
++
+ /* ---------------- 基准模式面板 ---------------- */
+ .bench {
+   position: fixed;
+diff --git a/src/ui/detailCard.ts b/src/ui/detailCard.ts
+index 8f471c9..ba12825 100644
+--- a/src/ui/detailCard.ts
++++ b/src/ui/detailCard.ts
+@@ -1,19 +1,36 @@
+ import type { LabelDetail } from './labels';
+ 
+ /**
+- * 神农城详情卡。
++ * 详情卡（M1）：两种形态共用一套 DOM。
++ *
++ * - POI 卡：中英标题、正文、经纬度、DEM 高程、定位来源、AI 插画占位；
++ * - 普通建筑卡：额外显示高度、估算层数、占地、几何来源与高度来源。
+  *
+- * 字段：中英标题、正文、位置经纬度、地形高程、定位来源、AI 插画占位。
+  * 插画没有真实图片，因此用带「示意插画」角标的渐变占位，不伪造图片。
+  * 开卡耗时由 open() 同步测量（DOM 构建 + 显隐），供 perf 快照与冒烟断言使用。
+  */
++export type CardMode = 'poi' | 'building';
++
+ export interface DetailCardData extends LabelDetail {
++  /** 卡片唯一键：POI id 或 building-<记录下标> */
++  id: string;
++  mode?: CardMode;
+   lat: number;
+   lon: number;
+   /** 地形高程，米 */
+   elevation: number;
+-  /** 插画占位文案 */
+-  illustrationLabel: string;
++  /** 插画占位文案；普通建筑卡不传，直接隐藏插画区 */
++  illustrationLabel?: string;
++  /** 类型行：POI · 公园 / 普通建筑 */
++  kindLabel?: string;
++  /** 普通建筑：高度，米 */
++  heightM?: number;
++  /** 普通建筑：估算层数 */
++  floors?: number;
++  /** 普通建筑：占地，平方米 */
++  footprintM2?: number;
++  /** 普通建筑：高度来源说明 */
++  heightSource?: string;
+ }
+ 
+ export interface DetailCard {
+@@ -22,6 +39,7 @@ export interface DetailCard {
+   isOpen(): boolean;
+   getLastOpenMs(): number | null;
+   getCurrentId(): string | null;
++  getCurrentMode(): CardMode | null;
+   dispose(): void;
+ }
+ 
+@@ -34,6 +52,7 @@ export function createDetailCard(root: HTMLElement): DetailCard {
+   let openFlag = false;
+   let lastOpenMs: number | null = null;
+   let currentId: string | null = null;
++  let currentMode: CardMode | null = null;
+ 
+   const head = document.createElement('header');
+   head.className = 'card__head';
+@@ -70,27 +89,42 @@ export function createDetailCard(root: HTMLElement): DetailCard {
+   const meta = document.createElement('dl');
+   meta.className = 'card__meta';
+ 
+-  const rows: { key: string; label: string }[] = [
++  const rowDefs: { key: string; label: string }[] = [
++    { key: 'kind', label: '类型' },
+     { key: 'location', label: '位置经纬度' },
+     { key: 'elevation', label: '地形高程' },
+     { key: 'source', label: '定位来源' },
++    { key: 'height', label: '建筑高度' },
++    { key: 'floors', label: '估算层数' },
++    { key: 'footprint', label: '占地' },
++    { key: 'heightSource', label: '高度来源' },
+   ];
+-  const values = new Map<string, HTMLElement>();
+-  for (const row of rows) {
++  const rows = new Map<string, { dt: HTMLElement; dd: HTMLElement }>();
++  for (const row of rowDefs) {
+     const dt = document.createElement('dt');
+     dt.textContent = row.label;
+     const dd = document.createElement('dd');
+     dd.dataset.cardField = row.key;
+     meta.append(dt, dd);
+-    values.set(row.key, dd);
++    rows.set(row.key, { dt, dd });
+   }
+ 
+   root.append(head, media, body, meta);
+   root.hidden = true;
+ 
++  function setRow(key: string, value: string | undefined): void {
++    const row = rows.get(key);
++    if (!row) return;
++    const visible = value !== undefined && value !== '';
++    row.dt.hidden = !visible;
++    row.dd.hidden = !visible;
++    row.dd.textContent = visible ? value : '';
++  }
++
+   function close(): void {
+     openFlag = false;
+     currentId = null;
++    currentMode = null;
+     root.hidden = true;
+     root.classList.remove('is-open');
+   }
+@@ -100,40 +134,68 @@ export function createDetailCard(root: HTMLElement): DetailCard {
+   return {
+     open(data: DetailCardData): number {
+       const startedAt = performance.now();
++      const mode = data.mode ?? 'poi';
+ 
+       title.textContent = data.titleZh;
+       subtitle.textContent = data.titleEn;
+       body.textContent = data.body;
+-      badge.textContent = data.illustrationLabel;
+-      mediaHint.textContent = '无真实插画，使用渐变占位';
+ 
+-      const location = values.get('location');
+-      if (location) {
+-        location.textContent = `${formatCoordinate(data.lat, 'N', 'S')} / ${formatCoordinate(data.lon, 'E', 'W')}`;
++      setRow(
++        'kind',
++        data.kindLabel ??
++          (mode === 'poi' ? 'POI · 数据集地点' : '普通建筑'),
++      );
++      setRow(
++        'location',
++        `${formatCoordinate(data.lat, 'N', 'S')} / ${formatCoordinate(data.lon, 'E', 'W')}`,
++      );
++      setRow('elevation', `${data.elevation.toFixed(1)} m（DEM 双线性插值）`);
++      setRow('source', data.source);
++      setRow(
++        'height',
++        data.heightM === undefined ? undefined : `${data.heightM.toFixed(1)} m`,
++      );
++      setRow(
++        'floors',
++        data.floors === undefined ? undefined : `${data.floors} 层（按 3.2m/层估算）`,
++      );
++      setRow(
++        'footprint',
++        data.footprintM2 === undefined ? undefined : `${data.footprintM2.toFixed(0)} m²`,
++      );
++      setRow('heightSource', data.heightSource);
++
++      if (data.illustrationLabel) {
++        media.hidden = false;
++        badge.textContent = data.illustrationLabel;
++        mediaHint.textContent = '无真实插画，使用渐变占位';
++      } else {
++        media.hidden = true;
+       }
+-      const elevation = values.get('elevation');
+-      if (elevation) elevation.textContent = `${data.elevation.toFixed(1)} m（DEM 双线性插值）`;
+-      const source = values.get('source');
+-      if (source) source.textContent = data.source;
+ 
++      root.dataset.cardKind = mode;
++      root.dataset.cardId = data.id;
+       root.hidden = false;
+       root.classList.add('is-open');
+ 
+       const elapsed = performance.now() - startedAt;
+       openFlag = true;
+       lastOpenMs = elapsed;
+-      currentId = data.titleZh;
++      currentId = data.id;
++      currentMode = mode;
+       return elapsed;
+     },
+     close,
+     isOpen: () => openFlag,
+     getLastOpenMs: () => lastOpenMs,
+     getCurrentId: () => currentId,
++    getCurrentMode: () => currentMode,
+     dispose(): void {
+       root.textContent = '';
+       root.hidden = true;
+       openFlag = false;
+       currentId = null;
++      currentMode = null;
+     },
+   };
+ }
+diff --git a/src/ui/hud.ts b/src/ui/hud.ts
+index abf6160..cf18507 100644
+--- a/src/ui/hud.ts
++++ b/src/ui/hud.ts
+@@ -5,6 +5,8 @@ import { BUDGET_LIMITS, budgetsPass, evaluateBudgets, triangleBudget } from '../
+ export interface HudOptions {
+   onQualityChange: (tier: QualityTier) => void;
+   onResetView: () => void;
++  /** 建筑高亮开关 */
++  onToggleHighlight: () => void;
+ }
+ 
+ export interface Hud {
+@@ -76,7 +78,29 @@ const ROWS: readonly MetricRow[] = [
+     key: 'layer',
+     label: '标签层级',
+     format: (s) =>
+-      `${s.labels.layer} · 地标${s.labels.landmark} 园${s.labels.park} 路${s.labels.road} 片${s.labels.district}`,
++      `${s.labels.layer} · 地标${s.labels.landmark} 园${s.labels.park} 桥${s.labels.bridge} 路${s.labels.road} 片${s.labels.district}`,
++  },
++  {
++    key: 'pick',
++    label: '拾取耗时',
++    format: (s) => (s.pick.lastMs === null ? '—' : `${s.pick.lastMs.toFixed(1)} ms`),
++  },
++  {
++    key: 'selected',
++    label: '选中建筑',
++    format: (s) =>
++      s.pick.selectedId === null
++        ? '—'
++        : `#${s.pick.selectedId}${s.pick.highlightEnabled ? '' : '（高亮关）'}`,
++  },
++  {
++    key: 'flight',
++    label: '飞到 POI',
++    format: (s) => {
++      if (s.flight.active) return '飞行中';
++      if (s.flight.lastErrorM === null) return '—';
++      return `终点误差 ${s.flight.lastErrorM.toFixed(2)} m`;
++    },
+   },
+   {
+     key: 'lod',
+@@ -122,6 +146,7 @@ export function createHud(options: HudOptions): Hud {
+   const dotEl = document.querySelector<HTMLElement>('#hud-dot');
+   const buttons = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-quality]'));
+   const resetButton = document.querySelector<HTMLButtonElement>('#view-reset');
++  const highlightButton = document.querySelector<HTMLButtonElement>('#highlight-toggle');
+   const valueEls = new Map<string, HTMLElement>();
+ 
+   if (metricsRoot) {
+@@ -154,6 +179,9 @@ export function createHud(options: HudOptions): Hud {
+   const handleReset = (): void => options.onResetView();
+   resetButton?.addEventListener('click', handleReset);
+ 
++  const handleHighlightToggle = (): void => options.onToggleHighlight();
++  highlightButton?.addEventListener('click', handleHighlightToggle);
++
+   function setTier(tier: QualityTier): void {
+     for (const button of buttons) {
+       const active = button.dataset.quality === tier;
+@@ -184,6 +212,14 @@ export function createHud(options: HudOptions): Hud {
+       }
+       const allPass = budgetsPass(checks);
+       root?.setAttribute('data-budget', allPass ? 'pass' : 'over');
++
++      if (highlightButton) {
++        highlightButton.setAttribute(
++          'aria-pressed',
++          snapshot.pick.highlightEnabled ? 'true' : 'false',
++        );
++        highlightButton.textContent = `建筑高亮：${snapshot.pick.highlightEnabled ? '开' : '关'}`;
++      }
+     },
+     setTier,
+     setStatus(text: string): void {
+@@ -200,6 +236,7 @@ export function createHud(options: HudOptions): Hud {
+     dispose(): void {
+       for (const button of buttons) button.removeEventListener('click', handleClick);
+       resetButton?.removeEventListener('click', handleReset);
++      highlightButton?.removeEventListener('click', handleHighlightToggle);
+     },
+   };
+ }
+diff --git a/src/ui/labels.test.ts b/src/ui/labels.test.ts
+index 2a9652c..a9e533e 100644
+--- a/src/ui/labels.test.ts
++++ b/src/ui/labels.test.ts
+@@ -36,7 +36,8 @@ describe('标签分层（屏幕像素/米）', () => {
+     expect(layerForPixelsPerMeter(0.5)).toBe('mid');
+     expect(layerForPixelsPerMeter(1.4)).toBe('near');
+     expect(LABEL_LAYER_KINDS.far).toEqual(['landmark']);
+-    expect(LABEL_LAYER_KINDS.mid).toEqual(['landmark', 'park']);
++    expect(LABEL_LAYER_KINDS.mid).toEqual(['landmark', 'park', 'bridge']);
++    expect(LABEL_LAYER_KINDS.near).toContain('bridge');
+     expect(LABEL_LAYER_KINDS.near).toContain('road');
+     expect(LABEL_LAYER_KINDS.near).toContain('district');
+   });
+@@ -153,24 +154,25 @@ describe('屏幕 AABB 碰撞剔除', () => {
+ });
+ 
+ describe('标签数据派生', () => {
+-  it('地标 + 10 个公园 + 片区 + 主干道路名，类型齐全', () => {
+-    const parks = Array.from({ length: 10 }, (_, i) => ({
+-      name: `公园 ${i + 1}`,
+-      type: 'park',
+-      source: 'procedural',
+-      ring: [0, 0, 100, 0, 100, 100, 0, 0],
+-    }));
+-    const roads = [
+-      { name: '海天路', class: 'primary', path: [0, 0, 100, 0] },
+-      { name: '天台路', class: 'secondary', path: [0, 100, 100, 100] },
+-      { name: '小路', class: 'footway', path: [0, 200, 100, 200] },
+-      { name: '海天路', class: 'primary', path: [0, 300, 100, 300] },
+-    ];
++  const parks = Array.from({ length: 10 }, (_, i) => ({
++    name: `公园 ${i + 1}`,
++    type: 'park',
++    source: 'procedural',
++    ring: [0, 0, 100, 0, 100, 100, 0, 0],
++  }));
++  const roads = [
++    { name: '海天路', class: 'primary', path: [0, 0, 100, 0] },
++    { name: '天台路', class: 'secondary', path: [0, 100, 100, 100] },
++    { name: '小路', class: 'footway', path: [0, 200, 100, 200] },
++    { name: '海天路', class: 'primary', path: [0, 300, 100, 300] },
++  ];
++  const assets = {
++    parks: { version: 1, units: 'm', frame: 'enu', items: parks },
++    roads: { version: 1, units: 'm', frame: 'enu', items: roads },
++  };
+ 
+-    const specs = buildLabelSpecs({
+-      parks: { version: 1, units: 'm', frame: 'enu', items: parks },
+-      roads: { version: 1, units: 'm', frame: 'enu', items: roads },
+-    });
++  it('地标 + 10 个公园 + 片区 + 主干道路名，类型齐全', () => {
++    const specs = buildLabelSpecs(assets);
+ 
+     expect(specs.filter((item) => item.kind === 'landmark').length).toBe(1);
+     expect(specs.filter((item) => item.kind === 'park').length).toBe(10);
+@@ -182,4 +184,58 @@ describe('标签数据派生', () => {
+     ]);
+     expect(specs[0].detail?.titleEn).toBe('Shennong City');
+   });
++
++  it('传入 POI 时，地标 / 公园 / 桥梁标签带详情且不重复', () => {
++    const poiBase = {
++      lat: 27.8,
++      lon: 113.1,
++      elevation: 55,
++      illustrationLabel: 'AI 示意插画占位',
++      buildingId: null,
++      source: '测试来源',
++      body: '测试正文',
++    };
++    const pois = [
++      {
++        ...poiBase,
++        id: 'landmark-shennongcheng',
++        kind: 'landmark' as const,
++        titleZh: '神农城',
++        titleEn: 'Shennong City',
++        east: 0,
++        north: 0,
++      },
++      ...parks.map((park, index) => ({
++        ...poiBase,
++        id: `park-${index + 1}`,
++        kind: 'park' as const,
++        titleZh: park.name,
++        titleEn: `Procedural Park P0${index + 1}`,
++        east: 10,
++        north: 10,
++      })),
++      {
++        ...poiBase,
++        id: 'bridge-株洲大桥',
++        kind: 'bridge' as const,
++        titleZh: '株洲大桥',
++        titleEn: 'Zhuzhou Bridge',
++        east: 300,
++        north: 200,
++      },
++    ];
++
++    const specs = buildLabelSpecs(assets, pois);
++    expect(specs.filter((item) => item.kind === 'landmark')).toHaveLength(1);
++    expect(specs.filter((item) => item.kind === 'park')).toHaveLength(10);
++    expect(specs.filter((item) => item.kind === 'bridge')).toHaveLength(1);
++    const bridge = specs.find((item) => item.kind === 'bridge');
++    expect(bridge?.detail?.titleEn).toBe('Zhuzhou Bridge');
++    expect(bridge?.bucket).toBe(LABEL_BUCKET.bridge);
++    // 桥梁与公园同桶时桥梁排前面
++    const near = rankLabels(specs, 'mid', 0, 0);
++    expect(near.findIndex((item) => item.kind === 'bridge')).toBeLessThan(
++      near.findIndex((item) => item.kind === 'park'),
++    );
++  });
+ });
+diff --git a/src/ui/labels.ts b/src/ui/labels.ts
+index 8acea6b..ac51e11 100644
+--- a/src/ui/labels.ts
++++ b/src/ui/labels.ts
+@@ -1,4 +1,5 @@
+ import type { LoadedAssets } from '../assets/loadAssets';
++import type { Poi } from '../poi/pois';
+ 
+ /**
+  * DOM 标签层。
+@@ -12,7 +13,7 @@ import type { LoadedAssets } from '../assets/loadAssets';
+  *   权重排序每 250ms 重排一次，帧内只做屏幕 AABB 碰撞剔除。
+  */
+ 
+-export type LabelKind = 'landmark' | 'district' | 'park' | 'road';
++export type LabelKind = 'landmark' | 'district' | 'park' | 'bridge' | 'road';
+ 
+ export type LabelLayerName = 'far' | 'mid' | 'near';
+ 
+@@ -43,8 +44,8 @@ export interface LabelSpec {
+ /** 各层允许出现的标签类型 */
+ export const LABEL_LAYER_KINDS: Readonly<Record<LabelLayerName, readonly LabelKind[]>> = {
+   far: ['landmark'],
+-  mid: ['landmark', 'park'],
+-  near: ['landmark', 'park', 'district', 'road'],
++  mid: ['landmark', 'park', 'bridge'],
++  near: ['landmark', 'park', 'bridge', 'district', 'road'],
+ } as const;
+ 
+ /** 像素/米阈值：低于 farMax 是远层，低于 midMax 是中层，否则近层 */
+@@ -60,6 +61,7 @@ export const LABEL_RERANK_MS = 250;
+ export const LABEL_BUCKET: Readonly<Record<LabelKind, number>> = {
+   landmark: 4,
+   park: 3,
++  bridge: 3,
+   district: 2,
+   road: 1,
+ } as const;
+@@ -194,12 +196,39 @@ function pathMidpoint(path: readonly number[]): { east: number; north: number }
+   return { east: path[index * 2], north: path[index * 2 + 1] };
+ }
+ 
+-/** 从真实资产派生全部标签候选（地标 1 + 公园 10 + 道路 + 片区 3） */
++/**
++ * 从真实资产派生全部标签候选（地标 1 + 公园 10 + 桥梁 + 道路 + 片区 3）。
++ *
++ * 传入 pois 时（M1），地标 / 公园 / 桥梁标签直接复用 POI 数据并带上详情，
++ * 近层点击才能开对应卡；不传 pois 时保持 M0 的轻量标签行为（单测 / 旧调用方）。
++ */
+ export function buildLabelSpecs(
+   assets: Pick<LoadedAssets, 'parks' | 'roads'>,
++  pois: readonly Poi[] = [],
+ ): LabelSpec[] {
+-  const specs: LabelSpec[] = [
+-    {
++  const specs: LabelSpec[] = [];
++
++  if (pois.length > 0) {
++    for (const poi of pois) {
++      specs.push({
++        id: poi.id,
++        kind: poi.kind,
++        name: poi.titleZh,
++        east: poi.east,
++        north: poi.north,
++        bucket: LABEL_BUCKET[poi.kind],
++        // 桥梁与公园同桶，桥梁排前面（更少见、更值得先看到）
++        rank: poi.kind === 'bridge' ? 1 : 0,
++        detail: {
++          titleZh: poi.titleZh,
++          titleEn: poi.titleEn,
++          body: poi.body,
++          source: poi.source,
++        },
++      });
++    }
++  } else {
++    specs.push({
+       id: LANDMARK_ID,
+       kind: 'landmark',
+       name: '神农城',
+@@ -213,25 +242,28 @@ export function buildLabelSpecs(
+         body: '以炎帝神农文化为主题的生态新城，含神农湖、神农塔与祭祀广场。M0 阶段使用程序化地形 + 真实路网 / 水系骨架，建筑为占位体块。',
+         source: 'M0 数据集 ENU 原点（box_definition.json，27.8213698N / 113.1284767E）',
+       },
+-    },
+-  ];
++    });
+ 
+-  assets.parks.items.forEach((park, index) => {
+-    const center = ringCentroid(park.ring ?? []);
+-    specs.push({
+-      id: `park-${index + 1}`,
+-      kind: 'park',
+-      name: park.name ?? `公园 ${index + 1}`,
+-      east: center.east,
+-      north: center.north,
+-      bucket: LABEL_BUCKET.park,
+-      rank: 0,
++    assets.parks.items.forEach((park, index) => {
++      const center = ringCentroid(park.ring ?? []);
++      specs.push({
++        id: `park-${index + 1}`,
++        kind: 'park',
++        name: park.name ?? `公园 ${index + 1}`,
++        east: center.east,
++        north: center.north,
++        bucket: LABEL_BUCKET.park,
++        rank: 0,
++      });
+     });
+-  });
++  }
+ 
+   const seenRoads = new Set<string>();
++  // 桥已经作为 POI 标签出现，同名的道路标签不再重复
++  const poiNames = new Set(pois.map((poi) => poi.titleZh));
+   for (const road of assets.roads.items) {
+     if (!road.name) continue;
++    if (poiNames.has(road.name)) continue;
+     const rank = ROAD_CLASS_RANK[road.class] ?? 0;
+     if (rank < ROAD_MIN_CLASS_RANK) continue;
+     if (seenRoads.has(road.name)) continue;
+@@ -298,6 +330,7 @@ export interface LabelStats {
+   visible: number;
+   landmark: number;
+   park: number;
++  bridge: number;
+   road: number;
+   district: number;
+ }
+@@ -470,6 +503,7 @@ export class LabelLayer {
+       visible: this.visibleCount,
+       landmark: 0,
+       park: 0,
++      bridge: 0,
+       road: 0,
+       district: 0,
+     };
+diff --git a/tests/smoke.spec.ts b/tests/smoke.spec.ts
+index e617d95..953de51 100644
+--- a/tests/smoke.spec.ts
++++ b/tests/smoke.spec.ts
+@@ -144,6 +144,7 @@ test('M0 标签层 / 神农城详情卡 / 地形 LOD / 相机边界', async ({ p
+   );
+ 
+   const initial = await page.evaluate(() => window.__PERF_API__!.getReport());
++  const canvas = page.locator('#scene-canvas');
+   console.log('[smoke] 近层标签', {
+     layer: initial.labels.layer,
+     visible: initial.labels.visible,
+@@ -198,11 +199,13 @@ test('M0 标签层 / 神农城详情卡 / 地形 LOD / 相机边界', async ({ p
+   expect((await page.evaluate(() => window.__PERF_API__!.getReport())).card.open).toBe(false);
+ 
+   // 缩到远层：标签收敛为 1 个地标，公园/道路/片区全部淡出
+-  await page.mouse.move(720, 450);
+-  for (let i = 0; i < 14; i += 1) {
+-    await page.mouse.wheel(0, 600);
+-    await page.waitForTimeout(60);
+-  }
++  // 缩到远层：标签收敛为 1 个地标，公园 / 桥梁 / 道路 / 片区全部淡出。
++  // 直接向 canvas 派发 wheel，避免缩放后标签胶囊移到光标下方吞掉滚轮事件。
++  await canvas.evaluate((element) => {
++    for (let i = 0; i < 24; i += 1) {
++      element.dispatchEvent(new WheelEvent('wheel', { deltaY: 600, bubbles: true, cancelable: true }));
++    }
++  });
+   await page.waitForFunction(
+     () => window.__PERF_API__?.getReport().labels.layer === 'far',
+     undefined,
+@@ -226,6 +229,14 @@ test('M0 标签层 / 神农城详情卡 / 地形 LOD / 相机边界', async ({ p
+   expect(far.labels.road).toBe(0);
+   expect(far.labels.district).toBe(0);
+ 
++  // 远层点标签只聚焦、不开卡，且不产生 3D 高亮（标签与拾取互斥）
++  await page.locator('[data-label-id="landmark-shennongcheng"] .label__capsule').click();
++  await page.waitForTimeout(300);
++  const focusedOnly = await page.evaluate(() => window.__PERF_API__!.getReport());
++  expect(focusedOnly.card.open).toBe(false);
++  expect(focusedOnly.focus).toBe('landmark-shennongcheng');
++  expect(focusedOnly.pick.selectedId).toBeNull();
++
+   // 复位视角
+   await page.locator('#view-reset').click();
+   await page.waitForTimeout(400);
+@@ -397,3 +408,264 @@ test('基准模式：运行中手动切档写入 downgrades（source=manual）',
+   expect(result.stats.steady.frames).toBeLessThan(result.stats.raw.frames);
+   expect(consoleErrors).toEqual([]);
+ });
++
++test('M1 拾取闭环：3D 高亮 / POI 开卡 / 飞到 POI / 连续 20 次切换', async ({ page }) => {
++  const consoleErrors: string[] = [];
++  page.on('console', (message) => {
++    if (message.type() === 'error') consoleErrors.push(`console.error: ${message.text()}`);
++  });
++  page.on('pageerror', (error) => {
++    consoleErrors.push(`pageerror: ${error.message}`);
++  });
++
++  await page.goto('/?quality=high');
++  await page.waitForFunction(() => window.__PERF_API__?.ready === true, undefined, {
++    timeout: 60_000,
++  });
++  await page.waitForFunction(
++    () => (window.__PERF_API__?.getPois().length ?? 0) === 13,
++    undefined,
++    { timeout: 20_000 },
++  );
++
++  const pois = await page.evaluate(() => window.__PERF_API__!.getPois());
++  expect(pois).toHaveLength(13);
++  expect(pois.filter((poi) => poi.kind === 'park')).toHaveLength(10);
++  expect(pois.filter((poi) => poi.kind === 'bridge').map((poi) => poi.titleZh)).toEqual([
++    '株洲大桥',
++    '天元大桥',
++  ]);
++
++  const mapped = pois.filter((poi) => poi.buildingId !== null);
++  console.log('[smoke] POI 概览', {
++    total: pois.length,
++    mapped: mapped.length,
++    parks: pois.filter((poi) => poi.kind === 'park').length,
++    bridges: pois.filter((poi) => poi.kind === 'bridge').length,
++  });
++  expect(mapped.length).toBeGreaterThanOrEqual(8);
++
++  const landmark = pois.find((poi) => poi.kind === 'landmark');
++  expect(landmark).toBeTruthy();
++  if (!landmark || landmark.buildingId === null) throw new Error('神农城没有关联建筑');
++
++  // 扫出一个真正命中地标建筑的像素（只拾取，不改卡片 / 高亮）
++  const poiSpot = await page.evaluate(
++    ({ buildingId }) => {
++      const api = window.__PERF_API__!;
++      const record = api.getBuildingRecord(buildingId);
++      if (!record) return null;
++      const base = api.heightAt(record.x, -record.z);
++      const center = api.projectToScreen(record.x, -record.z, base + record.height * 0.5);
++      for (let dy = -120; dy <= 120; dy += 8) {
++        for (let dx = -45; dx <= 45; dx += 5) {
++          const x = center.x + dx;
++          const y = center.y + dy;
++          if (x < 4 || y < 4 || x > 1436 || y > 896) continue;
++          // 必须能真正点到 canvas（避开 HUD / 卡片 / 标签胶囊）
++          if (document.elementFromPoint(x, y)?.id !== 'scene-canvas') continue;
++          if (api.pickBuildingAt(x, y) === buildingId) return { x, y };
++        }
++      }
++      return null;
++    },
++    { buildingId: landmark.buildingId },
++  );
++  expect(poiSpot).not.toBeNull();
++  if (!poiSpot) return;
++
++  // 真实鼠标点击：3D 点 POI 建筑 → 高亮 + POI 卡 + 起飞
++  await page.mouse.click(poiSpot.x, poiSpot.y);
++  await expect(page.locator('#detail-card')).toBeVisible();
++
++  const opened = await page.evaluate(() => window.__PERF_API__!.getReport());
++  console.log('[smoke] 3D 点 POI', {
++    card: opened.card,
++    pick: opened.pick,
++    flight: opened.flight,
++    target: [opened.camera.targetX.toFixed(1), opened.camera.targetZ.toFixed(1)],
++  });
++  expect(opened.card.open).toBe(true);
++  expect(opened.card.kind).toBe('poi');
++  expect(opened.card.id).toBe(landmark.id);
++  expect(opened.card.lastOpenMs ?? 999).toBeLessThanOrEqual(150);
++  expect(opened.pick.selectedId).toBe(landmark.buildingId);
++  expect(opened.pick.highlightEnabled).toBe(true);
++  expect(opened.pick.lastMs ?? 999).toBeLessThanOrEqual(8);
++  expect(opened.poi.selectedId).toBe(landmark.id);
++
++  await expect(page.locator('#detail-card [data-card-field="location"]')).toContainText('°');
++  await expect(page.locator('#detail-card .card__media-badge')).toHaveText('AI 示意插画占位');
++
++  // 飞到 POI 后：终点误差 ≤5m，相机目标与 POI 坐标一致
++  await page.waitForFunction(
++    () => window.__PERF_API__!.getReport().flight.active === false,
++    undefined,
++    { timeout: 15_000 },
++  );
++  await page.waitForTimeout(150);
++  const flown = await page.evaluate(() => window.__PERF_API__!.getReport());
++  console.log('[smoke] 飞到 POI', {
++    flight: flown.flight,
++    target: [flown.camera.targetX.toFixed(1), flown.camera.targetZ.toFixed(1)],
++  });
++  expect(flown.flight.lastErrorM).not.toBeNull();
++  expect(flown.flight.lastErrorM ?? 999).toBeLessThanOrEqual(5);
++  expect(Math.abs(flown.camera.targetX - landmark.east)).toBeLessThanOrEqual(5);
++  expect(Math.abs(flown.camera.targetZ + landmark.north)).toBeLessThanOrEqual(5);
++
++  await page.screenshot({ path: resolve(OUT_DIR, 'm1-pick.png') });
++
++  // 飞行中禁用拾取，结束后恢复
++  const guard = await page.evaluate(
++    ({ east, north }) => {
++      const api = window.__PERF_API__!;
++      api.flyTo(east, north);
++      return { flying: api.isFlying(), picked: api.pickAt(720, 450) };
++    },
++    { east: landmark.east, north: landmark.north },
++  );
++  expect(guard.flying).toBe(true);
++  expect(guard.picked).toBeNull();
++  await page.waitForFunction(() => window.__PERF_API__!.isFlying() === false, undefined, {
++    timeout: 15_000,
++  });
++
++  // 高亮开关：关闭后选中不丢，再开恢复
++  const off = await page.evaluate(() => window.__PERF_API__!.setHighlightEnabled(false));
++  expect(off).toBe(false);
++  const disabled = await page.evaluate(() => window.__PERF_API__!.getReport());
++  expect(disabled.pick.highlightEnabled).toBe(false);
++  await page.evaluate(() => window.__PERF_API__!.setHighlightEnabled(true));
++
++  // 定位可点击的 POI 像素 + 普通建筑像素（只拾取，不改状态）
++  const spots = await page.evaluate(
++    ({ poiBuildingId }) => {
++      const api = window.__PERF_API__!;
++
++      const findHit = (buildingId: number) => {
++        const record = api.getBuildingRecord(buildingId);
++        if (!record) return null;
++        const base = api.heightAt(record.x, -record.z);
++        const center = api.projectToScreen(record.x, -record.z, base + record.height * 0.5);
++        for (let dy = -120; dy <= 120; dy += 6) {
++          for (let dx = -45; dx <= 45; dx += 5) {
++            const x = center.x + dx;
++            const y = center.y + dy;
++            if (x < 4 || y < 4 || x > 1436 || y > 896) continue;
++            if (document.elementFromPoint(x, y)?.id !== 'scene-canvas') continue;
++            if (api.pickBuildingAt(x, y) === buildingId) return { x, y, buildingId };
++          }
++        }
++        return null;
++      };
++
++      const poi = findHit(poiBuildingId);
++      const poiIds = new Set(
++        api
++          .getPois()
++          .map((item) => item.buildingId)
++          .filter((value): value is number => value !== null),
++      );
++
++      let ordinary: { x: number; y: number; buildingId: number } | null = null;
++      for (let id = 0; id < 1800 && !ordinary; id += 1) {
++        if (poiIds.has(id)) continue;
++        const record = api.getBuildingRecord(id);
++        if (!record || record.height < 8) continue;
++        const base = api.heightAt(record.x, -record.z);
++        const center = api.projectToScreen(record.x, -record.z, base + record.height * 0.5);
++        if (
++          !center.visible ||
++          center.x < 320 ||
++          center.x > 1080 ||
++          center.y < 110 ||
++          center.y > 860
++        ) {
++          continue;
++        }
++        for (let dy = -15; dy <= 15 && !ordinary; dy += 5) {
++          for (let dx = -15; dx <= 15; dx += 5) {
++            const x = center.x + dx;
++            const y = center.y + dy;
++            if (document.elementFromPoint(x, y)?.id !== 'scene-canvas') continue;
++            if (api.pickBuildingAt(x, y) === id) {
++              ordinary = { x, y, buildingId: id };
++              break;
++            }
++          }
++        }
++      }
++
++      return { poi, ordinary };
++    },
++    { poiBuildingId: landmark.buildingId },
++  );
++  expect(spots.poi).not.toBeNull();
++  expect(spots.ordinary).not.toBeNull();
++  if (!spots.poi || !spots.ordinary) return;
++  const ordinarySpot = spots.ordinary;
++
++  // 普通建筑卡：高度 / 层数 / 占地 / 几何来源 / 高度来源
++  await page.mouse.click(ordinarySpot.x, ordinarySpot.y);
++  await expect
++    .poll(() => page.evaluate(() => window.__PERF_API__!.getReport().card.id), {
++      timeout: 10_000,
++    })
++    .toBe(`building-${ordinarySpot.buildingId}`);
++
++  const buildingCard = await page.evaluate(() => window.__PERF_API__!.getReport());
++  console.log('[smoke] 普通建筑卡', {
++    card: buildingCard.card,
++    pick: buildingCard.pick,
++    building: ordinarySpot.buildingId,
++  });
++  expect(buildingCard.card.kind).toBe('building');
++  expect(buildingCard.pick.selectedId).toBe(ordinarySpot.buildingId);
++  expect(buildingCard.card.lastOpenMs ?? 999).toBeLessThanOrEqual(150);
++  for (const field of ['height', 'floors', 'footprint', 'heightSource']) {
++    await expect(page.locator(`#detail-card [data-card-field="${field}"]`)).toBeVisible();
++  }
++  await expect(page.locator('#detail-card [data-card-field="height"]')).toContainText('m');
++  await expect(page.locator('#detail-card [data-card-field="floors"]')).toContainText('层');
++  await expect(page.locator('#detail-card [data-card-field="footprint"]')).toContainText('m²');
++
++  // 连续 20 次切换：POI ↔ 普通建筑，卡片 id / 类型 / 高亮每次都对
++  for (let round = 0; round < 10; round += 1) {
++    await page.mouse.click(spots.poi.x, spots.poi.y);
++    await expect
++      .poll(() => page.evaluate(() => window.__PERF_API__!.getReport().card.id), {
++        timeout: 10_000,
++      })
++      .toBe(landmark.id);
++    let report = await page.evaluate(() => window.__PERF_API__!.getReport());
++    expect(report.card.kind).toBe('poi');
++    expect(report.pick.selectedId).toBe(landmark.buildingId);
++    expect(report.card.lastOpenMs ?? 999).toBeLessThanOrEqual(150);
++
++    // 飞行中禁用拾取，等结束后再切普通建筑
++    await page.waitForFunction(() => window.__PERF_API__!.isFlying() === false, undefined, {
++      timeout: 15_000,
++    });
++
++    await page.mouse.click(ordinarySpot.x, ordinarySpot.y);
++    await expect
++      .poll(() => page.evaluate(() => window.__PERF_API__!.getReport().card.id), {
++        timeout: 10_000,
++      })
++      .toBe(`building-${ordinarySpot.buildingId}`);
++    report = await page.evaluate(() => window.__PERF_API__!.getReport());
++    expect(report.card.kind).toBe('building');
++    expect(report.pick.selectedId).toBe(ordinarySpot.buildingId);
++    expect(report.card.lastOpenMs ?? 999).toBeLessThanOrEqual(150);
++  }
++
++  // ESC 清理：卡片、聚焦、高亮全部复位
++  await page.keyboard.press('Escape');
++  await expect(page.locator('#detail-card')).toBeHidden();
++  const cleared = await page.evaluate(() => window.__PERF_API__!.getReport());
++  expect(cleared.card.open).toBe(false);
++  expect(cleared.pick.selectedId).toBeNull();
++
++  expect(consoleErrors).toEqual([]);
++});
+-- 
+2.47.3
+
