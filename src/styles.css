@@ -40,6 +40,48 @@ body {
   touch-action: none;
 }
 
+/* 启动遮罩：资产加载 + 三档预热（compileAsync + 静默渲染）完成后才撤 */
+.boot-mask {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  background: linear-gradient(180deg, #f4f7f4 0%, #e7ece7 100%);
+  color: #2f4a3c;
+  font-size: 12px;
+  letter-spacing: 0.04em;
+  z-index: 40;
+  transition: opacity 260ms ease;
+}
+
+html[data-app-ready='1'] .boot-mask {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.boot-mask__spinner {
+  width: 26px;
+  height: 26px;
+  border: 2px solid rgba(47, 125, 82, 0.22);
+  border-top-color: #2f7d52;
+  border-radius: 50%;
+  animation: boot-spin 900ms linear infinite;
+}
+
+.boot-mask__text {
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes boot-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 .hud {
   position: absolute;
   top: 16px;

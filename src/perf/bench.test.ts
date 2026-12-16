@@ -1,19 +1,59 @@
 import { describe, expect, it } from 'vitest';
 import {
   BENCH_POSES,
+  BENCH_VERSION,
   BenchTimeline,
+  DEFAULT_WARMUP_FRAMES,
   benchStats,
+  buildBenchResult,
+  describeRenderer,
   isBenchComplete,
   percentile,
+  splitBenchStats,
   summarizeRenderer,
+  type BenchBuildInput,
   type BenchFrame,
 } from './bench';
 
-const frame = (frameMs: number, calls = 20, triangles = 80_000): BenchFrame => ({
+const frame = (
+  frameMs: number,
+  calls = 20,
+  triangles = 80_000,
+  warmup = false,
+): BenchFrame => ({
   timestampMs: 0,
   frameMs,
   drawCalls: calls,
   triangles,
+  tier: 'high',
+  warmup,
+});
+
+const buildInput = (frames: BenchFrame[], overrides: Partial<BenchBuildInput> = {}): BenchBuildInput => ({
+  startedAt: '2026-12-16T00:00:00.000Z',
+  tier: 'high',
+  tierAtStart: 'high',
+  tierAtEnd: 'high',
+  durationSeconds: 60,
+  frames,
+  viewport: {
+    width: 1440,
+    height: 900,
+    canvasWidth: 2880,
+    canvasHeight: 1800,
+    renderPixelRatio: 2,
+  },
+  devicePixelRatio: 2,
+  gpu: { vendor: 'Google Inc. (Apple)', renderer: 'ANGLE (Apple, ANGLE Metal Renderer: Apple M1 Max)' },
+  userAgent: 'Mozilla/5.0 Chrome/159.0.0.0',
+  hardwareConcurrency: 10,
+  firstInteractiveMs: 210.5,
+  prewarmMs: 820,
+  downgrades: [],
+  assetsBytes: 282_116,
+  heapUsedMB: 26.6,
+  poses: 3,
+  ...overrides,
 });
 
 describe('分位与统计', () => {
@@ -53,6 +93,134 @@ describe('分位与统计', () => {
     expect(summary.maxDrawCalls).toBe(24);
     expect(summary.avgTriangles).toBe(81_000);
     expect(summary.maxTriangles).toBe(82_000);
+  });
+});
+
+describe('raw / steady 双统计', () => {
+  it('默认排除前 120 帧预热，首帧尖峰不进 steady 的 P95', () => {
+    const frames = [
+      frame(966.6),
+      ...Array.from({ length: DEFAULT_WARMUP_FRAMES - 1 }, () => frame(17)),
+      ...Array.from({ length: 180 }, () => frame(16.7)),
+    ];
+    const bundle = splitBenchStats(frames);
+
+    expect(bundle.raw.frames).toBe(DEFAULT_WARMUP_FRAMES + 180);
+    expect(bundle.raw.max).toBe(966.6);
+    expect(bundle.raw.longFrames).toBe(1);
+
+    expect(bundle.steady.frames).toBe(180);
+    expect(bundle.steady.max).toBe(16.7);
+    expect(bundle.steady.p95).toBe(16.7);
+    expect(bundle.steady.longFrames).toBe(0);
+
+    expect(bundle.warmup.frames).toBe(DEFAULT_WARMUP_FRAMES);
+    expect(bundle.warmup.maxFrameMs).toBe(966.6);
+    expect(bundle.warmup.totalMs).toBeGreaterThan(966);
+  });
+
+  it('标记为 warmup 的切档帧只进 raw，不进 steady', () => {
+    const frames = [
+      ...Array.from({ length: DEFAULT_WARMUP_FRAMES }, () => frame(16.7)),
+      frame(500.1, 20, 80_000, true),
+      ...Array.from({ length: 9 }, () => frame(16.7)),
+    ];
+    const bundle = splitBenchStats(frames);
+
+    expect(bundle.raw.frames).toBe(DEFAULT_WARMUP_FRAMES + 10);
+    expect(bundle.raw.max).toBe(500.1);
+    expect(bundle.steady.frames).toBe(9);
+    expect(bundle.steady.max).toBe(16.7);
+    expect(bundle.warmup.frames).toBe(DEFAULT_WARMUP_FRAMES + 1);
+    expect(bundle.warmup.maxFrameMs).toBe(500.1);
+  });
+
+  it('帧数不足预热窗口时 steady 为空且不产生 NaN', () => {
+    const bundle = splitBenchStats(Array.from({ length: 30 }, () => frame(17)));
+    expect(bundle.steady.frames).toBe(0);
+    expect(bundle.steady.p95).toBe(0);
+    expect(bundle.warmup.frames).toBe(30);
+    expect(Number.isNaN(bundle.steady.avgFps)).toBe(false);
+  });
+});
+
+describe('renderer 说明', () => {
+  it('软件光栅单独标注，不再写死文案', () => {
+    const software = describeRenderer({
+      vendor: 'Google Inc.',
+      renderer: 'ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device), SwiftShader driver)',
+    });
+    expect(software.softwareRasterizer).toBe(true);
+    expect(software.note).toContain('SwiftShader');
+    expect(software.note).toContain('软件光栅');
+  });
+
+  it('真机 GPU 判为硬件渲染', () => {
+    const hardware = describeRenderer({
+      vendor: 'Google Inc. (Apple)',
+      renderer: 'ANGLE (Apple, ANGLE Metal Renderer: Apple M1 Max, Unspecified Version)',
+    });
+    expect(hardware.softwareRasterizer).toBe(false);
+    expect(hardware.note).toContain('Apple M1 Max');
+    expect(hardware.note).not.toContain('SwiftShader');
+  });
+});
+
+describe('结果装配', () => {
+  it('画布尺寸 / DPR / 逐帧档位 / 预热帧数齐全', () => {
+    const frames = Array.from({ length: 200 }, () => frame(16.7));
+    const result = buildBenchResult(buildInput(frames));
+
+    expect(result.version).toBe(BENCH_VERSION);
+    expect(result.viewport).toEqual({
+      width: 1440,
+      height: 900,
+      canvasWidth: 2880,
+      canvasHeight: 1800,
+      renderPixelRatio: 2,
+    });
+    expect(result.devicePixelRatio).toBe(2);
+    expect(result.tierAtStart).toBe('high');
+    expect(result.tierAtEnd).toBe('high');
+    expect(result.framesMs.length).toBe(200);
+    expect(result.framesTier.length).toBe(200);
+    expect(result.framesTier.every((tier) => tier === 'high')).toBe(true);
+    expect(result.stats.raw.frames).toBe(200);
+    expect(result.stats.steady.frames).toBe(200 - DEFAULT_WARMUP_FRAMES);
+    expect(result.stats.warmup.frames).toBe(DEFAULT_WARMUP_FRAMES);
+    expect(result.prewarmMs).toBe(820);
+    expect(result.softwareRasterizer).toBe(false);
+    expect(result.note).toContain('Apple M1 Max');
+  });
+
+  it('预算用 steady 峰值判定，而不是 raw', () => {
+    const frames = [
+      frame(900, 40, 900_000), // 预热尖峰：draw call / 三角形都超限
+      ...Array.from({ length: 199 }, () => frame(16.7, 18, 62_000)),
+    ];
+    const result = buildBenchResult(buildInput(frames));
+
+    expect(result.rendererStats.maxDrawCalls).toBe(18);
+    expect(result.rendererStatsRaw.maxDrawCalls).toBe(40);
+    expect(result.budget.pass).toBe(true);
+    expect(result.budget.checks.every((check) => check.pass)).toBe(true);
+  });
+
+  it('档位事件原样带出（manual / watchdog 都保留）', () => {
+    const result = buildBenchResult(
+      buildInput(Array.from({ length: 130 }, () => frame(16.7)), {
+        tierAtEnd: 'low',
+        downgrades: [
+          { source: 'manual', atMs: 1000, from: 'high', to: 'mid', windowP95: 17.6, windowIndex: null, budgetMs: null },
+          { source: 'watchdog', atMs: 5000, from: 'mid', to: 'low', windowP95: 24.3, windowIndex: 4, budgetMs: 25 },
+        ],
+      }),
+    );
+    expect(result.downgrades).toHaveLength(2);
+    expect(result.downgrades[0].source).toBe('manual');
+    expect(result.downgrades[1].source).toBe('watchdog');
+    expect(result.downgrades[1].windowP95).toBe(24.3);
+    expect(result.tierAtEnd).toBe('low');
   });
 });
 

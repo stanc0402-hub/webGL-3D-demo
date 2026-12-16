@@ -5,14 +5,17 @@ import { installPerfApi, type PerfApi, type PerfSnapshot } from './perf/api';
 import {
   BENCH_POSES,
   BenchTimeline,
-  benchStats,
-  summarizeRenderer,
+  DEFAULT_WARMUP_FRAMES,
+  buildBenchResult,
   type BenchFrame,
   type BenchResult,
+  type BenchViewport,
 } from './perf/bench';
 import { PerfMonitor } from './perf/perfMonitor';
+import { TierChangeLog } from './perf/tierEvents';
 import { AdaptiveTierWatchdog, type DowngradeEvent } from './perf/watchdog';
 import {
+  QUALITY_PROFILES,
   QualityController,
   isQualityTier,
   persistTier,
@@ -108,6 +111,12 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
   const search = new URLSearchParams(window.location.search);
   const benchEnabled = search.get('bench') === '1';
   const benchSeconds = Math.min(600, Math.max(1, Number(search.get('seconds')) || 60));
+  // 预热帧数默认 120；沙箱 / 低帧率环境可以用 ?warmup=N 缩短，保证 steady 仍有样本
+  const warmupParam = search.get('warmup');
+  const benchWarmupFrames =
+    warmupParam === null || !Number.isFinite(Number(warmupParam))
+      ? DEFAULT_WARMUP_FRAMES
+      : Math.min(600, Math.max(0, Math.round(Number(warmupParam))));
   const benchTier = search.get('tier');
   const initialTier = isQualityTier(benchTier)
     ? benchTier
@@ -203,9 +212,13 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
 
   const benchTimeline = new BenchTimeline({ seconds: benchSeconds });
   const benchFrames: BenchFrame[] = [];
-  const downgradeEvents: DowngradeEvent[] = [];
+  // 手动切档 + 看门狗降档统一记在这里，采集开始时清空
+  const tierLog = new TierChangeLog();
   let benchRunning = benchEnabled;
   let benchStartAt: number | null = null;
+  let benchStartTier: QualityTier = initialTier;
+  /** 切档后的第一帧只预热、不计入 steady */
+  let benchWarmupLeft = 0;
   let benchResult: BenchResult | null = null;
   let benchPanel: BenchPanel | null = null;
   let lastFrameTimestamp: number | null = null;
@@ -214,6 +227,9 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
 
   function beginBench(timestamp: number): void {
     benchStartAt = timestamp;
+    benchStartTier = quality.tier;
+    tierLog.reset();
+    benchWarmupLeft = 0;
     benchPanel = benchPanel ?? createBenchPanel();
     benchPanel.setRunning(0, quality.tier);
     hudPaused = true;
@@ -221,35 +237,45 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
     hud.setStatus(`基准模式采集中 · ${benchSeconds}s · ${quality.tier}`);
   }
 
+  function readViewport(): BenchViewport {
+    return {
+      width: canvas.clientWidth || 1,
+      height: canvas.clientHeight || 1,
+      canvasWidth: canvas.width,
+      canvasHeight: canvas.height,
+      renderPixelRatio: sceneBundle.renderer.getPixelRatio(),
+    };
+  }
+
   function finishBench(): void {
     benchRunning = false;
     hudPaused = false;
     labels.setPaused(false);
 
-    const stats = benchStats(benchFrames);
-    const result: BenchResult = {
-      version: 'm0-bench-1',
+    const result = buildBenchResult({
       startedAt: new Date(Date.now() - benchSeconds * 1000).toISOString(),
       tier: initialTier,
+      tierAtStart: benchStartTier,
       tierAtEnd: quality.tier,
       durationSeconds: benchSeconds,
-      stats,
-      rendererStats: summarizeRenderer(benchFrames),
-      heapUsedMB: readHeapMB(),
+      frames: benchFrames,
+      warmupFrames: benchWarmupFrames,
+      viewport: readViewport(),
+      devicePixelRatio: globalThis.devicePixelRatio || 1,
       gpu: readGpuInfo(sceneBundle.renderer),
       userAgent: navigator.userAgent,
       hardwareConcurrency: navigator.hardwareConcurrency ?? null,
       firstInteractiveMs: getSnapshot().firstInteractiveMs,
-      downgrades: [...downgradeEvents],
+      prewarmMs: prewarm.elapsedMs,
+      downgrades: tierLog.list(),
       assetsBytes: assetSummary.totalBytes,
+      heapUsedMB: readHeapMB(),
       poses: BENCH_POSES.length,
-      framesMs: benchFrames.map((frame) => Math.round(frame.frameMs * 100) / 100),
-      note: 'SwiftShader / 无头浏览器数字仅用于回归对比，不能作为真机验收依据。',
-    };
+    });
     benchResult = result;
     benchPanel?.setResult(result);
     hud.setStatus(
-      `基准完成 · P95 ${stats.p95}ms · draw call ${result.rendererStats.avgDrawCalls} · ${result.tierAtEnd}`,
+      `基准完成 · P95 ${result.stats.steady.p95}ms（steady） · draw call ${result.rendererStats.avgDrawCalls} · ${result.tierAtEnd}`,
     );
     hud.update(getSnapshot());
     console.info('[bench] result', result);
@@ -266,7 +292,10 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
       frameMs: deltaMs,
       drawCalls: info.calls,
       triangles: info.triangles,
+      tier: quality.tier,
+      warmup: benchWarmupLeft > 0,
     });
+    if (benchWarmupLeft > 0) benchWarmupLeft -= 1;
     const elapsed = timestamp - benchStartAt;
     if (benchPanel && timestamp - lastPanelUpdateAt > 500) {
       lastPanelUpdateAt = timestamp;
@@ -275,17 +304,39 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
     if (elapsed >= benchSeconds * 1000) finishBench();
   }
 
+  /** 切档后的第一帧要重建索引 / 上传缓冲，单独算预热，不污染 steady */
+  function markTierChangeWarmup(): void {
+    if (benchRunning && benchStartAt !== null) benchWarmupLeft = 1;
+  }
+
   function handleDowngrade(event: DowngradeEvent): void {
-    downgradeEvents.push(event);
+    tierLog.recordWatchdog(event);
+    markTierChangeWarmup();
     quality.set(event.to);
     hud.setStatus(
       `看门狗降档：${event.from} → ${event.to}（窗口 P95 ${event.windowP95}ms > ${event.budgetMs.toFixed(1)}ms）`,
     );
   }
 
+  /** 手动切档（HUD 按钮 / __PERF_API__）：同样写进 downgrades，source = manual */
+  function changeTierManually(tier: QualityTier): QualityProfile {
+    const from = quality.tier;
+    if (tier !== from) {
+      tierLog.recordManual({
+        from,
+        to: tier,
+        atMs: performance.now(),
+        windowP95: watchdog.windowP95 > 0 ? watchdog.windowP95 : null,
+      });
+      markTierChangeWarmup();
+    }
+    quality.set(tier);
+    return quality.profile;
+  }
+
   const hud: Hud = createHud({
     onQualityChange: (tier: QualityTier) => {
-      quality.set(tier);
+      changeTierManually(tier);
     },
     onResetView: () => {
       closeAll();
@@ -307,6 +358,14 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
   sceneBundle.applyQuality(quality.profile);
   hud.setTier(quality.tier);
   hud.setStatus('加载真实资产…');
+
+  // 冷启动预热：三档各编译一遍 + 静默渲染一帧，加载遮罩（data-app-ready）等这里结束才撤
+  const prewarm = await sceneBundle.prewarm([
+    QUALITY_PROFILES.high,
+    QUALITY_PROFILES.mid,
+    QUALITY_PROFILES.low,
+  ]);
+  hud.setStatus(`预热完成 · ${prewarm.elapsedMs}ms · ${prewarm.frames} 帧 · ${prewarm.tiers.join('/')}`);
 
   const resizeObserver = new ResizeObserver(() => sceneBundle.resize());
   resizeObserver.observe(canvas);
@@ -418,7 +477,7 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
   }, HUD_INTERVAL_MS);
 
   const api: PerfApi = {
-    version: '0.3.0',
+    version: '0.4.0',
     get ready() {
       return ready;
     },
@@ -428,8 +487,7 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
       logged = false;
     },
     setQuality(tier: QualityTier) {
-      quality.set(tier);
-      return quality.profile;
+      return changeTierManually(tier);
     },
     getQualityProfile() {
       return quality.profile;
@@ -446,7 +504,8 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
       return benchResult;
     },
     get isBenchRunning(): boolean {
-      return benchRunning;
+      // 预编译 / 预热还没结束、或已经采完，都不算“采集中”
+      return benchRunning && benchStartAt !== null;
     },
   };
   installPerfApi(api);

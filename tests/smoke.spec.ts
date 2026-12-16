@@ -24,6 +24,12 @@ test('M0 冒烟：拖拽 10s、切一次 quality tier、无 console error', asyn
     timeout: 60_000,
   });
 
+  // 启动遮罩（资产 + 三档预热）在 ready 之后必须撤掉
+  await expect(page.locator('#boot-mask')).toBeHidden();
+  expect(
+    await page.evaluate(() => document.documentElement.dataset.appReady),
+  ).toBe('1');
+
   const startProfile = await page.evaluate(() => window.__PERF_API__!.getQualityProfile());
   expect(startProfile.tier).toBe('high');
   expect(startProfile.shadowMapSize).toBe(2048);
@@ -285,40 +291,69 @@ test('M0 标签层 / 神农城详情卡 / 地形 LOD / 相机边界', async ({ p
   expect(consoleErrors).toEqual([]);
 });
 
-test('基准模式短跑：?bench=1&seconds=3 生成完整 JSON', async ({ page }) => {
+test('基准模式短跑：?bench=1&seconds=3 生成 raw / steady 双统计', async ({ page }) => {
   const consoleErrors: string[] = [];
   page.on('console', (message) => {
     if (message.type() === 'error') consoleErrors.push(message.text());
   });
 
-  await page.goto('/?bench=1&seconds=3&tier=high');
+  // 沙箱没有 GPU，帧率很低，用 ?warmup=2 缩短预热窗口，保证 steady 也有样本
+  await page.goto('/?bench=1&seconds=3&tier=high&warmup=2');
   await page.waitForFunction(() => window.__PERF_API__?.ready === true, undefined, {
-    timeout: 60_000,
+    timeout: 120_000,
   });
 
   const result = await page
     .waitForFunction(() => window.__PERF_API__?.getBenchResult() ?? null, undefined, {
-      timeout: 120_000,
+      timeout: 180_000,
     })
     .then((handle) => handle.jsonValue());
 
   if (!result) throw new Error('基准结果为空');
-  expect(result.version).toBe('m0-bench-1');
-  expect(result.stats.frames).toBeGreaterThan(0);
+  expect(result.version).toBe('m0-bench-2');
+  expect(result.stats.raw.frames).toBeGreaterThan(0);
+  expect(result.stats.steady.frames).toBeGreaterThan(0);
+  expect(result.stats.warmup.frames).toBeGreaterThanOrEqual(2);
+
   const numericKeys = ['p50', 'p95', 'p99', 'max', 'avg', 'avgFps', 'longFrames'] as const;
   for (const key of numericKeys) {
-    expect(typeof result.stats[key]).toBe('number');
-    expect(Number.isNaN(result.stats[key])).toBe(false);
+    expect(typeof result.stats.steady[key]).toBe('number');
+    expect(Number.isNaN(result.stats.steady[key])).toBe(false);
   }
-  expect(result.stats.p50).toBeLessThanOrEqual(result.stats.p95);
-  expect(result.stats.p95).toBeLessThanOrEqual(result.stats.p99);
-  expect(result.stats.p99).toBeLessThanOrEqual(result.stats.max);
-  expect(result.framesMs.length).toBe(result.stats.frames);
+  expect(result.stats.steady.p50).toBeLessThanOrEqual(result.stats.steady.p95);
+  expect(result.stats.steady.p95).toBeLessThanOrEqual(result.stats.steady.p99);
+  expect(result.stats.steady.p99).toBeLessThanOrEqual(result.stats.steady.max);
+  // steady 不会比 raw 更差：raw 含预热尖峰
+  expect(result.stats.steady.max).toBeLessThanOrEqual(result.stats.raw.max);
+  expect(result.stats.raw.frames).toBe(result.framesMs.length);
+  expect(result.framesTier.length).toBe(result.framesMs.length);
+
   expect(result.rendererStats.avgDrawCalls).toBeGreaterThan(0);
   expect(result.rendererStats.avgTriangles).toBeGreaterThan(0);
+  expect(result.rendererStatsRaw.avgDrawCalls).toBeGreaterThan(0);
+  expect(Array.isArray(result.budget.checks)).toBe(true);
+  expect(result.budget.tier).toBe('high');
+  expect(typeof result.budget.pass).toBe('boolean');
+  expect(typeof result.softwareRasterizer).toBe('boolean');
+
   expect(result.gpu.renderer.length).toBeGreaterThan(0);
   expect(result.gpu.vendor.length).toBeGreaterThan(0);
+  // note 来自实际 renderer，不再是写死的 SwiftShader 文案
+  expect(result.note).toContain(result.gpu.renderer);
+
+  expect(result.tierAtStart).toBe('high');
+  expect(result.tierAtEnd).toBe('high');
+  expect(result.tier).toBe('high');
   expect(Array.isArray(result.downgrades)).toBe(true);
+  expect(result.prewarmMs).toBeGreaterThanOrEqual(0);
+
+  // 画布 / DPR 字段齐全（没有 GPU 的沙箱也能对上 canvas 尺寸）
+  expect(result.viewport.width).toBeGreaterThan(0);
+  expect(result.viewport.height).toBeGreaterThan(0);
+  expect(result.viewport.canvasWidth).toBeGreaterThanOrEqual(result.viewport.width);
+  expect(result.viewport.renderPixelRatio).toBeGreaterThan(0);
+  expect(result.devicePixelRatio).toBeGreaterThan(0);
+
   expect(result.firstInteractiveMs).not.toBeNull();
   expect(result.durationSeconds).toBe(3);
   expect(result.poses).toBe(3);
@@ -326,5 +361,39 @@ test('基准模式短跑：?bench=1&seconds=3 生成完整 JSON', async ({ page 
   // 两个出口都在
   await expect(page.locator('[data-bench="copy"]')).toBeEnabled();
   await expect(page.locator('[data-bench="download"]')).toBeEnabled();
+  expect(consoleErrors).toEqual([]);
+});
+
+test('基准模式：运行中手动切档写入 downgrades（source=manual）', async ({ page }) => {
+  const consoleErrors: string[] = [];
+  page.on('console', (message) => {
+    if (message.type() === 'error') consoleErrors.push(message.text());
+  });
+
+  await page.goto('/?bench=1&seconds=20&tier=high&warmup=1');
+  await page.waitForFunction(() => window.__PERF_API__?.isBenchRunning === true, undefined, {
+    timeout: 120_000,
+  });
+
+  await page.evaluate(() => window.__PERF_API__!.setQuality('mid'));
+
+  const result = await page
+    .waitForFunction(() => window.__PERF_API__?.getBenchResult() ?? null, undefined, {
+      timeout: 180_000,
+    })
+    .then((handle) => handle.jsonValue());
+
+  if (!result) throw new Error('基准结果为空');
+  expect(result.tierAtStart).toBe('high');
+  expect(result.tierAtEnd).toBe('mid');
+  expect(result.downgrades).toHaveLength(1);
+  expect(result.downgrades[0].source).toBe('manual');
+  expect(result.downgrades[0].from).toBe('high');
+  expect(result.downgrades[0].to).toBe('mid');
+  expect(result.framesTier).toContain('mid');
+  // 逐帧档位与帧序列等长
+  expect(result.framesTier.length).toBe(result.framesMs.length);
+  // 切档后那一帧不进 steady
+  expect(result.stats.steady.frames).toBeLessThan(result.stats.raw.frames);
   expect(consoleErrors).toEqual([]);
 });
