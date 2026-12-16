@@ -2,6 +2,7 @@ import type { AssetSummary, DemLevel } from '../assets/schema';
 import type { QualityProfile, QualityTier } from '../quality/quality';
 import type { TerrainLodStats } from '../scene/terrainLodMesh';
 import type { LabelStats } from '../ui/labels';
+import type { BenchResult } from './bench';
 import type { PerfReport } from './perfMonitor';
 
 /** 相机快照（用于冒烟断言边界与分层） */
@@ -52,6 +53,10 @@ export interface PerfApi {
   resetView(): void;
   /** QA / 评审截图：设置目标 ENU 坐标与缩放距离 */
   setView(east: number, north: number, distance: number): void;
+  /** 基准模式结果（?bench=1 采满后才有） */
+  getBenchResult(): BenchResult | null;
+  /** 基准是否还在采集 */
+  readonly isBenchRunning: boolean;
 }
 
 declare global {

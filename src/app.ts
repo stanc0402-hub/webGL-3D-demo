@@ -2,15 +2,26 @@ import { loadAssets, type LoadedAssets } from './assets/loadAssets';
 import type { AssetSummary, DemLevel } from './assets/schema';
 import { createEnuFrame } from './geo/enu';
 import { installPerfApi, type PerfApi, type PerfSnapshot } from './perf/api';
+import {
+  BENCH_POSES,
+  BenchTimeline,
+  benchStats,
+  summarizeRenderer,
+  type BenchFrame,
+  type BenchResult,
+} from './perf/bench';
 import { PerfMonitor } from './perf/perfMonitor';
+import { AdaptiveTierWatchdog, type DowngradeEvent } from './perf/watchdog';
 import {
   QualityController,
+  isQualityTier,
   persistTier,
   resolveInitialTier,
   type QualityProfile,
   type QualityTier,
 } from './quality/quality';
 import { createScene, type SceneBundle } from './scene/createScene';
+import { createBenchPanel, type BenchPanel } from './ui/benchPanel';
 import { createDetailCard } from './ui/detailCard';
 import { createHud, type Hud } from './ui/hud';
 import { buildLabelSpecs, LABEL_CAP, LabelLayer, type LabelSpec } from './ui/labels';
@@ -67,14 +78,45 @@ function describeStatus(profile: QualityProfile, assets: AssetSummary): string {
   return `真实数据 · ${assets.buildingCount} 建筑 · 道路 ${assets.layers.roads} · DEM ${dem.gridSize}×${dem.gridSize} · ${profile.tier}`;
 }
 
+/** 读取 WebGL renderer / vendor（Chrome 上能看到 SwiftShader） */
+function readGpuInfo(renderer: { getContext: () => WebGLRenderingContext | WebGL2RenderingContext }): {
+  vendor: string;
+  renderer: string;
+} {
+  try {
+    const gl = renderer.getContext();
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    return {
+      vendor: ext ? String(gl.getParameter(ext.UNMASKED_VENDOR_WEBGL)) : String(gl.getParameter(gl.VENDOR)),
+      renderer: ext
+        ? String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL))
+        : String(gl.getParameter(gl.RENDERER)),
+    };
+  } catch {
+    return { vendor: 'unknown', renderer: 'unknown' };
+  }
+}
+
+function readHeapMB(): number | null {
+  const memory = (performance as unknown as { memory?: { usedJSHeapSize: number } }).memory;
+  if (!memory || !Number.isFinite(memory.usedJSHeapSize)) return null;
+  return Math.round((memory.usedJSHeapSize / (1024 * 1024)) * 10) / 10;
+}
+
 export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
   const storage = safeStorage();
-  const quality = new QualityController(
-    resolveInitialTier({ search: window.location.search, storage, nav: navigator }),
-  );
+  const search = new URLSearchParams(window.location.search);
+  const benchEnabled = search.get('bench') === '1';
+  const benchSeconds = Math.min(600, Math.max(1, Number(search.get('seconds')) || 60));
+  const benchTier = search.get('tier');
+  const initialTier = isQualityTier(benchTier)
+    ? benchTier
+    : resolveInitialTier({ search: window.location.search, storage, nav: navigator });
+  const quality = new QualityController(initialTier);
 
   const sceneBundle: SceneBundle = createScene(canvas);
   const monitor = new PerfMonitor({ windowMs: WINDOW_MS });
+  const watchdog = new AdaptiveTierWatchdog(quality.tier);
 
   // 真实资产：public/assets 由 scripts/build-assets.mjs 生成
   const loaded = await loadAssets();
@@ -157,6 +199,90 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
   let ready = false;
   let logged = false;
 
+  /* --------------------------- 基准模式 --------------------------- */
+
+  const benchTimeline = new BenchTimeline({ seconds: benchSeconds });
+  const benchFrames: BenchFrame[] = [];
+  const downgradeEvents: DowngradeEvent[] = [];
+  let benchRunning = benchEnabled;
+  let benchStartAt: number | null = null;
+  let benchResult: BenchResult | null = null;
+  let benchPanel: BenchPanel | null = null;
+  let lastFrameTimestamp: number | null = null;
+  let lastPanelUpdateAt = 0;
+  let hudPaused = false;
+
+  function beginBench(timestamp: number): void {
+    benchStartAt = timestamp;
+    benchPanel = benchPanel ?? createBenchPanel();
+    benchPanel.setRunning(0, quality.tier);
+    hudPaused = true;
+    labels.setPaused(true);
+    hud.setStatus(`基准模式采集中 · ${benchSeconds}s · ${quality.tier}`);
+  }
+
+  function finishBench(): void {
+    benchRunning = false;
+    hudPaused = false;
+    labels.setPaused(false);
+
+    const stats = benchStats(benchFrames);
+    const result: BenchResult = {
+      version: 'm0-bench-1',
+      startedAt: new Date(Date.now() - benchSeconds * 1000).toISOString(),
+      tier: initialTier,
+      tierAtEnd: quality.tier,
+      durationSeconds: benchSeconds,
+      stats,
+      rendererStats: summarizeRenderer(benchFrames),
+      heapUsedMB: readHeapMB(),
+      gpu: readGpuInfo(sceneBundle.renderer),
+      userAgent: navigator.userAgent,
+      hardwareConcurrency: navigator.hardwareConcurrency ?? null,
+      firstInteractiveMs: getSnapshot().firstInteractiveMs,
+      downgrades: [...downgradeEvents],
+      assetsBytes: assetSummary.totalBytes,
+      poses: BENCH_POSES.length,
+      framesMs: benchFrames.map((frame) => Math.round(frame.frameMs * 100) / 100),
+      note: 'SwiftShader / 无头浏览器数字仅用于回归对比，不能作为真机验收依据。',
+    };
+    benchResult = result;
+    benchPanel?.setResult(result);
+    hud.setStatus(
+      `基准完成 · P95 ${stats.p95}ms · draw call ${result.rendererStats.avgDrawCalls} · ${result.tierAtEnd}`,
+    );
+    hud.update(getSnapshot());
+    console.info('[bench] result', result);
+  }
+
+  function collectBenchFrame(
+    timestamp: number,
+    deltaMs: number,
+    info: { calls: number; triangles: number },
+  ): void {
+    if (benchStartAt === null || deltaMs <= 0) return;
+    benchFrames.push({
+      timestampMs: timestamp,
+      frameMs: deltaMs,
+      drawCalls: info.calls,
+      triangles: info.triangles,
+    });
+    const elapsed = timestamp - benchStartAt;
+    if (benchPanel && timestamp - lastPanelUpdateAt > 500) {
+      lastPanelUpdateAt = timestamp;
+      benchPanel.setRunning(benchTimeline.progress(elapsed), quality.tier);
+    }
+    if (elapsed >= benchSeconds * 1000) finishBench();
+  }
+
+  function handleDowngrade(event: DowngradeEvent): void {
+    downgradeEvents.push(event);
+    quality.set(event.to);
+    hud.setStatus(
+      `看门狗降档：${event.from} → ${event.to}（窗口 P95 ${event.windowP95}ms > ${event.budgetMs.toFixed(1)}ms）`,
+    );
+  }
+
   const hud: Hud = createHud({
     onQualityChange: (tier: QualityTier) => {
       quality.set(tier);
@@ -169,6 +295,7 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
 
   // 单一入口：按钮 / URL / 存储 / 脚本 API 都从这里重新应用档位
   const unsubscribeQuality = quality.onChange((profile) => {
+    watchdog.reset(profile.tier);
     assetSummary.activeDemLevel = profile.demLevel;
     labels.setCap(profile.tier === 'low' ? LABEL_CAP.low : LABEL_CAP.default);
     sceneBundle.applyQuality(profile);
@@ -236,20 +363,38 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
 
   let rafId = 0;
   function frame(timestamp: number): void {
+    const deltaMs = lastFrameTimestamp === null ? 0 : timestamp - lastFrameTimestamp;
+    lastFrameTimestamp = timestamp;
     monitor.recordFrame(timestamp);
+
+    // 基准模式：就绪后按时间线驱动固定机位（近 → 中 → 远，静止 + 平滑移动）
+    if (benchRunning && benchStartAt === null && ready) beginBench(timestamp);
+    if (benchRunning && benchStartAt !== null) {
+      const pose = benchTimeline.poseAt(timestamp - benchStartAt);
+      sceneBundle.setView(pose.east, pose.north, pose.distance);
+    }
+
     sceneBundle.render();
 
-    const cameraState = sceneBundle.getCameraState();
-    labels.update(timestamp, {
-      width: cameraState.width,
-      height: cameraState.height,
-      pixelsPerMeter: cameraState.pixelsPerMeter,
-      cameraEast: cameraState.x,
-      cameraNorth: -cameraState.z,
-    });
+    // 采集期间暂停标签重排 / 投影，避免把测量工具本身算进帧时间
+    if (!hudPaused) {
+      const cameraState = sceneBundle.getCameraState();
+      labels.update(timestamp, {
+        width: cameraState.width,
+        height: cameraState.height,
+        pixelsPerMeter: cameraState.pixelsPerMeter,
+        cameraEast: cameraState.x,
+        cameraNorth: -cameraState.z,
+      });
+    }
 
     const info = sceneBundle.renderer.info.render;
     monitor.updateRendererInfo({ calls: info.calls, triangles: info.triangles });
+    if (benchRunning) collectBenchFrame(timestamp, deltaMs, info);
+
+    // 自适应看门狗：滚动窗口 P95 连续超预算才降一档，只降不升
+    const downgrade = watchdog.observe(deltaMs, timestamp);
+    if (downgrade) handleDowngrade(downgrade);
 
     if (!ready) {
       ready = true;
@@ -267,7 +412,10 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
   }
   rafId = requestAnimationFrame(frame);
 
-  const hudTimer = window.setInterval(() => hud.update(getSnapshot()), HUD_INTERVAL_MS);
+  const hudTimer = window.setInterval(() => {
+    if (hudPaused) return;
+    hud.update(getSnapshot());
+  }, HUD_INTERVAL_MS);
 
   const api: PerfApi = {
     version: '0.3.0',
@@ -294,6 +442,12 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
       closeAll();
       sceneBundle.setView(east, north, distance);
     },
+    getBenchResult(): BenchResult | null {
+      return benchResult;
+    },
+    get isBenchRunning(): boolean {
+      return benchRunning;
+    },
   };
   installPerfApi(api);
 
@@ -309,6 +463,7 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
       unsubscribeQuality();
       labels.dispose();
       card.dispose();
+      benchPanel?.dispose();
       hud.dispose();
       sceneBundle.dispose();
       if (window.__PERF_API__ === api) delete window.__PERF_API__;

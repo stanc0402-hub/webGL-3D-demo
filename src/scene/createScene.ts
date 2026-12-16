@@ -130,6 +130,8 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
   renderer.setClearAlpha(0);
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  // 阴影按需重绘：只有阴影中心移动超过 1 texel 或场景几何变化时才更新
+  renderer.shadowMap.autoUpdate = false;
 
   const scene = new THREE.Scene();
   scene.background = null;
@@ -203,15 +205,12 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
   });
   let waterMaterial: WaterMaterial | null = null;
   let heightTexture: HeightTexture | null = null;
-  const roadMaterial = new THREE.LineBasicMaterial({ color: PALETTE.road });
-  const bridgeMaterial = new THREE.LineBasicMaterial({ color: PALETTE.roadBridge });
-  const waterLineMaterial = new THREE.LineBasicMaterial({ color: PALETTE.waterLine });
+  // 道路 / 桥 / 水岸线合并成一个带顶点色的线图层（3 → 1 个 draw call）
+  const staticLineMaterial = new THREE.LineBasicMaterial({ vertexColors: true });
 
   let parkMesh: THREE.Mesh | null = null;
   let waterMesh: THREE.Mesh | null = null;
-  let roadLines: THREE.LineSegments | null = null;
-  let bridgeLines: THREE.LineSegments | null = null;
-  let waterLines: THREE.LineSegments | null = null;
+  let staticLines: THREE.LineSegments | null = null;
 
   let parksData: readonly ParkFeature[] = [];
   let roadsData: readonly RoadFeature[] = [];
@@ -252,26 +251,6 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
     mesh.receiveShadow = true;
     mesh.matrixAutoUpdate = false;
     return mesh;
-  }
-
-  function buildLineSegments(paths: readonly number[][], yOffset: number, material: THREE.Material): THREE.LineSegments {
-    const positions: number[] = [];
-
-    for (const path of paths) {
-      const points = toPoints(path);
-      for (let i = 0; i + 1 < points.length; i += 1) {
-        const a = points[i];
-        const b = points[i + 1];
-        positions.push(a.x, heightAt(a.x, a.y) + yOffset, -a.y);
-        positions.push(b.x, heightAt(b.x, b.y) + yOffset, -b.y);
-      }
-    }
-
-    const geometry = new THREE.BufferGeometry();
-    geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-    const lines = new THREE.LineSegments(geometry, material);
-    lines.matrixAutoUpdate = false;
-    return lines;
   }
 
   /** 固定高程的水面多边形（不跟随地形，避免逐顶点起伏造成的穿模） */
@@ -318,9 +297,7 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
 
   function rebuildWater(): void {
     disposeObject(waterMesh);
-    disposeObject(waterLines);
     waterMesh = null;
-    waterLines = null;
     if (!waterData || !waterMaterial) return;
 
     const waterRings = waterData.areas
@@ -330,41 +307,67 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
       waterMesh = buildFixedHeightMesh(waterRings, WATER_LEVEL_M, waterMaterial.material);
       scene.add(waterMesh);
     }
-
-    const waterPaths = waterData.lines
-      .map((line) => line.path)
-      .filter((path): path is number[] => Array.isArray(path));
-    if (waterPaths.length > 0) {
-      waterLines = buildLineSegments(waterPaths, 0.6, waterLineMaterial);
-      scene.add(waterLines);
-    }
   }
 
-  function rebuildRoads(): void {
-    disposeObject(roadLines);
-    disposeObject(bridgeLines);
-    roadLines = null;
-    bridgeLines = null;
-    if (roadsData.length === 0) return;
+  /** 道路 / 桥 / 水岸线合并成一个几何，顶点色区分（红只给拱桥） */
+  function rebuildStaticLines(): void {
+    disposeObject(staticLines);
+    staticLines = null;
 
-    // 红色只给拱桥：名字里带「桥」的路段单独一层
-    const bridges = roadsData.filter((road) => road.name?.includes('桥') ?? false);
-    const roads = roadsData.filter((road) => !(road.name?.includes('桥') ?? false));
+    const positions: number[] = [];
+    const colors: number[] = [];
+    const roadColor = new THREE.Color(PALETTE.road);
+    const bridgeColor = new THREE.Color(PALETTE.roadBridge);
+    const waterColor = new THREE.Color(PALETTE.waterLine);
 
-    if (roads.length > 0) {
-      roadLines = buildLineSegments(roads.map((road) => road.path), 0.7, roadMaterial);
-      scene.add(roadLines);
+    const push = (paths: readonly number[][], yOffset: number, color: THREE.Color): void => {
+      for (const path of paths) {
+        const points = toPoints(path);
+        for (let i = 0; i + 1 < points.length; i += 1) {
+          const a = points[i];
+          const b = points[i + 1];
+          positions.push(a.x, heightAt(a.x, a.y) + yOffset, -a.y);
+          positions.push(b.x, heightAt(b.x, b.y) + yOffset, -b.y);
+          colors.push(color.r, color.g, color.b, color.r, color.g, color.b);
+        }
+      }
+    };
+
+    const isBridge = (road: RoadFeature): boolean => road.name?.includes('桥') ?? false;
+    push(
+      roadsData.filter((road) => !isBridge(road)).map((road) => road.path),
+      0.7,
+      roadColor,
+    );
+    push(
+      roadsData.filter((road) => isBridge(road)).map((road) => road.path),
+      0.75,
+      bridgeColor,
+    );
+    if (waterData) {
+      push(
+        waterData.lines
+          .map((line) => line.path)
+          .filter((path): path is number[] => Array.isArray(path)),
+        0.6,
+        waterColor,
+      );
     }
-    if (bridges.length > 0) {
-      bridgeLines = buildLineSegments(bridges.map((road) => road.path), 0.75, bridgeMaterial);
-      scene.add(bridgeLines);
-    }
+
+    if (positions.length === 0) return;
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+    staticLines = new THREE.LineSegments(geometry, staticLineMaterial);
+    staticLines.matrixAutoUpdate = false;
+    scene.add(staticLines);
   }
 
   function rebuildAllLayers(): void {
     rebuildParks();
     rebuildWater();
-    rebuildRoads();
+    rebuildStaticLines();
+    markShadowDirty();
   }
 
   function setTerrain(fields: Record<DemLevel, TerrainField>): void {
@@ -542,6 +545,7 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
     });
 
     applyInstanceLimit();
+    markShadowDirty();
   }
 
   function applyInstanceLimit(): void {
@@ -588,6 +592,7 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
     // low 档直接锁远档地形；high/mid 走 500m 瓦片按距离调度
     terrainLod?.forceLevel(profile.tier === 'low' ? 'far' : null);
     resize();
+    markShadowDirty();
   }
 
   /* ----------------------- 相机边界 / 聚焦 / 投影 ----------------------- */
@@ -703,7 +708,17 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
   /* ----------------------- 阴影 texel snapping ----------------------- */
 
   const shadowCenter = new THREE.Vector3();
+  const lastShadowCenter = new THREE.Vector3(
+    Number.POSITIVE_INFINITY,
+    Number.POSITIVE_INFINITY,
+    Number.POSITIVE_INFINITY,
+  );
   const sunOffset = SUN_DIRECTION.clone().multiplyScalar(SUN_DISTANCE);
+
+  /** 几何 / 档位变化时手动标脏（阴影不再每帧重绘） */
+  function markShadowDirty(): void {
+    renderer.shadowMap.needsUpdate = true;
+  }
 
   /**
    * 阴影相机跟随视点：把阴影中心吸附到光空间 texel 网格上，
@@ -716,6 +731,12 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
     sun.target.position.copy(shadowCenter);
     sun.position.copy(shadowCenter).add(sunOffset);
     sun.target.updateMatrixWorld();
+
+    // 相机静止时阴影贴图整帧复用；移动超过 1 texel 才重绘
+    if (lastShadowCenter.distanceTo(shadowCenter) >= texel) {
+      lastShadowCenter.copy(shadowCenter);
+      markShadowDirty();
+    }
   }
 
   function render(): void {
@@ -749,15 +770,11 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
     }
     disposeObject(parkMesh);
     disposeObject(waterMesh);
-    disposeObject(roadLines);
-    disposeObject(bridgeLines);
-    disposeObject(waterLines);
+    disposeObject(staticLines);
     boxGeometry.dispose();
     for (const material of buildingMaterials) material.dispose();
     parkMaterial.dispose();
-    roadMaterial.dispose();
-    bridgeMaterial.dispose();
-    waterLineMaterial.dispose();
+    staticLineMaterial.dispose();
     renderer.dispose();
   }
 
@@ -780,11 +797,12 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
     },
     setRoads(items) {
       roadsData = items;
-      rebuildRoads();
+      rebuildStaticLines();
     },
     setWater(water) {
       waterData = water;
       rebuildWater();
+      rebuildStaticLines();
     },
     applyQuality,
     heightAt,
