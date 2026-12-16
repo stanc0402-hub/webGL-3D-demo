@@ -264,6 +264,9 @@ test('M0 标签层 / 神农城详情卡 / 地形 LOD / 相机边界', async ({ p
   expect(low.labels.visible).toBeLessThanOrEqual(20);
   expect(lowTerrain.lod.activeNear).toBe(0);
   expect(lowTerrain.lod.activeFar).toBe(64);
+  // low 档三角形预算 ≤150k、draw call ≤30
+  expect(lowTerrain.triangles).toBeLessThanOrEqual(150_000);
+  expect(lowTerrain.drawCalls).toBeLessThanOrEqual(30);
 
   await page.locator('button[data-quality="high"]').click();
   await expect
@@ -271,6 +274,13 @@ test('M0 标签层 / 神农城详情卡 / 地形 LOD / 相机边界', async ({ p
       timeout: 10_000,
     })
     .toBe('high');
+  await page.waitForTimeout(800);
+
+  const highTier = await page.evaluate(() => window.__PERF_API__!.getReport());
+  // high 档三角形预算 ≤500k、draw call ≤30
+  expect(highTier.triangles).toBeLessThanOrEqual(500_000);
+  expect(highTier.drawCalls).toBeLessThanOrEqual(30);
+  expect(highTier.shadowMapSize).toBe(2048);
 
   expect(consoleErrors).toEqual([]);
 });

@@ -50,6 +50,8 @@ export interface PerfApi {
   getQualityProfile(): QualityProfile;
   /** 复位视角（清聚焦、清卡片） */
   resetView(): void;
+  /** QA / 评审截图：设置目标 ENU 坐标与缩放距离 */
+  setView(east: number, north: number, distance: number): void;
 }
 
 declare global {

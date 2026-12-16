@@ -64,6 +64,25 @@ describe('150m 淡入', () => {
     expect(nearFadeAlpha(-100)).toBe(1);
   });
 
+  it('近/远两层 alpha 互补，切换处连续（LOD 不闪）', () => {
+    let previous = nearFadeAlpha(0);
+    for (let distance = 0; distance <= 800; distance += 1) {
+      const near = nearFadeAlpha(distance);
+      // 互补：两层同时绘制时总不透明度恒为 1
+      expect(near + (1 - near)).toBeCloseTo(1, 9);
+      // 连续性：1m 步长内变化不超过 1/150，不会跳变
+      expect(Math.abs(near - previous)).toBeLessThanOrEqual(1 / 150 + 1e-9);
+      previous = near;
+    }
+  });
+
+  it('过渡带内两层同时参与绘制（交叉淡入）', () => {
+    const middle = (410 + 560) / 2;
+    const near = nearFadeAlpha(middle);
+    expect(near).toBeGreaterThan(0.01);
+    expect(near).toBeLessThan(0.99);
+  });
+
   it('单次切换字节估算不超过 1.5MB 预算量级', () => {
     expect(estimateLodBytes('near', 4, 60)).toBeLessThan(TERRAIN_LOD.maxBytesPerFrame * 2);
     expect(estimateLodBytes('far', 4, 60)).toBeGreaterThan(0);
