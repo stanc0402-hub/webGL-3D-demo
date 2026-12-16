@@ -290,6 +290,10 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
       closeAll();
       sceneBundle.resetView();
     },
+    setView(east: number, north: number, distance: number): void {
+      closeAll();
+      sceneBundle.setView(east, north, distance);
+    },
   };
   installPerfApi(api);
 

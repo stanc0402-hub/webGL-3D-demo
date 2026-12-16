@@ -1,13 +1,14 @@
 :root {
-  color-scheme: dark;
-  --bg: #0d1117;
-  --panel: rgba(17, 23, 32, 0.82);
-  --border: rgba(148, 163, 184, 0.22);
-  --text: #e6edf3;
-  --muted: #8b98a9;
-  --accent: #4ade80;
-  --warn: #fbbf24;
-  --bad: #f87171;
+  color-scheme: light;
+  --bg: #f2f1ee;
+  --panel: rgba(255, 255, 255, 0.84);
+  --border: rgba(31, 36, 40, 0.14);
+  --text: #26292c;
+  --muted: #6b7280;
+  --accent: #2f7d52;
+  --warn: #b45309;
+  --bad: #b91c1c;
+  --poi: #d0473d;
   font-family: 'Inter', 'SF Mono', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif;
 }
 
@@ -19,7 +20,9 @@ html,
 body {
   margin: 0;
   height: 100%;
-  background: var(--bg);
+  background:
+    radial-gradient(120% 90% at 50% 0%, #f7f6f3 0%, rgba(247, 246, 243, 0) 60%),
+    linear-gradient(180deg, #f4f3ef 0%, #efede8 48%, #e3dfd7 100%);
   color: var(--text);
   overflow: hidden;
 }
@@ -46,6 +49,7 @@ body {
   border: 1px solid var(--border);
   border-radius: 10px;
   background: var(--panel);
+  box-shadow: 0 10px 30px rgba(31, 36, 40, 0.1);
   backdrop-filter: blur(8px);
   font-size: 12px;
   line-height: 1.45;
@@ -136,7 +140,7 @@ body {
 .hud__buttons button[aria-pressed='true'] {
   border-color: var(--accent);
   color: var(--accent);
-  background: rgba(74, 222, 128, 0.1);
+  background: rgba(47, 125, 82, 0.1);
 }
 
 .hud__status {
@@ -191,8 +195,8 @@ body {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: #7dd3fc;
-  box-shadow: 0 0 0 2px rgba(13, 17, 23, 0.65);
+  background: #4a7fa5;
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.75);
 }
 
 .label__leader {
@@ -201,7 +205,7 @@ body {
   top: -26px;
   width: 1px;
   height: 24px;
-  background: linear-gradient(to top, rgba(148, 163, 184, 0.12), rgba(148, 163, 184, 0.66));
+  background: linear-gradient(to top, rgba(38, 41, 44, 0.08), rgba(38, 41, 44, 0.42));
 }
 
 .label__capsule {
@@ -210,9 +214,9 @@ body {
   top: -26px;
   transform: translate(-50%, -100%);
   padding: 3px 8px;
-  border: 1px solid rgba(148, 163, 184, 0.35);
+  border: 1px solid rgba(31, 36, 40, 0.16);
   border-radius: 999px;
-  background: rgba(13, 17, 23, 0.82);
+  background: rgba(255, 255, 255, 0.9);
   color: var(--text);
   font: inherit;
   font-size: 11px;
@@ -220,22 +224,26 @@ body {
   white-space: nowrap;
   cursor: pointer;
   pointer-events: auto;
-  backdrop-filter: blur(4px);
+  box-shadow: 0 2px 8px rgba(31, 36, 40, 0.08);
 }
 
 .label[data-kind='landmark'] .label__capsule {
-  border-color: var(--accent);
-  color: var(--accent);
+  border-color: var(--poi, #d0473d);
+  color: #a13a33;
   font-size: 12px;
 }
 
+.label[data-kind='landmark'] .label__dot {
+  background: #d0473d;
+}
+
 .label[data-kind='park'] .label__capsule {
-  border-color: rgba(74, 222, 128, 0.45);
+  border-color: rgba(47, 125, 82, 0.4);
 }
 
 .label[data-kind='district'] .label__capsule {
-  border-color: rgba(251, 191, 36, 0.45);
-  color: var(--warn);
+  border-color: rgba(180, 83, 9, 0.35);
+  color: #96601a;
 }
 
 .label[data-kind='road'] .label__capsule {
@@ -246,7 +254,7 @@ body {
 .label.is-focused .label__capsule {
   border-color: var(--warn);
   color: var(--warn);
-  box-shadow: 0 0 0 2px rgba(251, 191, 36, 0.22);
+  box-shadow: 0 0 0 2px rgba(180, 83, 9, 0.18);
 }
 
 .label.is-focused .label__dot {
@@ -263,7 +271,8 @@ body {
   padding: 14px 16px 16px;
   border: 1px solid var(--border);
   border-radius: 12px;
-  background: var(--panel);
+  background: rgba(255, 255, 255, 0.92);
+  box-shadow: 0 12px 34px rgba(31, 36, 40, 0.12);
   backdrop-filter: blur(10px);
   z-index: 4;
 }
@@ -315,13 +324,13 @@ body {
   position: relative;
   height: 108px;
   margin: 10px 0;
-  border: 1px dashed rgba(148, 163, 184, 0.35);
+  border: 1px dashed rgba(31, 36, 40, 0.22);
   border-radius: 8px;
   overflow: hidden;
   background:
-    radial-gradient(120% 90% at 20% 20%, rgba(56, 189, 248, 0.35), transparent 60%),
-    radial-gradient(100% 100% at 80% 30%, rgba(74, 222, 128, 0.28), transparent 62%),
-    linear-gradient(140deg, #14202b, #1d2b33 55%, #24303a);
+    radial-gradient(120% 90% at 20% 20%, rgba(63, 134, 189, 0.38), transparent 60%),
+    radial-gradient(100% 100% at 80% 30%, rgba(147, 160, 124, 0.4), transparent 62%),
+    linear-gradient(140deg, #eef1ee, #e3e7e1 55%, #d8ddd5);
 }
 
 .card__media-badge {
@@ -330,7 +339,7 @@ body {
   left: 8px;
   padding: 2px 6px;
   border-radius: 4px;
-  background: rgba(13, 17, 23, 0.72);
+  background: rgba(255, 255, 255, 0.82);
   color: var(--warn);
   font-size: 10px;
 }
@@ -339,13 +348,13 @@ body {
   position: absolute;
   bottom: 8px;
   left: 8px;
-  color: rgba(230, 237, 243, 0.55);
+  color: rgba(38, 41, 44, 0.55);
   font-size: 10px;
 }
 
 .card__body {
   margin: 0 0 10px;
-  color: #cbd5e1;
+  color: #3f464c;
   font-size: 12px;
   line-height: 1.6;
 }

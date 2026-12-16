@@ -12,7 +12,18 @@ import {
 import type { TerrainField } from '../assets/terrain';
 import { resolveDpr, type QualityProfile } from '../quality/quality';
 import { applyCameraConstraints } from './cameraBounds';
+import { createDioramaBase, type DioramaBase } from './dioramaBase';
+import { createFacadeMaterials } from './facadeMaterial';
+import { PALETTE, WATER_LEVEL_M } from './palette';
+import { snapShadowCenter } from './shadowSnap';
+import { createTerrainMaterial, type TerrainMaterial } from './terrainMaterial';
 import { createTerrainLodMesh, type TerrainLodMesh, type TerrainLodStats } from './terrainLodMesh';
+import {
+  createHeightTexture,
+  createWaterMaterial,
+  type HeightTexture,
+  type WaterMaterial,
+} from './water';
 
 /** 阴影覆盖半径 500m（单张阴影贴图） */
 export const WORLD_RADIUS_METERS = 500;
@@ -20,12 +31,11 @@ export const WORLD_RADIUS_METERS = 500;
 /** 场景里地形网格的参考高度，用于相机与阴影目标 */
 const SCENE_BASE_HEIGHT = 55;
 
-/** materialId → 建筑配色 */
-const MATERIAL_COLORS = [0xc3cedb, 0x9dafc1, 0x8694a5, 0xb0bccb] as const;
-const PARK_COLOR = 0x2f5c3c;
-const WATER_COLOR = 0x1f4d66;
-const WATER_LINE_COLOR = 0x2f80a8;
-const ROAD_COLOR = 0x79828f;
+/** 方向光方向（目标 → 光源，已归一化），阴影相机与水面高光共用 */
+const SUN_DIRECTION = new THREE.Vector3(320, 520, -180).normalize();
+
+/** 方向光离阴影中心的距离，保持恒定避免阴影强度随视点变化 */
+const SUN_DISTANCE = 780;
 
 export interface CameraState {
   x: number;
@@ -75,6 +85,8 @@ export interface SceneBundle {
   cancelFocus(): void;
   /** 复位到初始机位 */
   resetView(): void;
+  /** 直接设置视点（QA / 评审截图用）：目标 ENU 坐标 + 缩放距离 */
+  setView(east: number, north: number, distance: number): void;
   getCameraState(): CameraState;
   /** 世界坐标投影到屏幕像素（标签层用） */
   projectToScreen(east: number, north: number, height?: number): ScreenPoint;
@@ -110,14 +122,16 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
     canvas,
     antialias: true,
     powerPreference: 'high-performance',
-    alpha: false,
+    // 背景交给 CSS 渐变：canvas 透明，页面底色可见
+    alpha: true,
   });
   renderer.setSize(canvas.clientWidth || 1, canvas.clientHeight || 1, false);
+  renderer.setClearAlpha(0);
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
   const scene = new THREE.Scene();
-  scene.background = new THREE.Color(0x0d1117);
+  scene.background = null;
 
   const camera = new THREE.PerspectiveCamera(
     55,
@@ -136,11 +150,11 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
   controls.maxPolarAngle = Math.PI / 2 - 0.02;
   controls.screenSpacePanning = false;
 
-  // 半球光负责环境色，单方向光负责投影
-  const hemi = new THREE.HemisphereLight(0xbcd4ff, 0x2f3339, 0.9);
+  // 半球光负责环境色，单方向光负责投影（浅色场景：天空冷、地面暖）
+  const hemi = new THREE.HemisphereLight(0xdfe7f2, 0xc9c2b4, 0.9);
   scene.add(hemi);
 
-  const sun = new THREE.DirectionalLight(0xfff1d6, 2.6);
+  const sun = new THREE.DirectionalLight(0xfff3e0, 2.1);
   sun.position.set(320, SCENE_BASE_HEIGHT + 520, -180);
   sun.castShadow = true;
   sun.shadow.mapSize.set(2048, 2048);
@@ -173,35 +187,29 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
     elapsedMs: 0,
     alphaTiles: 0,
   };
-  // 顶点颜色只用来承载 LOD 过渡 alpha，rgb 全白不改变材质颜色
-  const terrainMaterial = new THREE.MeshStandardMaterial({
-    color: 0x39473d,
-    roughness: 1,
-    metalness: 0,
-    vertexColors: true,
-    transparent: true,
-  });
+  // 地形材质（三档绿 + 坡度明暗 + LOD alpha）与圆角厚板都在 setTerrain 里按真实高程创建
+  let terrainMaterial: TerrainMaterial | null = null;
+  let diorama: DioramaBase | null = null;
+  let poiRing: THREE.Mesh | null = null;
 
   /* --------------------------- 图层 --------------------------- */
 
   const parkMaterial = new THREE.MeshStandardMaterial({
-    color: PARK_COLOR,
+    color: PALETTE.park,
     roughness: 1,
     metalness: 0,
     side: THREE.DoubleSide,
   });
-  const waterMaterial = new THREE.MeshStandardMaterial({
-    color: WATER_COLOR,
-    roughness: 0.35,
-    metalness: 0.1,
-    side: THREE.DoubleSide,
-  });
-  const roadMaterial = new THREE.LineBasicMaterial({ color: ROAD_COLOR });
-  const waterLineMaterial = new THREE.LineBasicMaterial({ color: WATER_LINE_COLOR });
+  let waterMaterial: WaterMaterial | null = null;
+  let heightTexture: HeightTexture | null = null;
+  const roadMaterial = new THREE.LineBasicMaterial({ color: PALETTE.road });
+  const bridgeMaterial = new THREE.LineBasicMaterial({ color: PALETTE.roadBridge });
+  const waterLineMaterial = new THREE.LineBasicMaterial({ color: PALETTE.waterLine });
 
   let parkMesh: THREE.Mesh | null = null;
   let waterMesh: THREE.Mesh | null = null;
   let roadLines: THREE.LineSegments | null = null;
+  let bridgeLines: THREE.LineSegments | null = null;
   let waterLines: THREE.LineSegments | null = null;
 
   let parksData: readonly ParkFeature[] = [];
@@ -265,6 +273,33 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
     return lines;
   }
 
+  /** 固定高程的水面多边形（不跟随地形，避免逐顶点起伏造成的穿模） */
+  function buildFixedHeightMesh(
+    rings: readonly number[][],
+    y: number,
+    material: THREE.Material,
+  ): THREE.Mesh {
+    const positions: number[] = [];
+    const indices: number[] = [];
+
+    for (const ring of rings) {
+      const points = toPoints(ring);
+      if (points.length < 3) continue;
+      const faces = THREE.ShapeUtils.triangulateShape(points, []);
+      const base = positions.length / 3;
+      for (const point of points) positions.push(point.x, y, -point.y);
+      for (const face of faces) indices.push(base + face[0], base + face[1], base + face[2]);
+    }
+
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geometry.setIndex(indices);
+
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.matrixAutoUpdate = false;
+    return mesh;
+  }
+
   function disposeObject(object: THREE.Mesh | THREE.LineSegments | null): void {
     if (!object) return;
     scene.remove(object);
@@ -285,13 +320,13 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
     disposeObject(waterLines);
     waterMesh = null;
     waterLines = null;
-    if (!waterData) return;
+    if (!waterData || !waterMaterial) return;
 
     const waterRings = waterData.areas
       .map((area) => area.ring)
       .filter((ring): ring is number[] => Array.isArray(ring));
     if (waterRings.length > 0) {
-      waterMesh = buildPolygonMesh(waterRings, 0.45, waterMaterial);
+      waterMesh = buildFixedHeightMesh(waterRings, WATER_LEVEL_M, waterMaterial.material);
       scene.add(waterMesh);
     }
 
@@ -306,10 +341,23 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
 
   function rebuildRoads(): void {
     disposeObject(roadLines);
+    disposeObject(bridgeLines);
     roadLines = null;
+    bridgeLines = null;
     if (roadsData.length === 0) return;
-    roadLines = buildLineSegments(roadsData.map((road) => road.path), 0.7, roadMaterial);
-    scene.add(roadLines);
+
+    // 红色只给拱桥：名字里带「桥」的路段单独一层
+    const bridges = roadsData.filter((road) => road.name?.includes('桥') ?? false);
+    const roads = roadsData.filter((road) => !(road.name?.includes('桥') ?? false));
+
+    if (roads.length > 0) {
+      roadLines = buildLineSegments(roads.map((road) => road.path), 0.7, roadMaterial);
+      scene.add(roadLines);
+    }
+    if (bridges.length > 0) {
+      bridgeLines = buildLineSegments(bridges.map((road) => road.path), 0.75, bridgeMaterial);
+      scene.add(bridgeLines);
+    }
   }
 
   function rebuildAllLayers(): void {
@@ -326,10 +374,55 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
       terrainLod.dispose();
       terrainLod = null;
     }
+    if (diorama) {
+      scene.remove(diorama.group);
+      diorama.dispose();
+      diorama = null;
+    }
+    if (waterMaterial) {
+      waterMaterial.material.dispose();
+      waterMaterial = null;
+    }
+    if (heightTexture) {
+      heightTexture.texture.dispose();
+      heightTexture = null;
+    }
+    if (terrainMaterial) {
+      terrainMaterial.material.dispose();
+      terrainMaterial = null;
+    }
 
-    terrainLod = createTerrainLodMesh(fields.near, fields.far, terrainMaterial);
+    terrainMaterial = createTerrainMaterial(fields.near);
+    terrainLod = createTerrainLodMesh(fields.near, fields.far, terrainMaterial.material);
     scene.add(terrainLod.group);
     terrainStats = terrainLod.getStats();
+
+    // 水面高度图 + 固定水位材质
+    heightTexture = createHeightTexture(fields.near);
+    waterMaterial = createWaterMaterial(heightTexture, WATER_LEVEL_M, SUN_DIRECTION);
+
+    // 圆角厚板：顶面复用地形材质，侧壁带地质层条纹
+    diorama = createDioramaBase(heightAt, terrainMaterial.material);
+    scene.add(diorama.group);
+
+    if (!poiRing) {
+      const ringGeometry = new THREE.RingGeometry(26, 32, 64);
+      ringGeometry.rotateX(-Math.PI / 2);
+      poiRing = new THREE.Mesh(
+        ringGeometry,
+        new THREE.MeshBasicMaterial({
+          color: PALETTE.poi,
+          side: THREE.DoubleSide,
+          transparent: true,
+          opacity: 0.9,
+        }),
+      );
+      scene.add(poiRing);
+    }
+    poiRing.position.set(0, heightAt(0, 0) + 0.9, 0);
+
+    // 新材质需要立刻套用当前档位（窗格开关 / 水面简化 / 阴影）
+    if (currentProfile) applyQuality(currentProfile);
 
     rebuildAllLayers();
   }
@@ -339,9 +432,27 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
   const boxGeometry = new THREE.BoxGeometry(1, 1, 1);
   boxGeometry.translate(0, 0.5, 0); // 原点移到底面
 
-  const buildingMaterials = MATERIAL_COLORS.map(
-    (color) => new THREE.MeshStandardMaterial({ color, roughness: 0.78, metalness: 0.05 }),
-  );
+  // 顶点色：底暗顶亮，low 档「顶点色 + 一层暗窗带」时保留体积感
+  {
+    const position = boxGeometry.getAttribute('position');
+    const colors = new Float32Array(position.count * 3);
+    for (let i = 0; i < position.count; i += 1) {
+      const shade = 0.92 + 0.1 * position.getY(i);
+      colors[i * 3] = shade;
+      colors[i * 3 + 1] = shade;
+      colors[i * 3 + 2] = shade;
+    }
+    boxGeometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  }
+
+  // 4 个米白批次 + 1 个地标材质，全部走同一套程序化窗格 shader
+  const facadeBatches = PALETTE.building.map((color) => createFacadeMaterials({ color }));
+  const landmarkBatch = createFacadeMaterials({
+    color: PALETTE.buildingLandmark,
+    landmark: true,
+  });
+  const buildingMaterials = [...facadeBatches, landmarkBatch].map((batch) => batch.material);
+  const facadeUniforms = [...facadeBatches, landmarkBatch].map((batch) => batch.uniforms);
 
   let buildingGroups: { mesh: THREE.InstancedMesh; total: number }[] = [];
   let currentProfile: QualityProfile | null = null;
@@ -357,12 +468,27 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
   function setBuildings(chunk: BuildingChunk): void {
     disposeBuildings();
 
+    // 地标：原点附近最高的一栋，单独用 landmark 材质（第 5 个批次）
+    let landmarkIndex = -1;
+    let landmarkScore = Number.NEGATIVE_INFINITY;
+    chunk.records.forEach((record, index) => {
+      if ((record.flags & BUILDING_FLAGS.UNDERGROUND) !== 0) return;
+      const distance = Math.hypot(record.x, record.z);
+      if (distance > 260) return;
+      const score = record.height - distance * 0.05;
+      if (score > landmarkScore) {
+        landmarkScore = score;
+        landmarkIndex = index;
+      }
+    });
+
     const grouped: BuildingRecord[][] = [];
-    for (const record of chunk.records) {
-      if ((record.flags & BUILDING_FLAGS.UNDERGROUND) !== 0) continue;
-      const index = Math.min(record.materialId, buildingMaterials.length - 1);
-      (grouped[index] ??= []).push(record);
-    }
+    chunk.records.forEach((record, index) => {
+      if ((record.flags & BUILDING_FLAGS.UNDERGROUND) !== 0) return;
+      const materialIndex =
+        index === landmarkIndex ? buildingMaterials.length - 1 : Math.min(record.materialId, 3);
+      (grouped[materialIndex] ??= []).push(record);
+    });
 
     const dummy = new THREE.Object3D();
     grouped.forEach((records, materialIndex) => {
@@ -399,8 +525,15 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
     if (total === 0) return;
 
     const factor = Math.min(1, currentProfile.maxBuildings / total);
-    for (const group of buildingGroups) {
-      group.mesh.count = Math.max(0, Math.round(group.total * factor));
+    let budget = currentProfile.maxBuildings;
+    // 从后往前分配，保证地标批次（最后一组）永远至少留 1 栋，
+    // 其余批次按比例取整后再受剩余预算约束，合计不会超过 maxBuildings
+    for (let i = buildingGroups.length - 1; i >= 0; i -= 1) {
+      const group = buildingGroups[i];
+      const wanted = Math.min(group.total, Math.max(1, Math.round(group.total * factor)));
+      const count = Math.max(0, Math.min(wanted, budget));
+      group.mesh.count = count;
+      budget -= count;
     }
   }
 
@@ -416,6 +549,15 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
       renderer.shadowMap.needsUpdate = true;
     }
     sun.shadow.radius = profile.shadowRadius;
+
+    // 窗格：high/mid 用程序化窗格，low 退化成顶点色 + 单层暗窗带（不重编译 shader）
+    const windowsEnabled = profile.tier !== 'low';
+    for (const uniforms of facadeUniforms) {
+      uniforms.uWindowsEnabled.value = windowsEnabled ? 1 : 0;
+    }
+    if (waterMaterial) {
+      waterMaterial.uniforms.uSimplify.value = profile.tier === 'low' ? 1 : 0;
+    }
 
     applyInstanceLimit();
     // low 档直接锁远档地形；high/mid 走 500m 瓦片按距离调度
@@ -461,6 +603,17 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
     camera.position.copy(initialCameraPosition);
     controls.target.copy(initialTarget);
     controls.update();
+  }
+
+  /** QA / 评审截图用：把目标点放到指定 ENU 坐标，并按给定距离沿初始视线摆放相机 */
+  function setView(east: number, north: number, distance: number): void {
+    focusPoint = null;
+    const targetY = heightAt(east, -north);
+    controls.target.set(east, targetY, -north);
+    const direction = initialCameraPosition.clone().sub(initialTarget).normalize();
+    camera.position.copy(controls.target).addScaledVector(direction, Math.max(60, distance));
+    controls.update();
+    applyCameraConstraints(camera.position, controls.target, heightAt);
   }
 
   function getCameraState(): CameraState {
@@ -522,11 +675,31 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
     camera.updateProjectionMatrix();
   }
 
+  /* ----------------------- 阴影 texel snapping ----------------------- */
+
+  const shadowCenter = new THREE.Vector3();
+  const sunOffset = SUN_DIRECTION.clone().multiplyScalar(SUN_DISTANCE);
+
+  /**
+   * 阴影相机跟随视点：把阴影中心吸附到光空间 texel 网格上，
+   * 避免每帧亚 texel 漂移导致的阴影边缘蠕动（shimmer）。
+   */
+  function updateShadowCamera(): void {
+    const texel = (2 * WORLD_RADIUS_METERS) / Math.max(1, sun.shadow.mapSize.x);
+    const snapped = snapShadowCenter(controls.target, SUN_DIRECTION, texel);
+    shadowCenter.set(snapped.x, snapped.y, snapped.z);
+    sun.target.position.copy(shadowCenter);
+    sun.position.copy(shadowCenter).add(sunOffset);
+    sun.target.updateMatrixWorld();
+  }
+
   function render(): void {
     controls.update();
     stepFocus();
     lastClamp = applyCameraConstraints(camera.position, controls.target, heightAt);
+    updateShadowCamera();
     if (terrainLod) terrainStats = terrainLod.update(camera.position);
+    if (waterMaterial) waterMaterial.uniforms.uTime.value = performance.now() * 0.001;
     renderer.render(scene, camera);
   }
 
@@ -535,16 +708,30 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
     disposeBuildings();
     terrainLod?.dispose();
     terrainLod = null;
+    diorama?.dispose();
+    diorama = null;
+    terrainMaterial?.material.dispose();
+    terrainMaterial = null;
+    waterMaterial?.material.dispose();
+    waterMaterial = null;
+    heightTexture?.texture.dispose();
+    heightTexture = null;
+    if (poiRing) {
+      scene.remove(poiRing);
+      poiRing.geometry.dispose();
+      (poiRing.material as THREE.Material).dispose();
+      poiRing = null;
+    }
     disposeObject(parkMesh);
     disposeObject(waterMesh);
     disposeObject(roadLines);
+    disposeObject(bridgeLines);
     disposeObject(waterLines);
     boxGeometry.dispose();
     for (const material of buildingMaterials) material.dispose();
-    terrainMaterial.dispose();
     parkMaterial.dispose();
-    waterMaterial.dispose();
     roadMaterial.dispose();
+    bridgeMaterial.dispose();
     waterLineMaterial.dispose();
     renderer.dispose();
   }
@@ -579,6 +766,7 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
     focusOn,
     cancelFocus,
     resetView,
+    setView,
     getCameraState,
     projectToScreen,
     resize,

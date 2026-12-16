@@ -303,10 +303,10 @@ export function createTerrainLodMesh(
     update,
     forceLevel(level) {
       lod.forceLevel(level);
+      // 只重置 alpha 缓存；lastActive 必须保留，否则下一帧会误判“活跃集合没变”
+      // 而不重建索引，导致已经清空的近档网格继续按旧 drawRange 绘制。
       near.lastAlpha.fill(-1);
       far.lastAlpha.fill(-1);
-      near.lastActive.fill(0);
-      far.lastActive.fill(0);
     },
     getStats: () => stats,
     dispose() {
