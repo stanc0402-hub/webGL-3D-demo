@@ -21,8 +21,8 @@ body {
   margin: 0;
   height: 100%;
   background:
-    radial-gradient(120% 90% at 50% 0%, #f7f6f3 0%, rgba(247, 246, 243, 0) 60%),
-    linear-gradient(180deg, #f4f3ef 0%, #efede8 48%, #e3dfd7 100%);
+    radial-gradient(120% 90% at 50% 0%, #f8faf8 0%, rgba(248, 250, 248, 0) 62%),
+    linear-gradient(180deg, #eef2f1 0%, #eaefec 46%, #e2e8e2 100%);
   color: var(--text);
   overflow: hidden;
 }
