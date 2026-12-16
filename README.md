@@ -156,7 +156,16 @@ http://127.0.0.1:5173/?bench=1&tier=high&seconds=60
 
 - 自动按 3 个固定机位巡航：近 340m → 中 1250m → 远 2900m；每个机位先静止（阴影贴图复用），再用 3–4s 平滑移动。
 - 采集期间**暂停 DOM 标签重排与 HUD 的 400ms 刷新**，只有基准面板每 0.5s 更新一次进度，避免把测量工具算进帧时间。
-- 结果：P50/P95/P99、最长帧、>100ms 卡顿帧、平均 FPS、平均/峰值 draw call、平均三角形、JS heap（Chrome）、GPU vendor/renderer、首屏可交互、降档记录、原始帧序列。
+- 冷启动：开场先 `renderer.compileAsync(scene, camera)` + 三档各静默渲染一帧（`sceneBundle.prewarm`），把首帧编译、阴影贴图分配、DPR 缓冲重建提前付掉；加载遮罩（`#boot-mask`，挂在 `html[data-app-ready]` 上）等预热完成才撤。
+- 切档：近/远两套地形几何在 `setTerrain` 时就全部建好，阴影贴图按尺寸缓存 render target，low 档只切 `uWindowsEnabled` uniform、可见性和实例上限 —— 切档不重建 DEM、不重新生成几何。
+- 结果（`m0-bench-2`）：
+  - `stats.raw`（全部帧）与 `stats.steady`（排除前 `warmup` 帧，默认 120）两份统计，**预算用 steady 对**；
+  - `stats.warmup` 单独记录被排除的帧数、总耗时、最长帧（首帧编译尖峰留档但不进 P95）；
+  - `tier` / `tierAtStart` / `tierAtEnd`、`framesMs` + 逐帧 `framesTier`；
+  - `viewport`（CSS 宽高、canvas 物理宽高、实际渲染 DPR）+ `devicePixelRatio`；
+  - `downgrades`：手动切档（`source: manual`）与看门狗降档（`source: watchdog`）都记录，带触发时的 `windowP95`；
+  - `budget`（steady 峰值对 draw call ≤30 / 三角形 / 资产体积）、`prewarmMs`、`heapUsedMB`、GPU vendor/renderer、首屏可交互、`note`（按实际 renderer 生成，软件光栅才提示不可作验收依据）。
+- 沙箱 / 低帧率环境可以用 `?warmup=N` 缩短预热窗口，保证 steady 仍有样本。
 - 两个出口：面板「复制 JSON」（剪贴板）与「下载 JSON」（`m0-bench-<tier>-<ts>.json`）；脚本出口 `window.__PERF_API__.getBenchResult()`。
 
 ### 真机基准怎么跑（macOS）
@@ -170,13 +179,13 @@ http://127.0.0.1:5173/?bench=1&tier=high&seconds=60
 
 ### 自适应看门狗
 
-滚动 120 帧算 P95，连续 3 个窗口超过本档阈值（high 20ms / mid 25ms / low 33.3ms）自动降一档，**只降不升**；降档事件写入基准 JSON，并在 HUD 状态栏提示一次。已经在 low 时不再降。
+滚动 120 帧算 P95，连续 3 个窗口超过本档阈值（high 20ms / mid 25ms / low 33.3ms）自动降一档，**只降不升**；降档事件与手动切档一起写入基准 JSON 的 `downgrades`（`source` 区分 `watchdog` / `manual`），并在 HUD 状态栏提示一次。已经在 low 时不再降。
 
 ## 9. 测试
 
 ```bash
-npm test        # 122 个单测
-npm run smoke   # Chromium：拖拽 10s + 切档 + 标签/卡片/边界 + 基准短跑
+npm test        # 137 个单测
+npm run smoke   # Chromium：拖拽 10s + 切档 + 标签/卡片/边界 + 基准短跑（raw/steady、手动切档事件）
 ```
 
 - `src/geo/enu.test.ts`：ENU 正反算、往返 < 1cm、EPSG:3857 反例。
@@ -184,10 +193,12 @@ npm run smoke   # Chromium：拖拽 10s + 切档 + 标签/卡片/边界 + 基准
 - `src/assets/terrain.test.ts`：4 块拼合、共享边一致、双线性插值、索引数。
 - `scripts/build-assets.test.mjs`：同输入两次构建字节一致、manifest sha 校验、切瓦片共享边、脚本 ENU 与运行时 ENU 一致。
 - `src/scene/buildingStyles.test.ts`：原型判定阈值、批次上限 8、确定性、逐栋色调范围。
-- `src/perf/bench.test.ts`：P50/P95/P99、卡顿计数、固定机位时间线连续性与进度。
+- `src/scene/terrainLodMesh.test.ts`：切档不重建几何（几何 / position 属性 / 索引对象引用不变，只改 drawRange 与可见性）。
+- `src/perf/bench.test.ts`：P50/P95/P99、卡顿计数、raw/steady 拆分与预热排除、结果装配（画布/DPR/逐帧档位/预算判定）、固定机位时间线。
+- `src/perf/tierEvents.test.ts`：手动切档与看门狗降档都落事件，`source` / `windowP95` 字段正确。
 - `src/perf/watchdog.test.ts`：滚动窗口、连续 3 窗口降档、只降不升、low 地板、reset。
 - `src/perf/budget.test.ts`：draw call ≤30、high/mid ≤500k、low ≤150k、资产 ≤1MB。
-- `tests/smoke.spec.ts`：真实资产加载、draw call < 30、1800 栋、两档 DEM 各 64 块、标签/开卡/相机边界、`?bench=1&seconds=3` 短跑 JSON 字段齐全、无 console error。
+- `tests/smoke.spec.ts`：真实资产加载、draw call < 30、1800 栋、两档 DEM 各 64 块、标签/开卡/相机边界、`?bench=1&seconds=3&warmup=2` 短跑字段齐全、运行中手动切档写入 `downgrades`、无 console error。
 
 ## 10. 下一步
 

@@ -46,19 +46,49 @@ export function createBenchPanel(): BenchPanel {
   }
 
   function render(result: BenchResult): void {
+    const { raw, steady, warmup } = result.stats;
+    const over = result.budget.checks.filter((check) => !check.pass);
+    const changes =
+      result.downgrades.length === 0
+        ? '无'
+        : result.downgrades
+            .map(
+              (event) =>
+                `${event.source === 'manual' ? '手动' : '看门狗'} ${event.from}→${event.to}` +
+                (event.windowP95 === null ? '' : ` @${event.windowP95}ms`),
+            )
+            .join(' / ');
+
     const rows: [string, string][] = [
-      ['帧数', `${result.stats.frames}`],
-      ['P50 / P95 / P99', `${result.stats.p50} / ${result.stats.p95} / ${result.stats.p99} ms`],
-      ['最长帧', `${result.stats.max} ms`],
-      ['>100ms 卡顿帧', `${result.stats.longFrames}`],
-      ['平均 FPS', `${result.stats.avgFps}`],
-      ['平均 draw call', `${result.rendererStats.avgDrawCalls}（峰值 ${result.rendererStats.maxDrawCalls}）`],
-      ['平均三角形', `${result.rendererStats.avgTriangles}`],
+      ['帧数 raw / steady', `${raw.frames} / ${steady.frames}`],
+      ['P50 / P95 / P99（steady）', `${steady.p50} / ${steady.p95} / ${steady.p99} ms`],
+      ['P95 / P99（raw）', `${raw.p95} / ${raw.p99} ms`],
+      ['最长帧 raw / steady', `${raw.max} / ${steady.max} ms`],
+      ['>100ms 卡顿帧（steady）', `${steady.longFrames}`],
+      ['预热帧', `${warmup.frames} 帧 · 最长 ${warmup.maxFrameMs} ms`],
+      ['平均 FPS（steady）', `${steady.avgFps}`],
+      [
+        'draw call（steady）',
+        `${result.rendererStats.avgDrawCalls}（峰值 ${result.rendererStats.maxDrawCalls}）`,
+      ],
+      [
+        '三角形（steady）',
+        `${result.rendererStats.avgTriangles}（峰值 ${result.rendererStats.maxTriangles}）`,
+      ],
+      [
+        `预算（steady 峰值 · ${result.budget.tier}）`,
+        result.budget.pass ? '全部通过' : `超限：${over.map((c) => c.label).join(' / ')}`,
+      ],
       ['JS heap', result.heapUsedMB === null ? '不可用' : `${result.heapUsedMB} MB`],
       ['GPU', `${result.gpu.vendor} · ${result.gpu.renderer}`],
+      [
+        '画布 / DPR',
+        `${result.viewport.width}×${result.viewport.height} · canvas ${result.viewport.canvasWidth}×${result.viewport.canvasHeight} · DPR ${result.devicePixelRatio}→${result.viewport.renderPixelRatio}`,
+      ],
       ['首屏可交互', result.firstInteractiveMs === null ? '—' : `${result.firstInteractiveMs} ms`],
-      ['档位', `${result.tier} → ${result.tierAtEnd}`],
-      ['降档次数', `${result.downgrades.length}`],
+      ['预热耗时', `${result.prewarmMs} ms`],
+      ['档位', `${result.tierAtStart} → ${result.tierAtEnd}`],
+      ['切档事件', changes],
     ];
     if (metricsEl) {
       metricsEl.textContent = '';
@@ -70,10 +100,7 @@ export function createBenchPanel(): BenchPanel {
         metricsEl.append(dt, dd);
       }
     }
-    if (noteEl) {
-      noteEl.textContent =
-        'SwiftShader / 无头浏览器数字只用于回归对比，不能作为真机验收依据。';
-    }
+    if (noteEl) noteEl.textContent = result.note;
     stateEl && (stateEl.textContent = '完成');
     copyButton && (copyButton.disabled = false);
     downloadButton && (downloadButton.disabled = false);
@@ -103,7 +130,7 @@ export function createBenchPanel(): BenchPanel {
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement('a');
     anchor.href = url;
-    anchor.download = `m0-bench-${result.tier}-${Date.now()}.json`;
+    anchor.download = `m0-bench-${result.tierAtStart}-${Date.now()}.json`;
     anchor.click();
     setTimeout(() => URL.revokeObjectURL(url), 2000);
   }

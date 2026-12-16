@@ -14,6 +14,11 @@
     <div id="app">
       <canvas id="scene-canvas"></canvas>
 
+      <div id="boot-mask" class="boot-mask" role="status" aria-live="polite">
+        <span class="boot-mask__spinner" aria-hidden="true"></span>
+        <span class="boot-mask__text">加载真实数据 · 预编译着色器…</span>
+      </div>
+
       <div id="label-layer" class="label-layer" aria-hidden="true"></div>
 
       <aside id="detail-card" class="card" hidden></aside>

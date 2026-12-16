@@ -11,7 +11,7 @@ import {
   type WaterLayer,
 } from '../assets/schema';
 import type { TerrainField } from '../assets/terrain';
-import { resolveDpr, type QualityProfile } from '../quality/quality';
+import { resolveDpr, type QualityProfile, type QualityTier } from '../quality/quality';
 import { applyCameraConstraints } from './cameraBounds';
 import { createDioramaBase, type DioramaBase } from './dioramaBase';
 import { createFacadeMaterials } from './facadeMaterial';
@@ -62,6 +62,13 @@ export interface ScreenPoint {
   visible: boolean;
 }
 
+export interface PrewarmResult {
+  /** 静默渲染的帧数（每个档位 1 帧 + 恢复档位 1 帧） */
+  frames: number;
+  elapsedMs: number;
+  tiers: QualityTier[];
+}
+
 export interface SceneBundle {
   renderer: THREE.WebGLRenderer;
   scene: THREE.Scene;
@@ -79,6 +86,11 @@ export interface SceneBundle {
   setRoads(items: readonly RoadFeature[]): void;
   setWater(water: WaterLayer): void;
   applyQuality(profile: QualityProfile): void;
+  /**
+   * 冷启动预热：逐个档位 applyQuality → 编译着色器 → 静默渲染一帧，
+   * 把首帧编译、阴影贴图分配、DPR 缓冲重建全部提前到采集之前。
+   */
+  prewarm(profiles: readonly QualityProfile[]): Promise<PrewarmResult>;
   /** 场景坐标（x=东，z=南）处的地形高程 */
   heightAt(x: number, z: number): number;
   /** 镜头平移聚焦到指定 ENU 坐标，缩放层级不变 */
@@ -566,17 +578,28 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
     }
   }
 
+  /**
+   * 阴影贴图按尺寸缓存：切档只换 render target 引用，不重新分配显存。
+   * 三种尺寸在预热阶段各自渲染一帧建好，真机切档不会再出现 500ms 的分配尖峰。
+   */
+  const shadowMapCache = new Map<number, NonNullable<THREE.LightShadow['map']>>();
+
+  function setShadowMapSize(size: number): void {
+    const currentSize = sun.shadow.mapSize.x;
+    if (currentSize !== size) {
+      if (sun.shadow.map) shadowMapCache.set(currentSize, sun.shadow.map);
+      sun.shadow.mapSize.set(size, size);
+      sun.shadow.map = shadowMapCache.get(size) ?? null;
+    }
+    renderer.shadowMap.needsUpdate = true;
+  }
+
   function applyQuality(profile: QualityProfile): void {
     currentProfile = profile;
     renderer.setPixelRatio(resolveDpr(profile.tier, globalThis.devicePixelRatio));
 
     sun.castShadow = profile.shadowEnabled;
-    if (sun.shadow.mapSize.x !== profile.shadowMapSize) {
-      sun.shadow.mapSize.set(profile.shadowMapSize, profile.shadowMapSize);
-      sun.shadow.map?.dispose();
-      sun.shadow.map = null;
-      renderer.shadowMap.needsUpdate = true;
-    }
+    setShadowMapSize(profile.shadowMapSize);
     sun.shadow.radius = profile.shadowRadius;
 
     // 窗格：high/mid 用程序化窗格，low 退化成顶点色 + 单层暗窗带（不重编译 shader）
@@ -593,6 +616,33 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
     terrainLod?.forceLevel(profile.tier === 'low' ? 'far' : null);
     resize();
     markShadowDirty();
+  }
+
+  /**
+   * 冷启动预热：每个档位各走一遍 applyQuality → compileAsync → 静默渲染一帧。
+   * 作用是让首帧编译尖峰、阴影贴图分配、DPR 缓冲重建都发生在采集之前：
+   * 真机 run1 的首帧 966ms 就是这堆一次性开销挤在第一个采集帧里。
+   */
+  async function prewarm(profiles: readonly QualityProfile[]): Promise<PrewarmResult> {
+    const startedAt = performance.now();
+    const restore = currentProfile;
+
+    for (const profile of profiles) {
+      applyQuality(profile);
+      // KHR_parallel_shader_compile 可用时 compileAsync 会等到链接完成再 resolve
+      await renderer.compileAsync(scene, camera);
+      render();
+    }
+
+    if (restore) applyQuality(restore);
+    await renderer.compileAsync(scene, camera);
+    render();
+
+    return {
+      frames: profiles.length + 1,
+      elapsedMs: Math.round((performance.now() - startedAt) * 10) / 10,
+      tiers: profiles.map((profile) => profile.tier),
+    };
   }
 
   /* ----------------------- 相机边界 / 聚焦 / 投影 ----------------------- */
@@ -773,6 +823,8 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
     disposeObject(staticLines);
     boxGeometry.dispose();
     for (const material of buildingMaterials) material.dispose();
+    for (const map of shadowMapCache.values()) map.dispose();
+    shadowMapCache.clear();
     parkMaterial.dispose();
     staticLineMaterial.dispose();
     renderer.dispose();
@@ -791,6 +843,7 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
     },
     getTerrainStats: () => terrainStats,
     setBuildings,
+    prewarm,
     setParks(items) {
       parksData = items;
       rebuildParks();
