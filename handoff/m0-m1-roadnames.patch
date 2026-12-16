@@ -1,0 +1,1952 @@
+diff --git a/README.md b/README.md
+index 72c6e53..816ce37 100644
+--- a/README.md
++++ b/README.md
+@@ -49,6 +49,9 @@ npm run assets:build -- --src /path/to/m0-4km
+ ├── src/
+ │   ├── app.ts                     装配：加载资产、渲染循环、档位切换、性能基线
+ │   ├── scene/createScene.ts       相机/光照/阴影/地形/建筑合批/矢量图层
++│   ├── scene/roadNames.ts         贴地路名纯逻辑：选路/方向角/优先级/图集 UV/贴地几何
++│   ├── scene/roadNameAtlas.ts     启动期 canvas 烘焙 2048×768 图集 + 会话缓存
++│   ├── scene/roadNameLayer.ts     贴地路名图层：1 个合并网格 / 1 个 draw call
+ │   ├── assets/schema.ts           二进制与 manifest schema
+ │   ├── assets/readers.ts          建筑 32B + DEM2 uint16 解析
+ │   ├── assets/terrain.ts          瓦片拼合、双线性高程采样、三角网格生成
+@@ -69,20 +72,22 @@ npm run assets:build -- --src /path/to/m0-4km
+ - 地形：8×8 块 500m 瓦片拼成 4km × 4km 网格（近档 33×33 → 129×129 节点，远档 17×17 → 65×65）。
+ - 建筑：1800 栋按「原型 × 冷暖」**合批成 6 个 `InstancedMesh`** + 1 个地标材质，底部按地形高程落地；每栋带 `aBaseY`（裙房从本栋地面起算）与实例色调微差。
+ - 图层：公园（合并多边形 1 个 draw call）、水面（1 个）、道路 + 拱桥 + 水岸线合并成 1 个顶点色线图层，全部按地形高程重铺。
++- 路名（M1 第二批）：140 条带名记录去重成 57 个名称，剔除 2 个桥名（由 POI 卡承担）后烘焙 **55 条**，启动期用 canvas 烘焙成 **2048×768 图集（实测 PNG 233KB）+ 1 个合并网格 = 1 个 draw call**；文字沿道路方向角旋转、逐顶点贴地形抬高 1.6m，单屏 ≤60 / 总量 ≤200，按等级权重 → 距离排序、屏幕 AABB 重叠时丢低优先级；相机像素/米 < 0.6 全隐、> 0.85 全显。DOM 标签层不再出现道路名，只保留 POI / 公园 / 桥梁 / 片区，开关标签层不影响路名。
+ - 交互（M1）：13 个 POI（神农城 + 10 个程序化公园 + 2 座有名字的桥），近层标签开卡、远层只聚焦；canvas 点击走「500m 瓦片 AABB 粗筛 → InstancedMesh raycast」，命中建筑用 instanceColor 提亮，普通建筑开通用卡；POI 卡打开时 600ms 缓动飞到目标点。
+ - 阴影：单张 500m 阴影贴图按需重绘（阴影中心移动 ≥ 1 texel 或几何/档位变化才更新），静止时整帧复用。
+ - 不做：水面反射、后处理、移动端适配。
+ 
+ ## 5. 质量档位
+ 
+-| tier | DPR 上限 | 阴影贴图 | 阴影 | 标签上限 | DEM | 建筑实例上限 |
++| tier | DPR 上限 | 阴影贴图 | 阴影 | DOM 标签上限 | DEM | 建筑实例上限 |
+ | --- | --- | --- | --- | --- | --- | --- |
+-| high | 2 | 2048² | PCFSoft | 120 | 33×33 | 1800 |
+-| mid | 1.5 | 1024² | PCFSoft | 48 | 33×33 | 1200 |
+-| low | 1 | 512² | 关闭 | 12 | 17×17 | 600 |
++| high | 2 | 2048² | PCFSoft | 32 | 33×33 | 1800 |
++| mid | 1.5 | 1024² | PCFSoft | 32 | 33×33 | 1200 |
++| low | 1 | 512² | 关闭 | 16 | 17×17 | 600 |
+ 
+ - 读取入口优先级：`?quality=high|mid|low` > `localStorage` > 设备探测。
+ - 切换即时生效：DPR、阴影贴图、建筑实例上限、DEM 档位（地形与所有图层按新地形高程重建）。
++- **贴地路名不随档位变化**：三档共用同一份图集与几何，切档只改顶点 alpha，不重建、不改变路名总量。
+ - 触发方式：HUD 按钮、URL 参数、`window.__PERF_API__.setQuality('low')`。
+ 
+ ## 6. 坐标系统
+@@ -133,6 +138,8 @@ npm run assets:build -- --src /path/to/m0-4km
+ 
+ **manifest.json**：`dataset`（原点、DEM 参数、高程范围）、`terrain.tiles`（128 条瓦片元信息）、`assets`（每个文件的 bytes + sha256）、`totals`（文件数、总字节、2MB 预算）。构建脚本会回读校验每个文件的字节数与 sha256。
+ 
++**资产体积与瓦片流式（M1 结论：不做）**：4×4 全套 132 个文件共 **282,116B（≈275.5KiB）**，manifest 的 2MB 预算只用了 13.5%；近档 DEM 单瓦片 **2210B**、远档 **610B**，距「单瓦片 120KB」上限差两个数量级。因此本轮仍然一次拉全量资产，**不引入瓦片流式加载**；等 M2 扩到多城市（城市数 ×N、单城资产量接近 120KB/瓦片）再按相机距离做瓦片调度。当前这套资产的瓶颈在 draw call 与几何量，不在网络。
++
+ ## 8. 性能基线
+ 
+ 60 秒滚动窗口：帧时间 P50/P95/Max、>100ms 卡顿帧数、draw call、三角形数、首屏可交互时间。
+@@ -143,11 +150,13 @@ npm run assets:build -- --src /path/to/m0-4km
+ 
+ | tier | draw call（静止帧） | 三角形（静止帧） | 建筑实例 |
+ | --- | --- | --- | --- |
+-| high | 15–16 | 60k（移动/阴影重绘帧 82k） | 1800 |
+-| mid | 16 | 53k（峰值 68k） | 1200 |
+-| low | 15 | 41k | 600 |
++| high | 18 | 59k（移动/阴影重绘帧 82k） | 1800 |
++| mid | 18 | 52k（峰值 68k） | 1200 |
++| low | 17 | 42k | 600 |
++
++贴地路名固定贡献 1 个 draw call（合并网格 + 单张图集），三档不变；相比 M1 第一批（high 16 / mid 16 / low 15）每个档位 +1。
+ 
+-软件光栅下 P95 帧时间约 2s，**不代表目标机**；真实 GPU 上这一规模的 draw call 与三角形量属于轻负载。冒烟结果落盘 `test-results/perf-report.json` 与 `smoke-scene.png`。
++软件光栅下 P95 帧时间约 2s，**不代表目标机**；真实 GPU 上这一规模的 draw call 与三角形量属于轻负载。冒烟结果落盘 `test-results/perf-report.json`、`smoke-scene.png`、贴地路名截图 `m1-roadnames.png` / `m1-roadnames-zoom.png`（同图归档在 `handoff/`，便于前后对比）。
+ 
+ ### 基准模式 `?bench=1`
+ 
+@@ -185,8 +194,8 @@ http://127.0.0.1:5173/?bench=1&tier=high&seconds=60
+ ## 9. 测试
+ 
+ ```bash
+-npm test        # 173 个单测
+-npm run smoke   # Chromium：5 个用例（拖拽/切档、标签/卡片/边界、基准短跑、手动切档事件、3D 拾取闭环）
++npm test        # 191 个单测
++npm run smoke   # Chromium：5 个用例（拖拽/切档、标签/路名/卡片/边界、基准短跑、手动切档事件、3D 拾取闭环）
+ ```
+ 
+ - `src/geo/enu.test.ts`：ENU 正反算、往返 < 1cm、EPSG:3857 反例。
+@@ -202,13 +211,15 @@ npm run smoke   # Chromium：5 个用例（拖拽/切档、标签/卡片/边界
+ - `src/perf/tierEvents.test.ts`：手动切档与看门狗降档都落事件，`source` / `windowP95` 字段正确。
+ - `src/perf/watchdog.test.ts`：滚动窗口、连续 3 窗口降档、只降不升、low 地板、reset。
+ - `src/perf/budget.test.ts`：draw call ≤30、high/mid ≤500k、low ≤150k、资产 ≤1MB。
+-- `src/ui/labels.test.ts`：分层、权重分桶、AABB 剔除、POI 详情标签、桥梁与公园排序。
+-- `tests/smoke.spec.ts`：真实资产加载、draw call < 30、1800 栋、两档 DEM 各 64 块、标签/开卡/相机边界、远层只聚焦、3D 点建筑高亮（拾取 ≤8ms）、点 POI 开卡、飞到 POI 终点误差 ≤5m、普通建筑卡字段、连续 20 次切换、基准短跑字段齐全、运行中手动切档写入 `downgrades`、无 console error。
++- `src/ui/labels.test.ts`：分层、权重分桶、AABB 剔除、POI 详情标签、桥梁与公园排序、DOM 标签不含道路名（road=0）、low 档上限 16。
++- `src/scene/roadNames.test.ts`：道路方向角翻转、按长度取折线中点、同名取最长、总量截断 200、单屏 60 与 AABB 重叠剔除、缩放淡入淡出区间、图集货架打包确定性 / UV 翻转 / 超限报错、贴地几何顶点（lift=1.6m）与索引数。
++- `tests/smoke.spec.ts`：真实资产加载、draw call < 30、1800 栋、两档 DEM 各 64 块、标签/开卡/相机边界、远层只聚焦、贴地路名 1 draw call / 单屏 ≤60 / 总量 ≤200 / 图集 ≤300KB、标签层开关不影响路名、切档后路名不变、远层路名淡出为 0、3D 点建筑高亮（拾取 ≤8ms）、点 POI 开卡、飞到 POI 终点误差 ≤5m、普通建筑卡字段、连续 20 次切换、基准短跑字段齐全、运行中手动切档写入 `downgrades`、无 console error。
+ 
+ ## 10. 下一步
+ 
+-1. 近档 33×33 的地形目前只在 high/mid 使用，可加按相机距离的瓦片流式加载，避免一次加载 128 块。
+-2. 建筑几何仍是盒体（procedural 用 w/d/rotation，OSM 用 AABB），后续接真实轮廓 + LOD + 材质分桶。
+-3. 道路目前在高度图上抬 0.7m 画线，后续可做路宽挤出与交叉口处理。
+-4. POI 先覆盖 13 个数据内地点（其中 9 个 120m 内有建筑、可 3D 拾取）；补真实公园 / 桥梁资料前不写入史实，只保留数据来源说明。
+-5. 数据侧：`server` 端缓存与 gzip/brotli，manifest 版本号变更时整体失效重拉。
++1. 瓦片流式：M1 实测 4×4 全套 282KB、单瓦片最坏 2210B，远低于 120KB/瓦片预算，**本轮不做**；M2 多城市数据量上来后再按相机距离调度。
++2. 贴地路名现在是 32m 世界字高、单色无描边；后续可补屏幕空间最小字号与沿路曲线的逐字弯曲（描边会突破 300KB 图集预算，需要换 SDF 或分块图集）。
++3. 建筑几何仍是盒体（procedural 用 w/d/rotation，OSM 用 AABB），后续接真实轮廓 + LOD + 材质分桶。
++4. 道路目前在高度图上抬 0.7m 画线，后续可做路宽挤出与交叉口处理。
++5. POI 先覆盖 13 个数据内地点（其中 9 个 120m 内有建筑、可 3D 拾取）；补真实公园 / 桥梁资料前不写入史实，只保留数据来源说明。
++6. 数据侧：`server` 端缓存与 gzip/brotli，manifest 版本号变更时整体失效重拉。
+diff --git a/index.html b/index.html
+index 2182da8..3c12fbd 100644
+--- a/index.html
++++ b/index.html
+@@ -51,6 +51,9 @@
+         >
+           建筑高亮：开
+         </button>
++        <button type="button" id="label-toggle" class="hud__reset" aria-pressed="true">
++          标签层：开
++        </button>
+ 
+         <p id="hud-status" class="hud__status">初始化中…</p>
+       </aside>
+diff --git a/src/app.ts b/src/app.ts
+index b39b51f..699117c 100644
+--- a/src/app.ts
++++ b/src/app.ts
+@@ -160,6 +160,13 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
+   const poisById = new Map(pois.map((poi) => [poi.id, poi]));
+   const poiByBuildingId = buildPoiBuildingMap(pois);
+ 
++  // 路名烘焙：57 个唯一名称剔除 2 个桥名后烘焙 55 条 → 2048 图集 → 1 个合并网格
++  const roadNameStats = await sceneBundle.setRoadNames(
++    loaded.roads.items,
++    pois.map((poi) => poi.titleZh),
++  );
++  console.info('[road-names]', roadNameStats);
++
+   const labelRoot = document.querySelector<HTMLElement>('#label-layer');
+   const cardRoot = document.querySelector<HTMLElement>('#detail-card');
+   if (!labelRoot || !cardRoot) throw new Error('缺少标签层或详情卡容器');
+@@ -471,6 +478,10 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
+       sceneBundle.setHighlightEnabled(!sceneBundle.isHighlightEnabled());
+       hud.update(getSnapshot());
+     },
++    onToggleLabels: () => {
++      labels.setVisible(!labels.isVisible());
++      hud.update(getSnapshot());
++    },
+   });
+ 
+   // 单一入口：按钮 / URL / 存储 / 脚本 API 都从这里重新应用档位
+@@ -538,6 +549,7 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
+       renderedBuildings: sceneBundle.getRenderedBuildingCount(),
+       assets: assetSummary,
+       labels: labels.getStats(),
++      roadNames: sceneBundle.getRoadNameStats(),
+       lod: { ...sceneBundle.getTerrainStats(), buildingLevel: sceneBundle.getBuildingLod() },
+       camera: {
+         x: cameraState.x,
+@@ -667,6 +679,17 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
+     pickBuildingAt(clientX: number, clientY: number): number | null {
+       return sceneBundle.pickBuilding(clientX, clientY);
+     },
++    setLabelsVisible(visible: boolean): boolean {
++      labels.setVisible(visible);
++      hud.update(getSnapshot());
++      return labels.isVisible();
++    },
++    isLabelsVisible(): boolean {
++      return labels.isVisible();
++    },
++    getRoadNames() {
++      return sceneBundle.getRoadNameLabels();
++    },
+     getPois() {
+       return pois.map((poi) => ({
+         id: poi.id,
+diff --git a/src/perf/api.ts b/src/perf/api.ts
+index fb4eb6a..aef5e19 100644
+--- a/src/perf/api.ts
++++ b/src/perf/api.ts
+@@ -1,5 +1,6 @@
+ import type { AssetSummary, BuildingRecord, DemLevel } from '../assets/schema';
+ import type { QualityProfile, QualityTier } from '../quality/quality';
++import type { RoadNameStats } from '../scene/createScene';
+ import type { TerrainLodStats } from '../scene/terrainLodMesh';
+ import type { LabelStats } from '../ui/labels';
+ import type { BenchResult } from './bench';
+@@ -64,6 +65,8 @@ export interface PerfSnapshot extends PerfReport {
+   renderedBuildings: number;
+   assets: AssetSummary;
+   labels: LabelStats;
++  /** 贴地路名：1 个合并网格 + 2048 图集 */
++  roadNames: RoadNameStats;
+   lod: TerrainLodStats & { buildingLevel: DemLevel };
+   camera: CameraSnapshot;
+   card: {
+@@ -99,6 +102,18 @@ export interface PerfApi {
+   pickAt(clientX: number, clientY: number): number | null;
+   /** 只做拾取、不改卡片 / 高亮，供冒烟定位可点击像素 */
+   pickBuildingAt(clientX: number, clientY: number): number | null;
++  /** DOM 标签层开关（贴地路名不受影响） */
++  setLabelsVisible(visible: boolean): boolean;
++  isLabelsVisible(): boolean;
++  /** QA：贴地路名清单（含方向角） */
++  getRoadNames(): {
++    id: string;
++    name: string;
++    east: number;
++    north: number;
++    angle: number;
++    weight: number;
++  }[];
+   /** POI 轻量信息（含关联建筑下标） */
+   getPois(): PoiInfo[];
+   getBuildingRecord(buildingId: number): BuildingRecord | null;
+diff --git a/src/scene/createScene.ts b/src/scene/createScene.ts
+index e4e5c55..fa270a4 100644
+--- a/src/scene/createScene.ts
++++ b/src/scene/createScene.ts
+@@ -25,6 +25,9 @@ import {
+   screenToNdc,
+   type PickTile,
+ } from './picking';
++import { loadOrBuildRoadNameAtlas } from './roadNameAtlas';
++import { RoadNameLayer, type RoadNameLayerStats } from './roadNameLayer';
++import { selectRoadNameLabels } from './roadNames';
+ import { snapShadowCenter } from './shadowSnap';
+ import { createTerrainMaterial, type TerrainMaterial } from './terrainMaterial';
+ import { createTerrainLodMesh, type TerrainLodMesh, type TerrainLodStats } from './terrainLodMesh';
+@@ -87,6 +90,30 @@ export interface FlightState {
+   lastErrorM: number | null;
+ }
+ 
++/** 贴地路名统计：合并网格 1 个 draw call + 图集体积 */
++export interface RoadNameStats extends RoadNameLayerStats {
++  atlasWidth: number;
++  atlasHeight: number;
++  atlasBytes: number;
++  atlasBuildMs: number;
++  atlasCached: boolean;
++}
++
++const EMPTY_ROAD_NAME_STATS: RoadNameStats = {
++  total: 0,
++  visible: 0,
++  meshes: 0,
++  drawCalls: 0,
++  vertexCount: 0,
++  triangleCount: 0,
++  visibleIds: [],
++  atlasWidth: 0,
++  atlasHeight: 0,
++  atlasBytes: 0,
++  atlasBuildMs: 0,
++  atlasCached: false,
++};
++
+ export interface SceneBundle {
+   renderer: THREE.WebGLRenderer;
+   scene: THREE.Scene;
+@@ -119,6 +146,14 @@ export interface SceneBundle {
+   getFlightState(): FlightState;
+   setParks(items: readonly ParkFeature[]): void;
+   setRoads(items: readonly RoadFeature[]): void;
++  /** 启动期烘焙贴地路名（2048 图集 + 1 个合并网格），与 DOM 标签完全解耦 */
++  setRoadNames(
++    roads: readonly RoadFeature[],
++    excludeNames?: readonly string[],
++  ): Promise<RoadNameStats>;
++  getRoadNameStats(): RoadNameStats;
++  /** 当前烘焙的路名清单（只读） */
++  getRoadNameLabels(): { id: string; name: string; east: number; north: number; angle: number; weight: number }[];
+   setWater(water: WaterLayer): void;
+   applyQuality(profile: QualityProfile): void;
+   /**
+@@ -259,6 +294,78 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
+   let waterMesh: THREE.Mesh | null = null;
+   let staticLines: THREE.LineSegments | null = null;
+ 
++  /* --------------------------- 贴地路名 --------------------------- */
++
++  let roadNameLayer: RoadNameLayer | null = null;
++  let roadNameLabels: { id: string; name: string; east: number; north: number; angle: number; weight: number }[] = [];
++  let roadNameAtlasInfo = {
++    width: 0,
++    height: 0,
++    bytes: 0,
++    buildMs: 0,
++    cached: false,
++  };
++
++  /**
++   * 启动期一次性烘焙：57 个唯一路名剔除桥名后 55 条 → 2048 图集 → 1 个合并网格。
++   * 之后缩放 / 切档 / 开关 DOM 标签都只影响顶点 alpha，不重建几何。
++   */
++  async function setRoadNames(
++    roads: readonly RoadFeature[],
++    excludeNames: readonly string[] = [],
++  ): Promise<RoadNameStats> {
++    if (roadNameLayer) {
++      scene.remove(roadNameLayer.mesh);
++      roadNameLayer.dispose();
++      roadNameLayer = null;
++    }
++    roadNameAtlasInfo = { width: 0, height: 0, bytes: 0, buildMs: 0, cached: false };
++
++    const labels = selectRoadNameLabels(roads, { excludeNames });
++    if (labels.length === 0) return { ...EMPTY_ROAD_NAME_STATS };
++
++    const atlas = await loadOrBuildRoadNameAtlas(
++      labels.map((label) => ({ id: label.id, text: label.name })),
++    );
++    roadNameAtlasInfo = {
++      width: atlas.width,
++      height: atlas.height,
++      bytes: atlas.bytes,
++      buildMs: atlas.buildMs,
++      cached: atlas.cached,
++    };
++
++    roadNameLayer = new RoadNameLayer({
++      labels,
++      atlas,
++      heightAt,
++      project: (east, north, height) => projectToScreen(east, north, height),
++    });
++    roadNameLabels = labels.map((label) => ({
++      id: label.id,
++      name: label.name,
++      east: label.east,
++      north: label.north,
++      angle: label.angle,
++      weight: label.weight,
++    }));
++    scene.add(roadNameLayer.mesh);
++    return getRoadNameStats();
++  }
++
++  function getRoadNameStats(): RoadNameStats {
++    const base = roadNameLayer?.getStats();
++    if (!base) return { ...EMPTY_ROAD_NAME_STATS };
++    return {
++      ...base,
++      atlasWidth: roadNameAtlasInfo.width,
++      atlasHeight: roadNameAtlasInfo.height,
++      atlasBytes: roadNameAtlasInfo.bytes,
++      atlasBuildMs: roadNameAtlasInfo.buildMs,
++      atlasCached: roadNameAtlasInfo.cached,
++    };
++  }
++
+   let parksData: readonly ParkFeature[] = [];
+   let roadsData: readonly RoadFeature[] = [];
+   let waterData: WaterLayer | null = null;
+@@ -1052,6 +1159,16 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
+       stepFocus();
+     }
+     lastClamp = applyCameraConstraints(camera.position, controls.target, heightAt);
++    if (roadNameLayer) {
++      const cameraState = getCameraState();
++      roadNameLayer.update({
++        width: cameraState.width,
++        height: cameraState.height,
++        pixelsPerMeter: cameraState.pixelsPerMeter,
++        cameraEast: cameraState.x,
++        cameraNorth: -cameraState.z,
++      });
++    }
+     updateShadowCamera();
+     if (terrainLod) terrainStats = terrainLod.update(camera.position);
+     if (waterMaterial) waterMaterial.uniforms.uTime.value = performance.now() * 0.001;
+@@ -1061,6 +1178,11 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
+   function dispose(): void {
+     controls.dispose();
+     disposeBuildings();
++    if (roadNameLayer) {
++      scene.remove(roadNameLayer.mesh);
++      roadNameLayer.dispose();
++      roadNameLayer = null;
++    }
+     terrainLod?.dispose();
+     terrainLod = null;
+     diorama?.dispose();
+@@ -1119,6 +1241,9 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
+       parksData = items;
+       rebuildParks();
+     },
++    setRoadNames,
++    getRoadNameStats,
++    getRoadNameLabels: () => roadNameLabels,
+     setRoads(items) {
+       roadsData = items;
+       rebuildStaticLines();
+diff --git a/src/scene/roadNameAtlas.ts b/src/scene/roadNameAtlas.ts
+new file mode 100644
+index 0000000..14abef2
+--- /dev/null
++++ b/src/scene/roadNameAtlas.ts
+@@ -0,0 +1,224 @@
++import * as THREE from 'three';
++import {
++  ROAD_NAME_ATLAS_HEIGHT,
++  ROAD_NAME_ATLAS_WIDTH,
++  ROAD_NAME_FONT_PX,
++  packAtlasSlots,
++  type AtlasSlot,
++} from './roadNames';
++
++/**
++ * 路名图集的启动期烘焙。
++ *
++ * 2048×768 单张 RGBA 图集（55 个名称实际用到约 700px 高），所有路名一次画完；
++ * 布局由 packAtlasSlots 决定，同样的名称 + 字体永远得到同样的 UV。
++ * 图集数据（PNG dataURL + UV 槽位）按内容哈希缓存在 sessionStorage，刷新后优先复用；
++ * 内存里再按同一 key 缓存纹理对象。
++ */
++
++export interface RoadNameAtlas {
++  texture: THREE.Texture;
++  slots: Map<string, AtlasSlot>;
++  width: number;
++  height: number;
++  /** PNG 字节数（由 dataURL 反推，不含 base64 膨胀） */
++  bytes: number;
++  /** 实际占用高度，便于判断图集余量 */
++  usedHeight: number;
++  buildMs: number;
++  cached: boolean;
++}
++
++export interface RoadNameAtlasItem {
++  id: string;
++  text: string;
++}
++
++export const ROAD_NAME_FONT_FAMILY =
++  "'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Source Han Sans SC', system-ui, sans-serif";
++
++export const ROAD_NAME_FONT = `600 ${ROAD_NAME_FONT_PX}px ${ROAD_NAME_FONT_FAMILY}`;
++
++const CACHE_PREFIX = 'webgl-3d-demo:roadname-atlas:';
++const PADDING = 6;
++
++const memoryCache = new Map<string, RoadNameAtlas>();
++
++function fnv1a(text: string): string {
++  let hash = 0x811c9dc5;
++  for (let i = 0; i < text.length; i += 1) {
++    hash ^= text.charCodeAt(i);
++    hash = Math.imul(hash, 0x01000193);
++  }
++  return (hash >>> 0).toString(16).padStart(8, '0');
++}
++
++export function roadNameAtlasKey(items: readonly RoadNameAtlasItem[]): string {
++  const payload = items.map((item) => `${item.id}\u0000${item.text}`).join('\u0001');
++  return fnv1a(
++    `${ROAD_NAME_ATLAS_WIDTH}x${ROAD_NAME_ATLAS_HEIGHT}|${ROAD_NAME_FONT}|${payload}`,
++  );
++}
++
++export function estimatePngBytes(dataUrl: string): number {
++  const comma = dataUrl.indexOf(',');
++  if (comma < 0) return 0;
++  const base64 = dataUrl.slice(comma + 1);
++  return Math.ceil((base64.length * 3) / 4);
++}
++
++interface CachedAtlas {
++  slots: AtlasSlot[];
++  dataUrl: string;
++  bytes: number;
++  usedHeight: number;
++}
++
++function readCache(key: string): CachedAtlas | null {
++  try {
++    const raw = globalThis.sessionStorage?.getItem(`${CACHE_PREFIX}${key}`);
++    if (!raw) return null;
++    const parsed = JSON.parse(raw) as CachedAtlas;
++    if (!Array.isArray(parsed.slots) || typeof parsed.dataUrl !== 'string') return null;
++    return parsed;
++  } catch {
++    return null;
++  }
++}
++
++function writeCache(key: string, value: CachedAtlas): void {
++  try {
++    globalThis.sessionStorage?.setItem(`${CACHE_PREFIX}${key}`, JSON.stringify(value));
++  } catch {
++    /* 隐私模式 / 配额不足时只影响跨刷新缓存，不影响本次渲染 */
++  }
++}
++
++function slotMap(slots: readonly AtlasSlot[]): Map<string, AtlasSlot> {
++  return new Map(slots.map((slot) => [slot.id, slot]));
++}
++
++function decodeImage(dataUrl: string): Promise<HTMLImageElement> {
++  return new Promise((resolve, reject) => {
++    const image = new Image();
++    image.onload = () => resolve(image);
++    image.onerror = () => reject(new Error('路名图集 PNG 解码失败'));
++    image.src = dataUrl;
++  });
++}
++
++function makeTexture(source: HTMLCanvasElement | HTMLImageElement): THREE.Texture {
++  const texture = new THREE.Texture(source as unknown as HTMLCanvasElement);
++  texture.colorSpace = THREE.SRGBColorSpace;
++  texture.anisotropy = 16;
++  texture.minFilter = THREE.LinearMipmapLinearFilter;
++  texture.magFilter = THREE.LinearFilter;
++  texture.wrapS = THREE.ClampToEdgeWrapping;
++  texture.wrapT = THREE.ClampToEdgeWrapping;
++  texture.needsUpdate = true;
++  return texture;
++}
++
++function bakeAtlas(items: readonly RoadNameAtlasItem[]): {
++  canvas: HTMLCanvasElement;
++  slots: AtlasSlot[];
++  dataUrl: string;
++  bytes: number;
++  usedHeight: number;
++} {
++  const canvas = document.createElement('canvas');
++  canvas.width = ROAD_NAME_ATLAS_WIDTH;
++  canvas.height = ROAD_NAME_ATLAS_HEIGHT;
++  const ctx = canvas.getContext('2d');
++  if (!ctx) throw new Error('路名图集：无法创建 2D canvas');
++
++  ctx.clearRect(0, 0, canvas.width, canvas.height);
++  ctx.font = ROAD_NAME_FONT;
++  ctx.textBaseline = 'top';
++  ctx.textAlign = 'left';
++
++  // 先量宽高，再交给纯函数做确定性打包
++  const measured = items.map((item) => {
++    const metrics = ctx.measureText(item.text);
++    return {
++      id: item.id,
++      width: Math.max(1, Math.ceil(metrics.width)),
++      height: Math.ceil(ROAD_NAME_FONT_PX * 1.2),
++    };
++  });
++  const layout = packAtlasSlots(
++    measured,
++    ROAD_NAME_ATLAS_WIDTH,
++    ROAD_NAME_ATLAS_HEIGHT,
++    PADDING,
++  );
++  const slots = slotMap(layout.slots);
++
++  // 深色字直接压在地形上：2048×768 实测 PNG 约 233KB；加白描边会涨到 450KB+，
++  // 超出 300KB 预算，所以这里只用单色填充。
++  ctx.fillStyle = '#1f2428';
++  for (const item of items) {
++    const slot = slots.get(item.id);
++    if (!slot) continue;
++    ctx.fillText(item.text, slot.x, slot.y);
++  }
++
++  const dataUrl = canvas.toDataURL('image/png');
++  return {
++    canvas,
++    slots: layout.slots,
++    dataUrl,
++    bytes: estimatePngBytes(dataUrl),
++    usedHeight: layout.usedHeight,
++  };
++}
++
++/**
++ * 优先读内存缓存 → sessionStorage 缓存 → 现场 canvas 烘焙。
++ * 失败时也不会阻塞场景：调用方捕获后跳过路名图层。
++ */
++export async function loadOrBuildRoadNameAtlas(
++  items: readonly RoadNameAtlasItem[],
++): Promise<RoadNameAtlas> {
++  const key = roadNameAtlasKey(items);
++  const memory = memoryCache.get(key);
++  if (memory) return { ...memory, cached: true };
++
++  const startedAt = performance.now();
++  const cached = readCache(key);
++  if (cached) {
++    const image = await decodeImage(cached.dataUrl);
++    const atlas: RoadNameAtlas = {
++      texture: makeTexture(image),
++      slots: slotMap(cached.slots),
++      width: ROAD_NAME_ATLAS_WIDTH,
++      height: ROAD_NAME_ATLAS_HEIGHT,
++      bytes: cached.bytes,
++      usedHeight: cached.usedHeight,
++      buildMs: Math.round((performance.now() - startedAt) * 10) / 10,
++      cached: true,
++    };
++    memoryCache.set(key, atlas);
++    return atlas;
++  }
++
++  const baked = bakeAtlas(items);
++  writeCache(key, {
++    slots: baked.slots,
++    dataUrl: baked.dataUrl,
++    bytes: baked.bytes,
++    usedHeight: baked.usedHeight,
++  });
++  const atlas: RoadNameAtlas = {
++    texture: makeTexture(baked.canvas),
++    slots: slotMap(baked.slots),
++    width: ROAD_NAME_ATLAS_WIDTH,
++    height: ROAD_NAME_ATLAS_HEIGHT,
++    bytes: baked.bytes,
++    usedHeight: baked.usedHeight,
++    buildMs: Math.round((performance.now() - startedAt) * 10) / 10,
++    cached: false,
++  };
++  memoryCache.set(key, atlas);
++  return atlas;
++}
+diff --git a/src/scene/roadNameLayer.ts b/src/scene/roadNameLayer.ts
+new file mode 100644
+index 0000000..c030ef5
+--- /dev/null
++++ b/src/scene/roadNameLayer.ts
+@@ -0,0 +1,188 @@
++import * as THREE from 'three';
++import type { RoadNameAtlas } from './roadNameAtlas';
++import {
++  ROAD_NAME_HEIGHT_M,
++  ROAD_NAME_LIFT_M,
++  ROAD_NAME_SCREEN_CAP,
++  buildRoadNameGeometry,
++  rankRoadNames,
++  roadNameAlpha,
++  roadNameWorldSize,
++  type ProjectedRoadName,
++  type RoadNameLabel,
++} from './roadNames';
++
++/**
++ * 贴地路名图层：1 个合并网格 + 1 张图集 = 1 个 draw call。
++ *
++ * 每帧只做「投影中点 → 优先级排序 / 重叠剔除 → 写顶点 alpha」，
++ * 从不重建几何、不创建 DOM，因此切档 / 缩放时不会产生额外分配。
++ */
++export interface RoadNameViewport {
++  width: number;
++  height: number;
++  pixelsPerMeter: number;
++  cameraEast: number;
++  cameraNorth: number;
++}
++
++export interface RoadNameLayerOptions {
++  labels: readonly RoadNameLabel[];
++  atlas: RoadNameAtlas;
++  /** 场景坐标（x=东，z=南）的地形高程 */
++  heightAt: (x: number, z: number) => number;
++  project: (east: number, north: number, height: number) => { x: number; y: number; visible: boolean };
++  lift?: number;
++  height?: number;
++}
++
++export interface RoadNameLayerStats {
++  total: number;
++  visible: number;
++  meshes: number;
++  /** 本帧真实提交的 draw call（合并网格固定 1） */
++  drawCalls: number;
++  vertexCount: number;
++  triangleCount: number;
++  /** 当前可见的路名 id（≤60） */
++  visibleIds: string[];
++}
++
++export class RoadNameLayer {
++  readonly mesh: THREE.Mesh;
++  private readonly labels: readonly RoadNameLabel[];
++  private readonly ranges: Map<string, { vertexStart: number; vertexCount: number }>;
++  private readonly colorAttribute: THREE.BufferAttribute;
++  /** 每个路名的世界文字宽度 = 字高 × 图集长宽比 */
++  private readonly textWidths = new Map<string, number>();
++  private readonly heightAt: (x: number, z: number) => number;
++  private readonly project: RoadNameLayerOptions['project'];
++  private readonly lift: number;
++  private readonly height: number;
++  private readonly alphas = new Map<string, number>();
++  private visibleCount = 0;
++  private visibleIds: string[] = [];
++
++  constructor(options: RoadNameLayerOptions) {
++    this.labels = options.labels;
++    this.heightAt = options.heightAt;
++    this.project = options.project;
++    this.lift = options.lift ?? ROAD_NAME_LIFT_M;
++    this.height = options.height ?? ROAD_NAME_HEIGHT_M;
++
++    for (const label of options.labels) {
++      const slot = options.atlas.slots.get(label.id);
++      if (!slot) continue;
++      const size = roadNameWorldSize(slot.width / Math.max(1, slot.height), this.height);
++      this.textWidths.set(label.id, size.width);
++    }
++
++    const built = buildRoadNameGeometry(options.labels, options.atlas.slots, options.heightAt, {
++      lift: this.lift,
++      height: this.height,
++    });
++    this.ranges = built.ranges;
++    this.colorAttribute = built.geometry.getAttribute('color') as THREE.BufferAttribute;
++
++    const material = new THREE.MeshBasicMaterial({
++      map: options.atlas.texture,
++      transparent: true,
++      // 贴地文字不参与建筑 / 地形深度遮挡：从街道视角看，文字始终压在地面之上，
++      // 否则 20m 宽的地面文字会被沿街建筑整块挡住。
++      depthTest: false,
++      depthWrite: false,
++      side: THREE.DoubleSide,
++      vertexColors: true,
++      toneMapped: false,
++      polygonOffset: true,
++      polygonOffsetFactor: -2,
++      polygonOffsetUnits: -2,
++    });
++
++    this.mesh = new THREE.Mesh(built.geometry, material);
++    this.mesh.name = 'road-names';
++    this.mesh.matrixAutoUpdate = false;
++    this.mesh.frustumCulled = false;
++  }
++
++  getStats(): RoadNameLayerStats {
++    const geometry = this.mesh.geometry;
++    return {
++      total: this.labels.length,
++      visible: this.visibleCount,
++      meshes: 1,
++      drawCalls: this.mesh.visible ? 1 : 0,
++      vertexCount: geometry.getAttribute('position').count,
++      triangleCount: geometry.index ? geometry.index.count / 3 : 0,
++      visibleIds: this.visibleIds,
++    };
++  }
++
++  update(viewport: RoadNameViewport): void {
++    const alpha = roadNameAlpha(viewport.pixelsPerMeter);
++    if (alpha <= 0) {
++      this.setAllAlpha(0);
++      this.visibleCount = 0;
++      this.visibleIds = [];
++      return;
++    }
++
++    const projected = new Map<string, ProjectedRoadName>();
++    for (const label of this.labels) {
++      const height = this.heightAt(label.east, -label.north) + this.lift;
++      const point = this.project(label.east, label.north, height);
++      projected.set(label.id, {
++        x: point.x,
++        y: point.y,
++        visible: point.visible,
++        width: (this.textWidths.get(label.id) ?? this.height) * viewport.pixelsPerMeter,
++        height: this.height * viewport.pixelsPerMeter,
++      });
++    }
++
++    const ranked = rankRoadNames(this.labels, projected, viewport, ROAD_NAME_SCREEN_CAP);
++    const visibleIds = new Set(ranked.map((label) => label.id));
++    let visible = 0;
++    for (const label of this.labels) {
++      const isVisible = visibleIds.has(label.id);
++      this.setLabelAlpha(label.id, isVisible ? alpha : 0);
++      if (isVisible) visible += 1;
++    }
++    this.visibleCount = visible;
++    this.visibleIds = ranked.map((label) => label.id);
++  }
++
++  private setLabelAlpha(id: string, value: number): void {
++    const current = this.alphas.get(id) ?? 0;
++    if (Math.abs(current - value) < 0.01) return;
++    const range = this.ranges.get(id);
++    if (!range) return;
++    this.alphas.set(id, value);
++    const colors = this.colorAttribute.array as Float32Array;
++    for (let i = 0; i < range.vertexCount; i += 1) {
++      colors[(range.vertexStart + i) * 4 + 3] = value;
++    }
++    this.colorAttribute.needsUpdate = true;
++  }
++
++  private setAllAlpha(value: number): void {
++    let changed = false;
++    const colors = this.colorAttribute.array as Float32Array;
++    for (const [id, current] of this.alphas) {
++      if (Math.abs(current - value) < 0.01) continue;
++      const range = this.ranges.get(id);
++      if (!range) continue;
++      for (let i = 0; i < range.vertexCount; i += 1) {
++        colors[(range.vertexStart + i) * 4 + 3] = value;
++      }
++      this.alphas.set(id, value);
++      changed = true;
++    }
++    if (changed) this.colorAttribute.needsUpdate = true;
++  }
++
++  dispose(): void {
++    this.mesh.geometry.dispose();
++    (this.mesh.material as THREE.Material).dispose();
++  }
++}
+diff --git a/src/scene/roadNames.test.ts b/src/scene/roadNames.test.ts
+new file mode 100644
+index 0000000..340d85f
+--- /dev/null
++++ b/src/scene/roadNames.test.ts
+@@ -0,0 +1,293 @@
++import { describe, expect, it } from 'vitest';
++import { packAtlasSlots, type AtlasSlot } from './roadNames';
++import {
++  ROAD_NAME_LIFT_M,
++  ROAD_NAME_SCREEN_CAP,
++  ROAD_NAME_TOTAL_CAP,
++  buildRoadNameGeometry,
++  rankRoadNames,
++  roadDirectionAngle,
++  roadNameAlpha,
++  samplePathMidpoint,
++  selectRoadNameLabels,
++  type AtlasItem,
++  type ProjectedRoadName,
++  type RoadNameLabel,
++} from './roadNames';
++import type { RoadFeature } from '../assets/schema';
++
++function road(name: string, cls: string, path: number[]): RoadFeature {
++  return { name, class: cls, path };
++}
++
++function label(id: string, weight: number, east: number, north = 0): RoadNameLabel {
++  return {
++    id,
++    name: id,
++    roadClass: weight >= 5 ? 'primary' : 'residential',
++    weight,
++    east,
++    north,
++    angle: 0,
++    length: 100,
++  };
++}
++
++describe('道路方向角', () => {
++  it('东西向角度为 0，反向也翻回 0（文字不倒置）', () => {
++    expect(roadDirectionAngle([0, 0, 100, 0])).toBeCloseTo(0, 12);
++    expect(roadDirectionAngle([100, 0, 0, 0])).toBeCloseTo(0, 12);
++  });
++
++  it('南北向为 ±π/2', () => {
++    expect(roadDirectionAngle([0, 0, 0, 100])).toBeCloseTo(-Math.PI / 2, 12);
++    expect(roadDirectionAngle([0, 100, 0, 0])).toBeCloseTo(Math.PI / 2, 12);
++  });
++
++  it('斜向道路为 -π/4，且角度始终落在 [-π/2, π/2]', () => {
++    expect(roadDirectionAngle([0, 0, 100, 100])).toBeCloseTo(-Math.PI / 4, 12);
++    for (const path of [
++      [0, 0, 100, 30],
++      [0, 0, -100, 40],
++      [0, 0, 20, -80],
++    ]) {
++      const angle = roadDirectionAngle(path);
++      expect(angle).toBeGreaterThanOrEqual(-Math.PI / 2);
++      expect(angle).toBeLessThanOrEqual(Math.PI / 2);
++    }
++  });
++
++  it('折线按长度取中点，而不是顶点中点', () => {
++    const midpoint = samplePathMidpoint([0, 0, 50, 0, 50, 100]);
++    expect(midpoint?.east).toBeCloseTo(50, 9);
++    expect(midpoint?.north).toBeCloseTo(25, 9);
++    expect(midpoint?.dn).toBeCloseTo(100, 9);
++  });
++});
++
++describe('路名总量与优先级', () => {
++  it('同名道路去重，取最长的一条', () => {
++    const labels = selectRoadNameLabels([
++      road('海天路', 'primary', [0, 0, 10, 0]),
++      road('海天路', 'primary', [0, 0, 1000, 0]),
++      road('天台路', 'secondary', [0, 100, 100, 100]),
++    ]);
++    expect(labels.filter((item) => item.name === '海天路')).toHaveLength(1);
++    expect(labels.find((item) => item.name === '海天路')?.east).toBeCloseTo(500, 6);
++    expect(labels).toHaveLength(2);
++  });
++
++  it('总量上限 200，按等级权重截断，低等级先丢', () => {
++    const roads: RoadFeature[] = [];
++    for (let i = 0; i < 180; i += 1) {
++      roads.push(road(`支路${i}`, 'residential', [i, 0, i + 10, 0]));
++    }
++    for (let i = 0; i < 40; i += 1) {
++      roads.push(road(`主路${i}`, 'primary', [i, 100, i + 10, 100]));
++    }
++    const labels = selectRoadNameLabels(roads);
++    expect(labels).toHaveLength(ROAD_NAME_TOTAL_CAP);
++    const primary = labels.filter((item) => item.weight === 5);
++    expect(primary).toHaveLength(40);
++    // 200 条全部是主干路 + 前 160 条支路，剩下 20 条支路被截断
++    expect(labels.filter((item) => item.weight === 0)).toHaveLength(160);
++  });
++
++  it('excludeNames 跳过与 POI 重名的道路', () => {
++    const labels = selectRoadNameLabels(
++      [road('株洲大桥', 'primary', [0, 0, 100, 0]), road('海天路', 'primary', [0, 0, 100, 0])],
++      { excludeNames: ['株洲大桥'] },
++    );
++    expect(labels.map((item) => item.name)).toEqual(['海天路']);
++  });
++});
++
++describe('单屏截断与重叠剔除', () => {
++  const viewport = { width: 1600, height: 900, cameraEast: 0, cameraNorth: 0 };
++
++  function projected(entries: { id: string; x: number; y: number }[]): Map<string, ProjectedRoadName> {
++    const map = new Map<string, ProjectedRoadName>();
++    for (const entry of entries) {
++      map.set(entry.id, { x: entry.x, y: entry.y, visible: true, width: 40, height: 12 });
++    }
++    return map;
++  }
++
++  it('最多 60 条，等级高的优先', () => {
++    const labels = Array.from({ length: 100 }, (_, index) =>
++      label(`r${index}`, index < 10 ? 5 : 3, index * 6),
++    );
++    // 网格排布，保证 40×12 的屏幕框互不重叠
++    const points = projected(
++      labels.map((item, index) => ({
++        id: item.id,
++        x: 80 + (index % 25) * 60,
++        y: 100 + Math.floor(index / 25) * 60,
++      })),
++    );
++    const ranked = rankRoadNames(labels, points, viewport);
++    expect(ranked).toHaveLength(ROAD_NAME_SCREEN_CAP);
++    expect(ranked.slice(0, 10).every((item) => item.weight === 5)).toBe(true);
++  });
++
++  it('重叠时丢低优先级，保留高等级', () => {
++    const high = label('high', 5, 0);
++    const low = label('low', 3, 1);
++    const map = projected([
++      { id: 'high', x: 400, y: 300 },
++      { id: 'low', x: 402, y: 301 },
++    ]);
++    const ranked = rankRoadNames([low, high], map, viewport);
++    expect(ranked.map((item) => item.id)).toEqual(['high']);
++  });
++
++  it('屏幕外的标签不参与排序', () => {
++    const near = label('near', 5, 0);
++    const outside = label('outside', 5, 5000);
++    const map = projected([
++      { id: 'near', x: 400, y: 300 },
++      { id: 'outside', x: 5000, y: 300 },
++    ]);
++    expect(rankRoadNames([near, outside], map, viewport).map((item) => item.id)).toEqual(['near']);
++  });
++
++  it('缩放淡入淡出：0.6 以下全隐，0.85 以上全显', () => {
++    expect(roadNameAlpha(0.4)).toBe(0);
++    expect(roadNameAlpha(0.6)).toBe(0);
++    expect(roadNameAlpha(0.725)).toBeCloseTo(0.5, 6);
++    expect(roadNameAlpha(0.85)).toBe(1);
++    expect(roadNameAlpha(1.4)).toBe(1);
++  });
++});
++
++describe('图集 UV 分配', () => {
++  const items: AtlasItem[] = [
++    { id: 'b', width: 200, height: 60 },
++    { id: 'a', width: 100, height: 60 },
++    { id: 'c', width: 300, height: 60 },
++  ];
++
++  it('同样输入永远得到同样 UV（确定性）', () => {
++    expect(packAtlasSlots(items, 512, 512, 4)).toEqual(packAtlasSlots(items, 512, 512, 4));
++  });
++
++  it('槽位互不重叠且落在图集内', () => {
++    const layout = packAtlasSlots(items, 512, 512, 4);
++    for (const slot of layout.slots) {
++      expect(slot.x).toBeGreaterThanOrEqual(0);
++      expect(slot.y).toBeGreaterThanOrEqual(0);
++      expect(slot.x + slot.width).toBeLessThanOrEqual(512);
++      expect(slot.y + slot.height).toBeLessThanOrEqual(512);
++      expect(slot.u0).toBeGreaterThanOrEqual(0);
++      expect(slot.u1).toBeLessThanOrEqual(1);
++      expect(slot.v0).toBeGreaterThan(slot.v1);
++    }
++    for (let i = 0; i < layout.slots.length; i += 1) {
++      for (let j = i + 1; j < layout.slots.length; j += 1) {
++        const a = layout.slots[i];
++        const b = layout.slots[j];
++        const overlap =
++          a.x < b.x + b.width &&
++          a.x + a.width > b.x &&
++          a.y < b.y + b.height &&
++          a.y + a.height > b.y;
++        expect(overlap).toBe(false);
++      }
++    }
++  });
++
++  it('UV 与像素坐标一一对应', () => {
++    const layout = packAtlasSlots([{ id: 'a', width: 100, height: 50 }], 512, 512, 4);
++    const slot = layout.slots[0];
++    expect(slot.u0).toBeCloseTo(slot.x / 512, 12);
++    expect(slot.u1).toBeCloseTo((slot.x + slot.width) / 512, 12);
++    expect(slot.v0).toBeCloseTo(1 - slot.y / 512, 12);
++    // flipY：图片底部 v 更小
++    expect(slot.v1).toBeCloseTo(1 - (slot.y + slot.height) / 512, 12);
++  });
++
++  it('放不下时抛错，而不是静默截断', () => {
++    expect(() => packAtlasSlots([{ id: 'huge', width: 600, height: 60 }], 512, 512)).toThrow();
++  });
++});
++
++describe('贴地几何', () => {
++  const slots = new Map<string, AtlasSlot>([
++    [
++      'a',
++      {
++        id: 'a',
++        x: 0,
++        y: 0,
++        width: 200,
++        height: 100,
++        u0: 0,
++        v0: 1,
++        u1: 0.2,
++        v1: 0.9,
++      },
++    ],
++  ]);
++
++  const labels: RoadNameLabel[] = [
++    {
++      id: 'a',
++      name: '海天路',
++      roadClass: 'primary',
++      weight: 5,
++      east: 10,
++      north: 20,
++      angle: 0,
++      length: 100,
++    },
++  ];
++
++  it('每个顶点都落在地形上方固定距离，不悬浮也不裁断', () => {
++    const heightAt = (x: number, z: number): number => 55 + x * 0.01 + z * 0.02;
++    const built = buildRoadNameGeometry(labels, slots, heightAt, { segments: 4 });
++    const position = built.geometry.getAttribute('position');
++    for (let i = 0; i < position.count; i += 1) {
++      const x = position.getX(i);
++      const y = position.getY(i);
++      const z = position.getZ(i);
++      expect(y - heightAt(x, z)).toBeCloseTo(ROAD_NAME_LIFT_M, 5);
++    }
++    // 4 段 → 5×2 = 10 个顶点、8 个三角形
++    expect(position.count).toBe(10);
++    expect(built.triangleCount).toBe(8);
++    expect(built.vertexCount).toBe(10);
++  });
++
++  it('文字沿道路方向铺开，横向宽度由图集长宽比决定', () => {
++    const built = buildRoadNameGeometry(labels, slots, () => 0, {
++      segments: 2,
++      height: 4,
++      lift: 1,
++    });
++    const position = built.geometry.getAttribute('position');
++    let minX = Number.POSITIVE_INFINITY;
++    let maxX = Number.NEGATIVE_INFINITY;
++    let minZ = Number.POSITIVE_INFINITY;
++    let maxZ = Number.NEGATIVE_INFINITY;
++    for (let i = 0; i < position.count; i += 1) {
++      minX = Math.min(minX, position.getX(i));
++      maxX = Math.max(maxX, position.getX(i));
++      minZ = Math.min(minZ, position.getZ(i));
++      maxZ = Math.max(maxZ, position.getZ(i));
++    }
++    // aspect = 2 → 世界宽度 8m；横向 4m
++    expect(maxX - minX).toBeCloseTo(8, 6);
++    expect(maxZ - minZ).toBeCloseTo(4, 6);
++    // 中点对齐 (east, -north)
++    expect((minX + maxX) / 2).toBeCloseTo(10, 6);
++    expect((minZ + maxZ) / 2).toBeCloseTo(-20, 6);
++  });
++
++  it('alpha 初始为 0，顶点范围覆盖每条路名', () => {
++    const built = buildRoadNameGeometry(labels, slots, () => 0);
++    const color = built.geometry.getAttribute('color');
++    expect(color.itemSize).toBe(4);
++    for (let i = 0; i < color.count; i += 1) expect(color.getW(i)).toBe(0);
++    expect(built.ranges.get('a')).toEqual({ vertexStart: 0, vertexCount: 10 });
++  });
++});
+diff --git a/src/scene/roadNames.ts b/src/scene/roadNames.ts
+new file mode 100644
+index 0000000..57dbe9b
+--- /dev/null
++++ b/src/scene/roadNames.ts
+@@ -0,0 +1,472 @@
++import * as THREE from 'three';
++import type { RoadFeature } from '../assets/schema';
++
++/**
++ * 贴地路名（M1 第二批）的纯逻辑：选路、方向角、优先级、图集 UV 与几何顶点。
++ *
++ * 为什么从 DOM 标签搬走：道路有 140 条带名记录 / 57 个唯一名称，DOM 胶囊必须
++ * 逐帧投影 + 碰撞，近层同屏 10 条以上就开始互相遮挡；改成贴地静态网格后
++ * 整个世界只占 1 个 draw call，缩放时只改顶点 alpha，不再新建 / 销毁 DOM。
++ */
++
++/** 烘焙进图集的路名总量上限 */
++export const ROAD_NAME_TOTAL_CAP = 200;
++
++/** 单屏同时可见路名上限 */
++export const ROAD_NAME_SCREEN_CAP = 60;
++
++/** 图集宽度（2 的幂，便于 mipmap）；高度按 55 个中文路名实际占用裁到 768 */
++export const ROAD_NAME_ATLAS_WIDTH = 2048;
++export const ROAD_NAME_ATLAS_HEIGHT = 768;
++
++/** 图集字号（像素）；中文 + 拉丁字符共用系统无衬线 */
++export const ROAD_NAME_FONT_PX = 56;
++
++/** 文字离地高度，避免与地形 z-fighting / 被坡度裁断 */
++export const ROAD_NAME_LIFT_M = 1.6;
++
++/** 字面世界高度，米（宽度按图集长宽比推算） */
++export const ROAD_NAME_HEIGHT_M = 32;
++
++/** 单条路名最大世界宽度，米：超长英文名按比例缩矮，避免横跨多个街区 */
++export const ROAD_NAME_MAX_WIDTH_M = 130;
++
++/** 沿道路长度方向的分段数：让长名字跟随地形起伏 */
++export const ROAD_NAME_SEGMENTS = 4;
++
++/** 相机像素/米低于 min 完全淡出，高于 full 完全显示 */
++export const ROAD_NAME_FADE = { min: 0.6, full: 0.85 } as const;
++
++/** 道路等级权重（与 DOM 标签的排序口径一致） */
++export const ROAD_CLASS_WEIGHT: Readonly<Record<string, number>> = {
++  primary: 5,
++  primary_link: 5,
++  secondary: 4,
++  secondary_link: 4,
++  tertiary: 3,
++  tertiary_link: 3,
++};
++
++export interface RoadNameLabel {
++  id: string;
++  /** 直接使用 roads.json 的 name，不翻译、不补史实 */
++  name: string;
++  roadClass: string;
++  /** 等级权重，用于截断与重叠时丢低优先级 */
++  weight: number;
++  /** 折线中点 ENU 东向 */
++  east: number;
++  /** 折线中点 ENU 北向 */
++  north: number;
++  /** 文字方向角（场景 x/z 平面，弧度），已翻转成不倒置 */
++  angle: number;
++  /** 折线总长，米（同等级时长的优先） */
++  length: number;
++}
++
++export function roadClassWeight(roadClass: string): number {
++  return ROAD_CLASS_WEIGHT[roadClass] ?? 0;
++}
++
++function segmentLength(path: readonly number[]): number {
++  let total = 0;
++  for (let i = 0; i + 3 < path.length; i += 2) {
++    total += Math.hypot(path[i + 2] - path[i], path[i + 3] - path[i + 1]);
++  }
++  return total;
++}
++
++/**
++ * 折线中点与中点所在段的方向。
++ * 返回场景方向角 atan2(-dn, de)（场景 z 朝南），并翻转 180° 避免文字倒置。
++ */
++export function roadDirectionAngle(path: readonly number[]): number {
++  const sampled = samplePathMidpoint(path);
++  if (!sampled) return 0;
++  let angle = Math.atan2(-sampled.dn, sampled.de);
++  if (angle > Math.PI / 2) angle -= Math.PI;
++  if (angle < -Math.PI / 2) angle += Math.PI;
++  return angle;
++}
++
++export interface PathSample {
++  east: number;
++  north: number;
++  /** 中点所在段的 ENU 方向（未归一化） */
++  de: number;
++  dn: number;
++}
++
++/** 按长度取折线中点，避免长段/短段顶点密度影响位置 */
++export function samplePathMidpoint(path: readonly number[]): PathSample | null {
++  const points: { east: number; north: number }[] = [];
++  for (let i = 0; i + 1 < path.length; i += 2) {
++    points.push({ east: path[i], north: path[i + 1] });
++  }
++  if (points.length === 0) return null;
++  if (points.length === 1) {
++    return { east: points[0].east, north: points[0].north, de: 1, dn: 0 };
++  }
++
++  let total = 0;
++  const lengths: number[] = [];
++  for (let i = 0; i + 1 < points.length; i += 1) {
++    const length = Math.hypot(
++      points[i + 1].east - points[i].east,
++      points[i + 1].north - points[i].north,
++    );
++    lengths.push(length);
++    total += length;
++  }
++  if (total === 0) {
++    return { east: points[0].east, north: points[0].north, de: 1, dn: 0 };
++  }
++
++  let target = total / 2;
++  for (let i = 0; i < lengths.length; i += 1) {
++    if (target <= lengths[i] || i === lengths.length - 1) {
++      const de = points[i + 1].east - points[i].east;
++      const dn = points[i + 1].north - points[i].north;
++      const ratio = lengths[i] === 0 ? 0 : Math.min(1, target / lengths[i]);
++      return {
++        east: points[i].east + de * ratio,
++        north: points[i].north + dn * ratio,
++        de: de === 0 && dn === 0 ? 1 : de,
++        dn,
++      };
++    }
++    target -= lengths[i];
++  }
++
++  const last = points[points.length - 1];
++  return { east: last.east, north: last.north, de: 1, dn: 0 };
++}
++
++export interface SelectRoadNameOptions {
++  /** 总量上限，默认 200 */
++  cap?: number;
++  /** 与 POI 重名的道路不再重复烘焙（例如桥名） */
++  excludeNames?: Iterable<string>;
++}
++
++/**
++ * 唯一名称去重后按「等级权重 → 折线长度 → 名称」排序，截断到 cap。
++ * 输出顺序确定，便于图集缓存命中。
++ */
++export function selectRoadNameLabels(
++  roads: readonly RoadFeature[],
++  options: SelectRoadNameOptions = {},
++): RoadNameLabel[] {
++  const cap = Math.max(0, options.cap ?? ROAD_NAME_TOTAL_CAP);
++  const excluded = new Set(options.excludeNames ?? []);
++
++  // 同名道路取最长的一条作为代表，保证标签落在信息量最大的折线上
++  const byName = new Map<string, { road: RoadFeature; length: number }>();
++  for (const road of roads) {
++    if (!road.name || excluded.has(road.name)) continue;
++    const length = segmentLength(road.path);
++    const existing = byName.get(road.name);
++    if (!existing || length > existing.length) {
++      byName.set(road.name, { road, length });
++    }
++  }
++
++  const entries = [...byName.values()]
++    .map(({ road, length }) => ({ road, length }))
++    .sort((a, b) => {
++      const weightDiff = roadClassWeight(b.road.class) - roadClassWeight(a.road.class);
++      if (weightDiff !== 0) return weightDiff;
++      if (b.length !== a.length) return b.length - a.length;
++      return (a.road.name ?? '') < (b.road.name ?? '') ? -1 : 1;
++    })
++    .slice(0, cap);
++
++  const labels: RoadNameLabel[] = [];
++  for (const { road, length } of entries) {
++    if (!road.name) continue;
++    const sample = samplePathMidpoint(road.path);
++    if (!sample) continue;
++    labels.push({
++      id: `roadname-${road.name}`,
++      name: road.name,
++      roadClass: road.class,
++      weight: roadClassWeight(road.class),
++      east: sample.east,
++      north: sample.north,
++      angle: roadDirectionAngle(road.path),
++      length,
++    });
++  }
++  return labels;
++}
++
++export interface ProjectedRoadName {
++  x: number;
++  y: number;
++  visible: boolean;
++  /** 屏幕宽度，像素 */
++  width: number;
++  /** 屏幕高度，像素 */
++  height: number;
++}
++
++export interface RoadNameViewport {
++  width: number;
++  height: number;
++  pixelsPerMeter: number;
++  cameraEast: number;
++  cameraNorth: number;
++}
++
++export interface ScreenBox {
++  x: number;
++  y: number;
++  width: number;
++  height: number;
++}
++
++export function rectsOverlap(a: ScreenBox, b: ScreenBox, padding = 2): boolean {
++  return (
++    a.x - padding < b.x + b.width &&
++    a.x + a.width + padding > b.x &&
++    a.y - padding < b.y + b.height &&
++    a.y + a.height + padding > b.y
++  );
++}
++
++/**
++ * 单屏可见路名：按等级权重降序、距离升序，屏幕 AABB 重叠时丢后面的（低优先级），
++ * 最多 cap 条。projected 由渲染层每帧算好，本函数保持纯逻辑便于单测。
++ */
++export function rankRoadNames(
++  labels: readonly RoadNameLabel[],
++  projected: ReadonlyMap<string, ProjectedRoadName>,
++  viewport: Pick<RoadNameViewport, 'width' | 'height' | 'cameraEast' | 'cameraNorth'>,
++  cap = ROAD_NAME_SCREEN_CAP,
++): RoadNameLabel[] {
++  const margin = 60;
++  const candidates: { label: RoadNameLabel; box: ScreenBox; distance: number }[] = [];
++
++  for (const label of labels) {
++    const point = projected.get(label.id);
++    if (!point || !point.visible) continue;
++    if (
++      point.x < -margin ||
++      point.y < -margin ||
++      point.x > viewport.width + margin ||
++      point.y > viewport.height + margin
++    ) {
++      continue;
++    }
++    candidates.push({
++      label,
++      box: {
++        x: point.x - point.width / 2,
++        y: point.y - point.height / 2,
++        width: point.width,
++        height: point.height,
++      },
++      distance: Math.hypot(viewport.cameraEast - label.east, viewport.cameraNorth - label.north),
++    });
++  }
++
++  candidates.sort((a, b) => {
++    if (a.label.weight !== b.label.weight) return b.label.weight - a.label.weight;
++    if (a.distance !== b.distance) return a.distance - b.distance;
++    return a.label.id < b.label.id ? -1 : 1;
++  });
++
++  const placed: ScreenBox[] = [];
++  const result: RoadNameLabel[] = [];
++  for (const candidate of candidates) {
++    if (result.length >= cap) break;
++    if (placed.some((box) => rectsOverlap(box, candidate.box))) continue;
++    placed.push(candidate.box);
++    result.push(candidate.label);
++  }
++  return result;
++}
++
++/** 缩放淡入淡出：ppm 低于 min 全隐，高于 full 全显，中间线性过渡 */
++export function roadNameAlpha(pixelsPerMeter: number): number {
++  if (!Number.isFinite(pixelsPerMeter)) return 0;
++  const { min, full } = ROAD_NAME_FADE;
++  if (pixelsPerMeter <= min) return 0;
++  if (pixelsPerMeter >= full) return 1;
++  return (pixelsPerMeter - min) / (full - min);
++}
++
++export interface AtlasItem {
++  id: string;
++  /** 文本像素宽度（不含内边距） */
++  width: number;
++  /** 文本像素高度 */
++  height: number;
++}
++
++export interface AtlasSlot {
++  id: string;
++  /** 图集内左上角像素 */
++  x: number;
++  y: number;
++  width: number;
++  height: number;
++  u0: number;
++  v0: number;
++  u1: number;
++  v1: number;
++}
++
++/** 世界尺寸：按图集长宽比得到文字宽度，超长名称等比缩矮 */
++export function roadNameWorldSize(
++  aspect: number,
++  height = ROAD_NAME_HEIGHT_M,
++  maxWidth = ROAD_NAME_MAX_WIDTH_M,
++): { height: number; width: number } {
++  const safeAspect = Math.max(0.01, aspect);
++  const width = height * safeAspect;
++  if (width <= maxWidth) return { height, width };
++  const scaled = Math.max(0.01, maxWidth / safeAspect);
++  return { height: scaled, width: maxWidth };
++}
++
++export interface AtlasLayout {
++  width: number;
++  height: number;
++  padding: number;
++  slots: AtlasSlot[];
++  /** 实际占用的像素高度 */
++  usedHeight: number;
++}
++
++/**
++ * 确定性的货架式打包：按 id 排序后逐行摆放，同样输入永远得到同样 UV。
++ * v 轴按图片坐标（左上角 y=0）转成 OpenGL 的 [0,1]。
++ */
++export function packAtlasSlots(
++  items: readonly AtlasItem[],
++  width = ROAD_NAME_ATLAS_WIDTH,
++  height = ROAD_NAME_ATLAS_HEIGHT,
++  padding = 4,
++): AtlasLayout {
++  const sorted = [...items].sort((a, b) => (a.id < b.id ? -1 : 1));
++  const slots: AtlasSlot[] = [];
++  let cursorX = padding;
++  let cursorY = padding;
++  let rowHeight = 0;
++
++  for (const item of sorted) {
++    const itemWidth = Math.max(1, Math.ceil(item.width));
++    const itemHeight = Math.max(1, Math.ceil(item.height));
++    if (itemWidth + padding * 2 > width || itemHeight + padding * 2 > height) {
++      throw new Error(`路名图集放不下：${item.id} 超出 ${width}×${height}`);
++    }
++    if (cursorX + itemWidth + padding > width) {
++      cursorX = padding;
++      cursorY += rowHeight + padding;
++      rowHeight = 0;
++    }
++    if (cursorY + itemHeight + padding > height) {
++      throw new Error(`路名图集放不下：${item.id} 超出 ${width}×${height}`);
++    }
++    slots.push({
++      id: item.id,
++      x: cursorX,
++      y: cursorY,
++      width: itemWidth,
++      height: itemHeight,
++      u0: cursorX / width,
++      u1: (cursorX + itemWidth) / width,
++      // flipY 纹理：图片顶部对应 v=1
++      v0: 1 - cursorY / height,
++      v1: 1 - (cursorY + itemHeight) / height,
++    });
++    cursorX += itemWidth + padding;
++    rowHeight = Math.max(rowHeight, itemHeight);
++  }
++
++  return { width, height, padding, slots, usedHeight: cursorY + rowHeight + padding };
++}
++
++export interface RoadNameGeometryData {
++  geometry: THREE.BufferGeometry;
++  /** 每个 label 的顶点区间，用于逐条改 alpha */
++  ranges: Map<string, { vertexStart: number; vertexCount: number }>;
++  vertexCount: number;
++  triangleCount: number;
++}
++
++/**
++ * 把路名铺成贴地四边形：沿道路方向旋转、按地形逐顶点抬高 LIFT，
++ * 每块文字沿长度方向再分 4 段，避免长名字在坡地上被地形裁断。
++ */
++export function buildRoadNameGeometry(
++  labels: readonly RoadNameLabel[],
++  slots: ReadonlyMap<string, AtlasSlot>,
++  heightAt: (x: number, z: number) => number,
++  options: { lift?: number; height?: number; segments?: number } = {},
++): RoadNameGeometryData {
++  const lift = options.lift ?? ROAD_NAME_LIFT_M;
++  const height = options.height ?? ROAD_NAME_HEIGHT_M;
++  const segments = Math.max(1, options.segments ?? ROAD_NAME_SEGMENTS);
++
++  const positions: number[] = [];
++  const uvs: number[] = [];
++  const colors: number[] = [];
++  const indices: number[] = [];
++  const ranges = new Map<string, { vertexStart: number; vertexCount: number }>();
++
++  for (const label of labels) {
++    const slot = slots.get(label.id);
++    if (!slot) continue;
++
++    const aspect = slot.width / Math.max(1, slot.height);
++    const worldSize = roadNameWorldSize(aspect, height);
++    const textWidth = worldSize.width;
++    const textHeight = worldSize.height;
++    const cos = Math.cos(label.angle);
++    const sin = Math.sin(label.angle);
++    const vertexStart = positions.length / 3;
++
++    for (let along = 0; along <= segments; along += 1) {
++      const u = along / segments - 0.5;
++      for (let across = 0; across <= 1; across += 1) {
++        const v = across - 0.5;
++        // 场景方向 d=(cos,0,sin)，横向 p=(-sin,0,cos)
++        const offsetAlong = u * textWidth;
++        const offsetAcross = v * textHeight;
++        const x = label.east + cos * offsetAlong - sin * offsetAcross;
++        const z = -label.north + sin * offsetAlong + cos * offsetAcross;
++        positions.push(x, heightAt(x, z) + lift, z);
++        uvs.push(slot.u0 + (slot.u1 - slot.u0) * (along / segments), across === 0 ? slot.v0 : slot.v1);
++        colors.push(1, 1, 1, 0);
++      }
++    }
++
++    const stride = 2;
++    for (let along = 0; along < segments; along += 1) {
++      const a = vertexStart + along * stride;
++      const b = a + 1;
++      const c = a + stride;
++      const d = c + 1;
++      // 逆时针朝上，保证法线朝 +Y（未来换 Standard 材质也不用改索引）
++      indices.push(a, b, c, b, d, c);
++    }
++
++    ranges.set(label.id, { vertexStart, vertexCount: (segments + 1) * stride });
++  }
++
++  const geometry = new THREE.BufferGeometry();
++  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
++  geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
++  geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 4));
++  geometry.setIndex(indices);
++  geometry.computeVertexNormals();
++
++  return {
++    geometry,
++    ranges,
++    vertexCount: positions.length / 3,
++    triangleCount: indices.length / 3,
++  };
++}
+diff --git a/src/ui/hud.ts b/src/ui/hud.ts
+index cf18507..fcab269 100644
+--- a/src/ui/hud.ts
++++ b/src/ui/hud.ts
+@@ -7,6 +7,8 @@ export interface HudOptions {
+   onResetView: () => void;
+   /** 建筑高亮开关 */
+   onToggleHighlight: () => void;
++  /** DOM 标签层开关（贴地路名不受影响） */
++  onToggleLabels: () => void;
+ }
+ 
+ export interface Hud {
+@@ -78,7 +80,14 @@ const ROWS: readonly MetricRow[] = [
+     key: 'layer',
+     label: '标签层级',
+     format: (s) =>
+-      `${s.labels.layer} · 地标${s.labels.landmark} 园${s.labels.park} 桥${s.labels.bridge} 路${s.labels.road} 片${s.labels.district}`,
++      `${s.labels.layer} · 地标${s.labels.landmark} 园${s.labels.park} 桥${s.labels.bridge} 片${s.labels.district}`,
++  },
++  {
++    key: 'roadnames',
++    label: '贴地路名',
++    format: (s) =>
++      `${s.roadNames.drawCalls} 次 draw · 单屏 ${s.roadNames.visible}/${s.roadNames.total} · ` +
++      `图集 ${Math.round(s.roadNames.atlasBytes / 1024)}KB`,
+   },
+   {
+     key: 'pick',
+@@ -147,6 +156,7 @@ export function createHud(options: HudOptions): Hud {
+   const buttons = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-quality]'));
+   const resetButton = document.querySelector<HTMLButtonElement>('#view-reset');
+   const highlightButton = document.querySelector<HTMLButtonElement>('#highlight-toggle');
++  const labelButton = document.querySelector<HTMLButtonElement>('#label-toggle');
+   const valueEls = new Map<string, HTMLElement>();
+ 
+   if (metricsRoot) {
+@@ -182,6 +192,9 @@ export function createHud(options: HudOptions): Hud {
+   const handleHighlightToggle = (): void => options.onToggleHighlight();
+   highlightButton?.addEventListener('click', handleHighlightToggle);
+ 
++  const handleLabelToggle = (): void => options.onToggleLabels();
++  labelButton?.addEventListener('click', handleLabelToggle);
++
+   function setTier(tier: QualityTier): void {
+     for (const button of buttons) {
+       const active = button.dataset.quality === tier;
+@@ -220,6 +233,10 @@ export function createHud(options: HudOptions): Hud {
+         );
+         highlightButton.textContent = `建筑高亮：${snapshot.pick.highlightEnabled ? '开' : '关'}`;
+       }
++      if (labelButton) {
++        labelButton.setAttribute('aria-pressed', snapshot.labels.enabled ? 'true' : 'false');
++        labelButton.textContent = `标签层：${snapshot.labels.enabled ? '开' : '关'}`;
++      }
+     },
+     setTier,
+     setStatus(text: string): void {
+@@ -237,6 +254,7 @@ export function createHud(options: HudOptions): Hud {
+       for (const button of buttons) button.removeEventListener('click', handleClick);
+       resetButton?.removeEventListener('click', handleReset);
+       highlightButton?.removeEventListener('click', handleHighlightToggle);
++      labelButton?.removeEventListener('click', handleLabelToggle);
+     },
+   };
+ }
+diff --git a/src/ui/labels.test.ts b/src/ui/labels.test.ts
+index a9e533e..72ee549 100644
+--- a/src/ui/labels.test.ts
++++ b/src/ui/labels.test.ts
+@@ -106,10 +106,10 @@ describe('权重分桶 × 距离排序', () => {
+     expect(result[result.length - 1].id).toBe(`park-${LABEL_CAP.default - 1}`);
+   });
+ 
+-  it('low 档上限 20', () => {
++  it('low 档上限 16（道路名移出 DOM 后收紧）', () => {
+     const many: LabelSpec[] = [];
+     for (let i = 0; i < 40; i += 1) many.push(spec(`park-${i}`, 'park', i * 10, 0));
+-    expect(rankLabels(many, 'near', 0, 0, LABEL_CAP.low).length).toBe(20);
++    expect(rankLabels(many, 'near', 0, 0, LABEL_CAP.low).length).toBe(16);
+   });
+ 
+   it('道路单独限 20 条', () => {
+@@ -171,17 +171,15 @@ describe('标签数据派生', () => {
+     roads: { version: 1, units: 'm', frame: 'enu', items: roads },
+   };
+ 
+-  it('地标 + 10 个公园 + 片区 + 主干道路名，类型齐全', () => {
++  it('DOM 标签只保留地标 + 10 个公园 + 片区，道路名不再生成', () => {
+     const specs = buildLabelSpecs(assets);
+ 
+     expect(specs.filter((item) => item.kind === 'landmark').length).toBe(1);
+     expect(specs.filter((item) => item.kind === 'park').length).toBe(10);
+     expect(specs.filter((item) => item.kind === 'district').length).toBeGreaterThanOrEqual(2);
+-    // 只保留主干/次干/支路，且同名道路去重
+-    expect(specs.filter((item) => item.kind === 'road').map((item) => item.name)).toEqual([
+-      '海天路',
+-      '天台路',
+-    ]);
++    // 道路名已迁到贴地网格（roadNames.ts）
++    expect(specs.filter((item) => item.kind === 'road')).toHaveLength(0);
++    expect(specs).toHaveLength(14);
+     expect(specs[0].detail?.titleEn).toBe('Shennong City');
+   });
+ 
+diff --git a/src/ui/labels.ts b/src/ui/labels.ts
+index ac51e11..f17cdc2 100644
+--- a/src/ui/labels.ts
++++ b/src/ui/labels.ts
+@@ -7,9 +7,10 @@ import type { Poi } from '../poi/pois';
+  * 设计要点：
+  * - 胶囊 + 引线 + 定位点都用绝对定位的 DOM 节点，每帧只写 `transform` 与 `opacity`，
+  *   不读任何布局（`offsetWidth` / `getBoundingClientRect` 一律不用），避免强制同步布局。
+- * - 分层按「屏幕像素 / 米」判定：远层只出地标，中层加公园名，近层才出道路名与全部标签；
++ * - 分层按「屏幕像素 / 米」判定：远层只出地标，中层加公园名，近层才出全部标签；
+  *   层级切换只改 opacity（CSS transition 200ms 淡入淡出），不跳变。
+- * - 同屏上限 40（low 档 20），超出按「权重分桶 × 距离」丢弃；
++ * - 道路名已迁到贴地网格（`src/scene/roadNames.ts`），DOM 层只负责地标 / 公园 / 桥梁 / 片区。
++ * - 同屏上限 32（low 档 16），超出按「权重分桶 × 距离」丢弃；
+  *   权重排序每 250ms 重排一次，帧内只做屏幕 AABB 碰撞剔除。
+  */
+ 
+@@ -51,8 +52,8 @@ export const LABEL_LAYER_KINDS: Readonly<Record<LabelLayerName, readonly LabelKi
+ /** 像素/米阈值：低于 farMax 是远层，低于 midMax 是中层，否则近层 */
+ export const LABEL_PPM_THRESHOLDS = { farMax: 0.35, midMax: 0.75 } as const;
+ 
+-/** 同屏标签上限 */
+-export const LABEL_CAP = { default: 40, low: 20, road: 20 } as const;
++/** 同屏标签上限：道路名移到贴地网格后，DOM 只保留 POI / 公园 / 桥梁 / 片区 */
++export const LABEL_CAP = { default: 32, low: 16, road: 20 } as const;
+ 
+ /** 重排间隔，毫秒 */
+ export const LABEL_RERANK_MS = 250;
+@@ -66,19 +67,6 @@ export const LABEL_BUCKET: Readonly<Record<LabelKind, number>> = {
+   road: 1,
+ } as const;
+ 
+-/** 道路等级 → 排序权重 */
+-const ROAD_CLASS_RANK: Readonly<Record<string, number>> = {
+-  primary: 5,
+-  primary_link: 5,
+-  secondary: 4,
+-  secondary_link: 4,
+-  tertiary: 3,
+-  tertiary_link: 3,
+-};
+-
+-/** 只取主干/次干/支路级别的道路名做候选，其余等级不上标签 */
+-const ROAD_MIN_CLASS_RANK = 3;
+-
+ /** 片区名（示意名，不对应真实行政区） */
+ const DISTRICTS: readonly { id: string; name: string; east: number; north: number }[] = [
+   { id: 'district-xiangjiang', name: '湘江湾片区', east: -760, north: 880 },
+@@ -189,15 +177,9 @@ function ringCentroid(ring: readonly number[]): { east: number; north: number }
+   return count === 0 ? { east: 0, north: 0 } : { east: east / count, north: north / count };
+ }
+ 
+-function pathMidpoint(path: readonly number[]): { east: number; north: number } | null {
+-  const count = Math.floor(path.length / 2);
+-  if (count === 0) return null;
+-  const index = Math.floor(count / 2);
+-  return { east: path[index * 2], north: path[index * 2 + 1] };
+-}
+-
+ /**
+- * 从真实资产派生全部标签候选（地标 1 + 公园 10 + 桥梁 + 道路 + 片区 3）。
++ * 从真实资产派生 DOM 标签候选（地标 1 + 公园 10 + 桥梁 + 片区 3）。
++ * 道路名已迁到贴地网格，这里不再生成 road 规格。
+  *
+  * 传入 pois 时（M1），地标 / 公园 / 桥梁标签直接复用 POI 数据并带上详情，
+  * 近层点击才能开对应卡；不传 pois 时保持 M0 的轻量标签行为（单测 / 旧调用方）。
+@@ -258,28 +240,7 @@ export function buildLabelSpecs(
+     });
+   }
+ 
+-  const seenRoads = new Set<string>();
+-  // 桥已经作为 POI 标签出现，同名的道路标签不再重复
+-  const poiNames = new Set(pois.map((poi) => poi.titleZh));
+-  for (const road of assets.roads.items) {
+-    if (!road.name) continue;
+-    if (poiNames.has(road.name)) continue;
+-    const rank = ROAD_CLASS_RANK[road.class] ?? 0;
+-    if (rank < ROAD_MIN_CLASS_RANK) continue;
+-    if (seenRoads.has(road.name)) continue;
+-    const midpoint = pathMidpoint(road.path);
+-    if (!midpoint) continue;
+-    seenRoads.add(road.name);
+-    specs.push({
+-      id: `road-${road.name}`,
+-      kind: 'road',
+-      name: road.name,
+-      east: midpoint.east,
+-      north: midpoint.north,
+-      bucket: LABEL_BUCKET.road,
+-      rank,
+-    });
+-  }
++  // 道路名已烘焙成贴地网格（src/scene/roadNames.ts），DOM 标签不再生成 road 规格。
+ 
+   for (const district of DISTRICTS) {
+     specs.push({
+@@ -328,6 +289,8 @@ export interface LabelStats {
+   cap: number;
+   total: number;
+   visible: number;
++  /** DOM 标签层是否显示（与贴地路名互不影响） */
++  enabled: boolean;
+   landmark: number;
+   park: number;
+   bridge: number;
+@@ -397,6 +360,15 @@ export class LabelLayer {
+     this.lastRankAt = Number.NEGATIVE_INFINITY;
+   }
+ 
++  /** HUD「标签层」开关：只隐藏 DOM 标签，贴地路名不受影响 */
++  setVisible(visible: boolean): void {
++    this.root.hidden = !visible;
++  }
++
++  isVisible(): boolean {
++    return !this.root.hidden;
++  }
++
+   /** 基准采集期间暂停重排与投影更新，避免把测量工具本身算进帧时间 */
+   setPaused(paused: boolean): void {
+     this.paused = paused;
+@@ -501,6 +473,7 @@ export class LabelLayer {
+       cap: this.cap,
+       total: this.specs.length,
+       visible: this.visibleCount,
++      enabled: this.isVisible(),
+       landmark: 0,
+       park: 0,
+       bridge: 0,
+diff --git a/tests/smoke.spec.ts b/tests/smoke.spec.ts
+index 953de51..31db323 100644
+--- a/tests/smoke.spec.ts
++++ b/tests/smoke.spec.ts
+@@ -142,6 +142,11 @@ test('M0 标签层 / 神农城详情卡 / 地形 LOD / 相机边界', async ({ p
+     undefined,
+     { timeout: 20_000 },
+   );
++  await page.waitForFunction(
++    () => (window.__PERF_API__?.getReport().roadNames.total ?? 0) > 0,
++    undefined,
++    { timeout: 20_000 },
++  );
+ 
+   const initial = await page.evaluate(() => window.__PERF_API__!.getReport());
+   const canvas = page.locator('#scene-canvas');
+@@ -153,18 +158,40 @@ test('M0 标签层 / 神农城详情卡 / 地形 LOD / 相机边界', async ({ p
+     park: initial.labels.park,
+     road: initial.labels.road,
+     district: initial.labels.district,
++    roadNames: initial.roadNames,
+     lodNear: initial.lod.activeNear,
+     lodFar: initial.lod.activeFar,
+     lodBytes: initial.lod.bytes,
+     drawCalls: initial.drawCalls,
+   });
+ 
+-  // 默认机位是近层：地标 + 公园 + 道路 + 片区都在，同屏不超过 40
++  // 默认机位是近层：地标 + 公园 + 桥梁 + 片区，道路名已迁到贴地网格
+   expect(initial.labels.layer).toBe('near');
+   expect(initial.labels.visible).toBeGreaterThanOrEqual(3);
+   expect(initial.labels.visible).toBeLessThanOrEqual(40);
+   expect(initial.labels.landmark).toBe(1);
+-  expect(initial.labels.road).toBeGreaterThan(0);
++  expect(initial.labels.road).toBe(0);
++  // 贴地路名：1 个合并网格 / 1 个 draw call、总量 ≤200、单屏 ≤60、图集 ≤300KB
++  expect(initial.roadNames.total).toBeGreaterThan(0);
++  expect(initial.roadNames.total).toBeLessThanOrEqual(200);
++  expect(initial.roadNames.visible).toBeGreaterThan(0);
++  expect(initial.roadNames.visible).toBeLessThanOrEqual(60);
++  expect(initial.roadNames.meshes).toBe(1);
++  expect(initial.roadNames.drawCalls).toBe(1);
++  expect(initial.roadNames.atlasWidth).toBe(2048);
++  expect(initial.roadNames.atlasBytes).toBeLessThanOrEqual(300 * 1024);
++  await page.screenshot({ path: resolve(OUT_DIR, 'm1-roadnames.png') });
++
++  // 关闭 / 开启 DOM 标签不影响贴地路名
++  const roadVisibleBefore = initial.roadNames.visible;
++  const labelsOff = await page.evaluate(() => window.__PERF_API__!.setLabelsVisible(false));
++  expect(labelsOff).toBe(false);
++  await page.waitForTimeout(400);
++  const withLabelsOff = await page.evaluate(() => window.__PERF_API__!.getReport());
++  expect(withLabelsOff.labels.enabled).toBe(false);
++  expect(withLabelsOff.roadNames.visible).toBe(roadVisibleBefore);
++  expect(withLabelsOff.roadNames.drawCalls).toBe(1);
++  await page.evaluate(() => window.__PERF_API__!.setLabelsVisible(true));
+   // LOD：每帧索引写入不超过 1.5MB 预算
+   expect(initial.lod.bytes).toBeLessThanOrEqual(1.5 * 1024 * 1024);
+   expect(initial.lod.nearTiles + initial.lod.farTiles).toBe(64);
+@@ -198,8 +225,22 @@ test('M0 标签层 / 神农城详情卡 / 地形 LOD / 相机边界', async ({ p
+   await expect(page.locator('#detail-card')).toBeHidden();
+   expect((await page.evaluate(() => window.__PERF_API__!.getReport())).card.open).toBe(false);
+ 
+-  // 缩到远层：标签收敛为 1 个地标，公园/道路/片区全部淡出
+-  // 缩到远层：标签收敛为 1 个地标，公园 / 桥梁 / 道路 / 片区全部淡出。
++  // 中等缩放截一张贴地路名特写：默认视角下 25px 的路名在坡地上偏小，这张图用于验收
++  // 「沿道路方向旋转 + 贴地不被地形裁断」，不参与断言。
++  await canvas.evaluate((element) => {
++    for (let i = 0; i < 3; i += 1) {
++      element.dispatchEvent(new WheelEvent('wheel', { deltaY: -400, bubbles: true, cancelable: true }));
++    }
++  });
++  await expect
++    .poll(() => page.evaluate(() => window.__PERF_API__!.getReport().roadNames.visible), {
++      timeout: 15_000,
++    })
++    .toBeGreaterThan(0);
++  await page.waitForTimeout(800);
++  await page.screenshot({ path: resolve(OUT_DIR, 'm1-roadnames-zoom.png') });
++
++  // 缩到远层：标签收敛为 1 个地标，公园 / 桥梁 / 片区全部淡出；贴地路名同步淡出
+   // 直接向 canvas 派发 wheel，避免缩放后标签胶囊移到光标下方吞掉滚轮事件。
+   await canvas.evaluate((element) => {
+     for (let i = 0; i < 24; i += 1) {
+@@ -228,6 +269,12 @@ test('M0 标签层 / 神农城详情卡 / 地形 LOD / 相机边界', async ({ p
+   expect(far.labels.park).toBe(0);
+   expect(far.labels.road).toBe(0);
+   expect(far.labels.district).toBe(0);
++  await expect
++    .poll(() => page.evaluate(() => window.__PERF_API__!.getReport().roadNames.visible), {
++      timeout: 10_000,
++    })
++    .toBe(0);
++  expect(far.roadNames.drawCalls).toBe(1);
+ 
+   // 远层点标签只聚焦、不开卡，且不产生 3D 高亮（标签与拾取互斥）
+   await page.locator('[data-label-id="landmark-shennongcheng"] .label__capsule').click();
+@@ -263,13 +310,13 @@ test('M0 标签层 / 神农城详情卡 / 地形 LOD / 相机边界', async ({ p
+   }
+   expect(clamped).toBe(true);
+ 
+-  // 三档可切：low 锁远档地形 + 标签上限 20
++  // 三档可切：low 锁远档地形 + 标签上限 16（道路名已移出 DOM）
+   await page.locator('button[data-quality="low"]').click();
+   await expect
+     .poll(() => page.evaluate(() => window.__PERF_API__!.getReport().labels.cap), {
+       timeout: 10_000,
+     })
+-    .toBe(20);
++    .toBe(16);
+   const low = await page.evaluate(() => window.__PERF_API__!.getReport());
+   // low 档强制远档地形：等一帧让 LOD 索引重建完
+   await page.waitForFunction(
+@@ -278,9 +325,14 @@ test('M0 标签层 / 神农城详情卡 / 地形 LOD / 相机边界', async ({ p
+     { timeout: 10_000 },
+   );
+   const lowTerrain = await page.evaluate(() => window.__PERF_API__!.getReport());
+-  expect(low.labels.visible).toBeLessThanOrEqual(20);
++  expect(low.labels.visible).toBeLessThanOrEqual(16);
+   expect(lowTerrain.lod.activeNear).toBe(0);
+   expect(lowTerrain.lod.activeFar).toBe(64);
++  // 切档不重建路名：网格 / 图集 / 总量保持不变
++  expect(lowTerrain.roadNames.meshes).toBe(1);
++  expect(lowTerrain.roadNames.total).toBe(initial.roadNames.total);
++  expect(lowTerrain.roadNames.atlasWidth).toBe(initial.roadNames.atlasWidth);
++  expect(lowTerrain.roadNames.atlasBytes).toBe(initial.roadNames.atlasBytes);
+   // low 档三角形预算 ≤150k、draw call ≤30
+   expect(lowTerrain.triangles).toBeLessThanOrEqual(150_000);
+   expect(lowTerrain.drawCalls).toBeLessThanOrEqual(30);
