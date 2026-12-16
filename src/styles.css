@@ -50,6 +50,7 @@ body {
   font-size: 12px;
   line-height: 1.45;
   user-select: none;
+  z-index: 3;
 }
 
 .hud__head {
@@ -142,4 +143,226 @@ body {
   margin: 10px 0 0;
   color: var(--muted);
   font-size: 11px;
+}
+
+.hud__reset {
+  width: 100%;
+  margin-top: 8px;
+  padding: 6px 0;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 11px;
+  letter-spacing: 0.03em;
+  cursor: pointer;
+}
+
+.hud__reset:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+/* ----------------------------- DOM 标签层 ----------------------------- */
+
+.label-layer {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.label {
+  position: absolute;
+  top: 0;
+  left: 0;
+  opacity: 0;
+  transition: opacity 200ms ease;
+  will-change: transform, opacity;
+  pointer-events: none;
+}
+
+.label__dot {
+  position: absolute;
+  left: -3px;
+  top: -3px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #7dd3fc;
+  box-shadow: 0 0 0 2px rgba(13, 17, 23, 0.65);
+}
+
+.label__leader {
+  position: absolute;
+  left: 0;
+  top: -26px;
+  width: 1px;
+  height: 24px;
+  background: linear-gradient(to top, rgba(148, 163, 184, 0.12), rgba(148, 163, 184, 0.66));
+}
+
+.label__capsule {
+  position: absolute;
+  left: 0;
+  top: -26px;
+  transform: translate(-50%, -100%);
+  padding: 3px 8px;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  border-radius: 999px;
+  background: rgba(13, 17, 23, 0.82);
+  color: var(--text);
+  font: inherit;
+  font-size: 11px;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+  pointer-events: auto;
+  backdrop-filter: blur(4px);
+}
+
+.label[data-kind='landmark'] .label__capsule {
+  border-color: var(--accent);
+  color: var(--accent);
+  font-size: 12px;
+}
+
+.label[data-kind='park'] .label__capsule {
+  border-color: rgba(74, 222, 128, 0.45);
+}
+
+.label[data-kind='district'] .label__capsule {
+  border-color: rgba(251, 191, 36, 0.45);
+  color: var(--warn);
+}
+
+.label[data-kind='road'] .label__capsule {
+  font-size: 10px;
+  color: var(--muted);
+}
+
+.label.is-focused .label__capsule {
+  border-color: var(--warn);
+  color: var(--warn);
+  box-shadow: 0 0 0 2px rgba(251, 191, 36, 0.22);
+}
+
+.label.is-focused .label__dot {
+  background: var(--warn);
+}
+
+/* ----------------------------- 详情卡 ----------------------------- */
+
+.card {
+  position: absolute;
+  top: 16px;
+  right: 16px;
+  width: 316px;
+  padding: 14px 16px 16px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--panel);
+  backdrop-filter: blur(10px);
+  z-index: 4;
+}
+
+.card[hidden] {
+  display: none;
+}
+
+.card__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.card__titles {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.card__title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.card__subtitle {
+  color: var(--muted);
+  font-size: 11px;
+  letter-spacing: 0.05em;
+}
+
+.card__close {
+  padding: 0 4px;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.card__close:hover {
+  color: var(--text);
+}
+
+.card__media {
+  position: relative;
+  height: 108px;
+  margin: 10px 0;
+  border: 1px dashed rgba(148, 163, 184, 0.35);
+  border-radius: 8px;
+  overflow: hidden;
+  background:
+    radial-gradient(120% 90% at 20% 20%, rgba(56, 189, 248, 0.35), transparent 60%),
+    radial-gradient(100% 100% at 80% 30%, rgba(74, 222, 128, 0.28), transparent 62%),
+    linear-gradient(140deg, #14202b, #1d2b33 55%, #24303a);
+}
+
+.card__media-badge {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgba(13, 17, 23, 0.72);
+  color: var(--warn);
+  font-size: 10px;
+}
+
+.card__media-hint {
+  position: absolute;
+  bottom: 8px;
+  left: 8px;
+  color: rgba(230, 237, 243, 0.55);
+  font-size: 10px;
+}
+
+.card__body {
+  margin: 0 0 10px;
+  color: #cbd5e1;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.card__meta {
+  display: grid;
+  grid-template-columns: 72px 1fr;
+  gap: 4px 10px;
+  margin: 0;
+  font-size: 11px;
+}
+
+.card__meta dt {
+  color: var(--muted);
+}
+
+.card__meta dd {
+  margin: 0;
+  word-break: break-all;
 }

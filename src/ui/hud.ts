@@ -3,6 +3,7 @@ import type { PerfSnapshot } from '../perf/api';
 
 export interface HudOptions {
   onQualityChange: (tier: QualityTier) => void;
+  onResetView: () => void;
 }
 
 export interface Hud {
@@ -47,7 +48,28 @@ const ROWS: readonly MetricRow[] = [
   },
   { key: 'dpr', label: 'DPR', format: (s) => `${s.dpr}` },
   { key: 'shadow', label: '阴影贴图', format: (s) => `${s.shadowMapSize}²` },
-  { key: 'labels', label: '标签上限', format: (s) => `${s.labelMax}` },
+  { key: 'labels', label: '标签可见', format: (s) => `${s.labels.visible} / ${s.labels.cap}` },
+  {
+    key: 'layer',
+    label: '标签层级',
+    format: (s) =>
+      `${s.labels.layer} · 地标${s.labels.landmark} 园${s.labels.park} 路${s.labels.road} 片${s.labels.district}`,
+  },
+  {
+    key: 'lod',
+    label: '地形 LOD',
+    format: (s) => `近 ${s.lod.activeNear} / 远 ${s.lod.activeFar}`,
+  },
+  {
+    key: 'camera',
+    label: '相机 XZ',
+    format: (s) => `${s.camera.targetX.toFixed(0)}, ${s.camera.targetZ.toFixed(0)}`,
+  },
+  {
+    key: 'card',
+    label: '开卡耗时',
+    format: (s) => (s.card.lastOpenMs === null ? '—' : `${s.card.lastOpenMs.toFixed(1)} ms`),
+  },
   { key: 'buildings', label: '建筑实例', format: (s) => `${s.renderedBuildings}` },
   {
     key: 'bytes',
@@ -75,6 +97,7 @@ export function createHud(options: HudOptions): Hud {
   const statusEl = document.querySelector<HTMLElement>('#hud-status');
   const dotEl = document.querySelector<HTMLElement>('#hud-dot');
   const buttons = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-quality]'));
+  const resetButton = document.querySelector<HTMLButtonElement>('#view-reset');
   const valueEls = new Map<string, HTMLElement>();
 
   if (metricsRoot) {
@@ -103,6 +126,9 @@ export function createHud(options: HudOptions): Hud {
   for (const button of buttons) {
     button.addEventListener('click', handleClick);
   }
+
+  const handleReset = (): void => options.onResetView();
+  resetButton?.addEventListener('click', handleReset);
 
   function setTier(tier: QualityTier): void {
     for (const button of buttons) {
@@ -135,6 +161,7 @@ export function createHud(options: HudOptions): Hud {
     },
     dispose(): void {
       for (const button of buttons) button.removeEventListener('click', handleClick);
+      resetButton?.removeEventListener('click', handleReset);
     },
   };
 }

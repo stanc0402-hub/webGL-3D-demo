@@ -14,6 +14,10 @@
     <div id="app">
       <canvas id="scene-canvas"></canvas>
 
+      <div id="label-layer" class="label-layer" aria-hidden="true"></div>
+
+      <aside id="detail-card" class="card" hidden></aside>
+
       <aside id="hud" class="hud" aria-label="性能基线">
         <header class="hud__head">
           <span class="hud__dot" id="hud-dot"></span>
@@ -30,6 +34,8 @@
             <button type="button" data-quality="low">low</button>
           </div>
         </div>
+
+        <button type="button" id="view-reset" class="hud__reset">复位视角</button>
 
         <p id="hud-status" class="hud__status">初始化中…</p>
       </aside>
