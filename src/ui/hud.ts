@@ -5,6 +5,8 @@ import { BUDGET_LIMITS, budgetsPass, evaluateBudgets, triangleBudget } from '../
 export interface HudOptions {
   onQualityChange: (tier: QualityTier) => void;
   onResetView: () => void;
+  /** 建筑高亮开关 */
+  onToggleHighlight: () => void;
 }
 
 export interface Hud {
@@ -76,7 +78,29 @@ const ROWS: readonly MetricRow[] = [
     key: 'layer',
     label: '标签层级',
     format: (s) =>
-      `${s.labels.layer} · 地标${s.labels.landmark} 园${s.labels.park} 路${s.labels.road} 片${s.labels.district}`,
+      `${s.labels.layer} · 地标${s.labels.landmark} 园${s.labels.park} 桥${s.labels.bridge} 路${s.labels.road} 片${s.labels.district}`,
+  },
+  {
+    key: 'pick',
+    label: '拾取耗时',
+    format: (s) => (s.pick.lastMs === null ? '—' : `${s.pick.lastMs.toFixed(1)} ms`),
+  },
+  {
+    key: 'selected',
+    label: '选中建筑',
+    format: (s) =>
+      s.pick.selectedId === null
+        ? '—'
+        : `#${s.pick.selectedId}${s.pick.highlightEnabled ? '' : '（高亮关）'}`,
+  },
+  {
+    key: 'flight',
+    label: '飞到 POI',
+    format: (s) => {
+      if (s.flight.active) return '飞行中';
+      if (s.flight.lastErrorM === null) return '—';
+      return `终点误差 ${s.flight.lastErrorM.toFixed(2)} m`;
+    },
   },
   {
     key: 'lod',
@@ -122,6 +146,7 @@ export function createHud(options: HudOptions): Hud {
   const dotEl = document.querySelector<HTMLElement>('#hud-dot');
   const buttons = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-quality]'));
   const resetButton = document.querySelector<HTMLButtonElement>('#view-reset');
+  const highlightButton = document.querySelector<HTMLButtonElement>('#highlight-toggle');
   const valueEls = new Map<string, HTMLElement>();
 
   if (metricsRoot) {
@@ -154,6 +179,9 @@ export function createHud(options: HudOptions): Hud {
   const handleReset = (): void => options.onResetView();
   resetButton?.addEventListener('click', handleReset);
 
+  const handleHighlightToggle = (): void => options.onToggleHighlight();
+  highlightButton?.addEventListener('click', handleHighlightToggle);
+
   function setTier(tier: QualityTier): void {
     for (const button of buttons) {
       const active = button.dataset.quality === tier;
@@ -184,6 +212,14 @@ export function createHud(options: HudOptions): Hud {
       }
       const allPass = budgetsPass(checks);
       root?.setAttribute('data-budget', allPass ? 'pass' : 'over');
+
+      if (highlightButton) {
+        highlightButton.setAttribute(
+          'aria-pressed',
+          snapshot.pick.highlightEnabled ? 'true' : 'false',
+        );
+        highlightButton.textContent = `建筑高亮：${snapshot.pick.highlightEnabled ? '开' : '关'}`;
+      }
     },
     setTier,
     setStatus(text: string): void {
@@ -200,6 +236,7 @@ export function createHud(options: HudOptions): Hud {
     dispose(): void {
       for (const button of buttons) button.removeEventListener('click', handleClick);
       resetButton?.removeEventListener('click', handleReset);
+      highlightButton?.removeEventListener('click', handleHighlightToggle);
     },
   };
 }

@@ -12,10 +12,19 @@ import {
 } from '../assets/schema';
 import type { TerrainField } from '../assets/terrain';
 import { resolveDpr, type QualityProfile, type QualityTier } from '../quality/quality';
-import { applyCameraConstraints } from './cameraBounds';
+import { applyCameraConstraints, clampHorizontal } from './cameraBounds';
 import { createDioramaBase, type DioramaBase } from './dioramaBase';
 import { createFacadeMaterials } from './facadeMaterial';
+import { FLY_DURATION_MS, flightError, flightProgress, flightSample, type FlightPlan } from './flight';
 import { BUILDING_STYLES, LIGHTING, PALETTE, WATER_LEVEL_M } from './palette';
+import {
+  brightenColor,
+  buildPickTiles,
+  queryPickCandidates,
+  resolveInstanceId,
+  screenToNdc,
+  type PickTile,
+} from './picking';
 import { snapShadowCenter } from './shadowSnap';
 import { createTerrainMaterial, type TerrainMaterial } from './terrainMaterial';
 import { createTerrainLodMesh, type TerrainLodMesh, type TerrainLodStats } from './terrainLodMesh';
@@ -69,6 +78,15 @@ export interface PrewarmResult {
   tiers: QualityTier[];
 }
 
+/** 飞到 POI 的对外状态：目标 ENU 坐标与终点误差 */
+export interface FlightState {
+  active: boolean;
+  targetEast: number | null;
+  targetNorth: number | null;
+  /** 上一次飞行结束后的三维偏差，米 */
+  lastErrorM: number | null;
+}
+
 export interface SceneBundle {
   renderer: THREE.WebGLRenderer;
   scene: THREE.Scene;
@@ -82,6 +100,23 @@ export interface SceneBundle {
   forceTerrainLevel(level: DemLevel | null): void;
   getTerrainStats(): TerrainLodStats;
   setBuildings(chunk: BuildingChunk): void;
+  /** 屏幕坐标拾取建筑（先 500m 瓦片 AABB 粗筛，再 InstancedMesh raycast） */
+  pickBuilding(clientX: number, clientY: number): number | null;
+  /** 最近一次拾取耗时（粗筛 + raycast），毫秒 */
+  getLastPickMs(): number | null;
+  getBuildingRecord(buildingId: number): BuildingRecord | null;
+  /** 地标建筑（createScene 内选出的那栋）的记录下标 */
+  getLandmarkBuildingId(): number | null;
+  /** 高亮指定建筑（instanceColor 提亮），null 清除 */
+  setHighlight(buildingId: number | null): void;
+  getHighlight(): number | null;
+  setHighlightEnabled(enabled: boolean): void;
+  isHighlightEnabled(): boolean;
+  /** 600ms 缓动飞到 ENU 坐标，终点保持 ±1900m 边界约束 */
+  flyTo(east: number, north: number, durationMs?: number): void;
+  cancelFlight(): void;
+  isFlying(): boolean;
+  getFlightState(): FlightState;
   setParks(items: readonly ParkFeature[]): void;
   setRoads(items: readonly RoadFeature[]): void;
   setWater(water: WaterLayer): void;
@@ -472,8 +507,24 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
   const buildingMaterials = [...facadeBatches, landmarkBatch].map((batch) => batch.material);
   const facadeUniforms = [...facadeBatches, landmarkBatch].map((batch) => batch.uniforms);
 
-  let buildingGroups: { mesh: THREE.InstancedMesh; total: number }[] = [];
+  interface BuildingGroup {
+    mesh: THREE.InstancedMesh;
+    total: number;
+    /** 实例下标 → buildings.bin 记录下标（按材质合批后顺序不同，必须反查） */
+    ids: number[];
+    /** 每实例原始色调，取消高亮时还原 */
+    baseColors: Float32Array;
+  }
+
+  let buildingGroups: BuildingGroup[] = [];
+  let buildingRecords: readonly BuildingRecord[] = [];
+  let landmarkBuildingId: number | null = null;
+  /** 记录下标 → 实例位置，高亮时 O(1) 定位 */
+  const instanceLookup = new Map<number, { group: number; instance: number }>();
+  let pickTiles: PickTile[] = [];
   let currentProfile: QualityProfile | null = null;
+  let highlightEnabled = true;
+  let highlightedBuildingId: number | null = null;
 
   function disposeBuildings(): void {
     for (const group of buildingGroups) {
@@ -482,10 +533,14 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
       group.mesh.dispose();
     }
     buildingGroups = [];
+    instanceLookup.clear();
+    pickTiles = [];
+    highlightedBuildingId = null;
   }
 
   function setBuildings(chunk: BuildingChunk): void {
     disposeBuildings();
+    buildingRecords = chunk.records;
 
     // 地标：原点附近最高的一栋，单独用 landmark 材质（第 5 个批次）
     let landmarkIndex = -1;
@@ -500,8 +555,15 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
         landmarkIndex = index;
       }
     });
+    landmarkBuildingId = landmarkIndex >= 0 ? landmarkIndex : null;
 
-    const grouped: BuildingRecord[][] = [];
+    interface BuildingEntry {
+      id: number;
+      record: BuildingRecord;
+      baseY: number;
+    }
+
+    const grouped: BuildingEntry[][] = [];
     chunk.records.forEach((record, index) => {
       if ((record.flags & BUILDING_FLAGS.UNDERGROUND) !== 0) return;
       const materialIndex =
@@ -514,26 +576,36 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
               depth: record.depth,
               height: record.height,
             });
-      (grouped[materialIndex] ??= []).push(record);
+      // 建筑落在真实地形上，略微下沉 1m 以免坡地悬空
+      (grouped[materialIndex] ??= []).push({
+        id: index,
+        record,
+        baseY: heightAt(record.x, record.z) - 1,
+      });
     });
 
     const dummy = new THREE.Object3D();
     const tint = new THREE.Color();
-    grouped.forEach((records, materialIndex) => {
-      if (!records || records.length === 0) return;
+    grouped.forEach((entries, materialIndex) => {
+      if (!entries || entries.length === 0) return;
       // 每个批次克隆一份几何，用来挂逐实例的基座高度（裙房从本栋地面起算）
       const geometry = boxGeometry.clone();
-      const baseYs = new Float32Array(records.length);
+      const baseYs = new Float32Array(entries.length);
       geometry.setAttribute('aBaseY', new THREE.InstancedBufferAttribute(baseYs, 1));
-      const mesh = new THREE.InstancedMesh(geometry, buildingMaterials[materialIndex], records.length);
+      const mesh = new THREE.InstancedMesh(geometry, buildingMaterials[materialIndex], entries.length);
       mesh.instanceMatrix.setUsage(THREE.StaticDrawUsage);
       mesh.castShadow = true;
       mesh.receiveShadow = true;
 
-      records.forEach((record, index) => {
-        // 建筑落在真实地形上，略微下沉 1m 以免坡地悬空
-        const baseY = heightAt(record.x, record.z) - 1;
+      const ids: number[] = new Array(entries.length);
+      const baseColors = new Float32Array(entries.length * 3);
+
+      entries.forEach((entry, index) => {
+        const { record, baseY } = entry;
         baseYs[index] = baseY;
+        ids[index] = entry.id;
+        instanceLookup.set(entry.id, { group: buildingGroups.length, instance: index });
+
         dummy.position.set(record.x, baseY, record.z);
         dummy.rotation.set(0, record.rotation, 0);
         dummy.scale.set(record.width, record.height + 1, record.depth);
@@ -547,17 +619,118 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
           height: record.height,
         });
         mesh.setColorAt(index, tint.setRGB(r, g, b));
+        baseColors[index * 3] = r;
+        baseColors[index * 3 + 1] = g;
+        baseColors[index * 3 + 2] = b;
       });
 
       mesh.instanceMatrix.needsUpdate = true;
       if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
       (geometry.getAttribute('aBaseY') as THREE.InstancedBufferAttribute).needsUpdate = true;
       scene.add(mesh);
-      buildingGroups.push({ mesh, total: records.length });
+      buildingGroups.push({ mesh, total: entries.length, ids, baseColors });
     });
+
+    // 500m 瓦片 AABB 粗筛索引（与地形 LOD 瓦片同尺寸）
+    pickTiles = buildPickTiles(
+      buildingGroups.flatMap((group) =>
+        group.ids.map((id) => {
+          const record = chunk.records[id];
+          return {
+            id,
+            x: record.x,
+            z: record.z,
+            width: record.width,
+            depth: record.depth,
+            height: record.height,
+            rotation: record.rotation,
+            baseY: heightAt(record.x, record.z) - 1,
+          };
+        }),
+      ),
+    );
 
     applyInstanceLimit();
     markShadowDirty();
+  }
+
+  /* --------------------------- 拾取 / 高亮 --------------------------- */
+
+  const pickRaycaster = new THREE.Raycaster();
+  const pickNdc = new THREE.Vector2();
+  const pickCandidates = new Set<number>();
+  let lastPickMs: number | null = null;
+  const highlightColor = new THREE.Color();
+
+  function writeInstanceColor(group: BuildingGroup, instance: number, boosted: boolean): void {
+    const index = instance * 3;
+    const base = group.baseColors;
+    const color = boosted
+      ? brightenColor({ r: base[index], g: base[index + 1], b: base[index + 2] })
+      : { r: base[index], g: base[index + 1], b: base[index + 2] };
+    group.mesh.setColorAt(instance, highlightColor.setRGB(color.r, color.g, color.b));
+    if (group.mesh.instanceColor) group.mesh.instanceColor.needsUpdate = true;
+  }
+
+  function applyHighlightColor(buildingId: number | null, boosted: boolean): void {
+    if (buildingId === null) return;
+    const location = instanceLookup.get(buildingId);
+    if (!location) return;
+    const group = buildingGroups[location.group];
+    if (!group) return;
+    writeInstanceColor(group, location.instance, boosted);
+  }
+
+  function setHighlight(buildingId: number | null): void {
+    if (buildingId === highlightedBuildingId) return;
+    if (highlightedBuildingId !== null) applyHighlightColor(highlightedBuildingId, false);
+    highlightedBuildingId = buildingId;
+    if (highlightEnabled) applyHighlightColor(buildingId, true);
+  }
+
+  function setHighlightEnabled(enabled: boolean): void {
+    if (enabled === highlightEnabled) return;
+    highlightEnabled = enabled;
+    applyHighlightColor(highlightedBuildingId, enabled);
+  }
+
+  /**
+   * 屏幕拾取：像素 → NDC → 射线 → 500m 瓦片 AABB 粗筛 → InstancedMesh raycast。
+   * 飞行中直接返回 null（拾取暂停），耗时记录在 lastPickMs 供 HUD / 冒烟断言。
+   */
+  function pickBuilding(clientX: number, clientY: number): number | null {
+    if (isFlying()) return null;
+    const startedAt = performance.now();
+
+    const rect = canvas.getBoundingClientRect();
+    const ndc = screenToNdc(clientX, clientY, {
+      left: rect.left,
+      top: rect.top,
+      width: rect.width,
+      height: rect.height,
+    });
+    pickRaycaster.setFromCamera(pickNdc.set(ndc.x, ndc.y), camera);
+
+    queryPickCandidates(pickTiles, pickRaycaster.ray, pickCandidates);
+    let result: number | null = null;
+
+    if (pickCandidates.size > 0) {
+      const meshes = buildingGroups
+        .filter((group) => group.mesh.count > 0)
+        .map((group) => group.mesh);
+      const hits = pickRaycaster.intersectObjects(meshes, false);
+      for (const hit of hits) {
+        const group = buildingGroups.find((item) => item.mesh === hit.object);
+        if (!group) continue;
+        const id = resolveInstanceId(hit.instanceId, group.ids, group.mesh.count);
+        if (id === null || !pickCandidates.has(id)) continue;
+        result = id;
+        break;
+      }
+    }
+
+    lastPickMs = performance.now() - startedAt;
+    return result;
   }
 
   function applyInstanceLimit(): void {
@@ -638,6 +811,11 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
     await renderer.compileAsync(scene, camera);
     render();
 
+    // 拾取预热：先跑一次完整粗筛 + raycast，避免首次点击把 JIT / boundingSphere
+    // 初始化算进 8ms 拾取预算；预热结果不保留
+    pickBuilding(viewport.width * 0.5, viewport.height * 0.5);
+    lastPickMs = null;
+
     return {
       frames: profiles.length + 1,
       elapsedMs: Math.round((performance.now() - startedAt) * 10) / 10,
@@ -655,7 +833,82 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
   const projectionVector = new THREE.Vector3();
   let lastClamp = { clampedHorizontal: false, raisedFromTerrain: false };
 
+  /* ----------------------- 飞到 POI（600ms 缓动） ----------------------- */
+
+  let flightPlan: FlightPlan | null = null;
+  let lastFlightTarget: { east: number; north: number } | null = null;
+  let lastFlightError: number | null = null;
+
+  function flyTo(east: number, north: number, durationMs = FLY_DURATION_MS): void {
+    // 终点先做 ±1900m 边界夹取，飞行过程与落点都不会越界
+    const targetEast = clampHorizontal(east);
+    const targetNorth = clampHorizontal(north);
+    const targetZ = -targetNorth;
+    const targetY = heightAt(targetEast, targetZ);
+    const delta = {
+      x: targetEast - controls.target.x,
+      y: targetY - controls.target.y,
+      z: targetZ - controls.target.z,
+    };
+
+    flightPlan = {
+      fromTarget: { x: controls.target.x, y: controls.target.y, z: controls.target.z },
+      toTarget: { x: targetEast, y: targetY, z: targetZ },
+      fromCamera: { x: camera.position.x, y: camera.position.y, z: camera.position.z },
+      toCamera: {
+        x: camera.position.x + delta.x,
+        y: camera.position.y + delta.y,
+        z: camera.position.z + delta.z,
+      },
+      startedAt: performance.now(),
+      durationMs: Math.max(1, durationMs),
+    };
+    focusPoint = null;
+    lastFlightTarget = { east: targetEast, north: targetNorth };
+    lastFlightError = null;
+    // 飞行期间关掉轨道控制，结束后再打开，避免阻尼和缓动互相打架
+    controls.enabled = false;
+  }
+
+  function cancelFlight(): void {
+    if (!flightPlan) return;
+    flightPlan = null;
+    controls.enabled = true;
+    lastFlightError = null;
+    controls.update();
+  }
+
+  function isFlying(): boolean {
+    return flightPlan !== null;
+  }
+
+  function stepFlight(now: number): void {
+    if (!flightPlan) return;
+    const plan = flightPlan;
+    const sample = flightSample(plan, flightProgress(now, plan));
+    controls.target.set(sample.target.x, sample.target.y, sample.target.z);
+    camera.position.set(sample.camera.x, sample.camera.y, sample.camera.z);
+
+    if (sample.done) {
+      // 终点误差用采样目标与计划目标比较，正常应为 0（浮点误差量级）
+      lastFlightError = flightError(sample.target, plan.toTarget);
+      flightPlan = null;
+      controls.enabled = true;
+      controls.update();
+    }
+  }
+
+  function getFlightState(): FlightState {
+    return {
+      active: flightPlan !== null,
+      targetEast: lastFlightTarget?.east ?? null,
+      targetNorth: lastFlightTarget?.north ?? null,
+      lastErrorM: lastFlightError,
+    };
+  }
+
   function focusOn(east: number, north: number): void {
+    cancelFlight();
     focusPoint = new THREE.Vector3(east, heightAt(east, -north), -north);
   }
 
@@ -679,6 +932,7 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
   }
 
   function resetView(): void {
+    cancelFlight();
     focusPoint = null;
     camera.position.copy(initialCameraPosition);
     controls.target.copy(initialTarget);
@@ -687,6 +941,7 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
 
   /** QA / 评审截图用：把目标点放到指定 ENU 坐标，并按给定距离沿初始视线摆放相机 */
   function setView(east: number, north: number, distance: number): void {
+    cancelFlight();
     focusPoint = null;
     const targetY = heightAt(east, -north);
     controls.target.set(east, targetY, -north);
@@ -790,8 +1045,12 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
   }
 
   function render(): void {
-    controls.update();
-    stepFocus();
+    if (flightPlan) {
+      stepFlight(performance.now());
+    } else {
+      controls.update();
+      stepFocus();
+    }
     lastClamp = applyCameraConstraints(camera.position, controls.target, heightAt);
     updateShadowCamera();
     if (terrainLod) terrainStats = terrainLod.update(camera.position);
@@ -843,6 +1102,18 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
     },
     getTerrainStats: () => terrainStats,
     setBuildings,
+    pickBuilding,
+    getLastPickMs: () => lastPickMs,
+    getBuildingRecord: (buildingId) => buildingRecords[buildingId] ?? null,
+    getLandmarkBuildingId: () => landmarkBuildingId,
+    setHighlight,
+    getHighlight: () => highlightedBuildingId,
+    setHighlightEnabled,
+    isHighlightEnabled: () => highlightEnabled,
+    flyTo,
+    cancelFlight,
+    isFlying,
+    getFlightState,
     prewarm,
     setParks(items) {
       parksData = items;

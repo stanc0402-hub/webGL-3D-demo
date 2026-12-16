@@ -36,7 +36,8 @@ describe('标签分层（屏幕像素/米）', () => {
     expect(layerForPixelsPerMeter(0.5)).toBe('mid');
     expect(layerForPixelsPerMeter(1.4)).toBe('near');
     expect(LABEL_LAYER_KINDS.far).toEqual(['landmark']);
-    expect(LABEL_LAYER_KINDS.mid).toEqual(['landmark', 'park']);
+    expect(LABEL_LAYER_KINDS.mid).toEqual(['landmark', 'park', 'bridge']);
+    expect(LABEL_LAYER_KINDS.near).toContain('bridge');
     expect(LABEL_LAYER_KINDS.near).toContain('road');
     expect(LABEL_LAYER_KINDS.near).toContain('district');
   });
@@ -153,24 +154,25 @@ describe('屏幕 AABB 碰撞剔除', () => {
 });
 
 describe('标签数据派生', () => {
-  it('地标 + 10 个公园 + 片区 + 主干道路名，类型齐全', () => {
-    const parks = Array.from({ length: 10 }, (_, i) => ({
-      name: `公园 ${i + 1}`,
-      type: 'park',
-      source: 'procedural',
-      ring: [0, 0, 100, 0, 100, 100, 0, 0],
-    }));
-    const roads = [
-      { name: '海天路', class: 'primary', path: [0, 0, 100, 0] },
-      { name: '天台路', class: 'secondary', path: [0, 100, 100, 100] },
-      { name: '小路', class: 'footway', path: [0, 200, 100, 200] },
-      { name: '海天路', class: 'primary', path: [0, 300, 100, 300] },
-    ];
+  const parks = Array.from({ length: 10 }, (_, i) => ({
+    name: `公园 ${i + 1}`,
+    type: 'park',
+    source: 'procedural',
+    ring: [0, 0, 100, 0, 100, 100, 0, 0],
+  }));
+  const roads = [
+    { name: '海天路', class: 'primary', path: [0, 0, 100, 0] },
+    { name: '天台路', class: 'secondary', path: [0, 100, 100, 100] },
+    { name: '小路', class: 'footway', path: [0, 200, 100, 200] },
+    { name: '海天路', class: 'primary', path: [0, 300, 100, 300] },
+  ];
+  const assets = {
+    parks: { version: 1, units: 'm', frame: 'enu', items: parks },
+    roads: { version: 1, units: 'm', frame: 'enu', items: roads },
+  };
 
-    const specs = buildLabelSpecs({
-      parks: { version: 1, units: 'm', frame: 'enu', items: parks },
-      roads: { version: 1, units: 'm', frame: 'enu', items: roads },
-    });
+  it('地标 + 10 个公园 + 片区 + 主干道路名，类型齐全', () => {
+    const specs = buildLabelSpecs(assets);
 
     expect(specs.filter((item) => item.kind === 'landmark').length).toBe(1);
     expect(specs.filter((item) => item.kind === 'park').length).toBe(10);
@@ -181,5 +183,59 @@ describe('标签数据派生', () => {
       '天台路',
     ]);
     expect(specs[0].detail?.titleEn).toBe('Shennong City');
+  });
+
+  it('传入 POI 时，地标 / 公园 / 桥梁标签带详情且不重复', () => {
+    const poiBase = {
+      lat: 27.8,
+      lon: 113.1,
+      elevation: 55,
+      illustrationLabel: 'AI 示意插画占位',
+      buildingId: null,
+      source: '测试来源',
+      body: '测试正文',
+    };
+    const pois = [
+      {
+        ...poiBase,
+        id: 'landmark-shennongcheng',
+        kind: 'landmark' as const,
+        titleZh: '神农城',
+        titleEn: 'Shennong City',
+        east: 0,
+        north: 0,
+      },
+      ...parks.map((park, index) => ({
+        ...poiBase,
+        id: `park-${index + 1}`,
+        kind: 'park' as const,
+        titleZh: park.name,
+        titleEn: `Procedural Park P0${index + 1}`,
+        east: 10,
+        north: 10,
+      })),
+      {
+        ...poiBase,
+        id: 'bridge-株洲大桥',
+        kind: 'bridge' as const,
+        titleZh: '株洲大桥',
+        titleEn: 'Zhuzhou Bridge',
+        east: 300,
+        north: 200,
+      },
+    ];
+
+    const specs = buildLabelSpecs(assets, pois);
+    expect(specs.filter((item) => item.kind === 'landmark')).toHaveLength(1);
+    expect(specs.filter((item) => item.kind === 'park')).toHaveLength(10);
+    expect(specs.filter((item) => item.kind === 'bridge')).toHaveLength(1);
+    const bridge = specs.find((item) => item.kind === 'bridge');
+    expect(bridge?.detail?.titleEn).toBe('Zhuzhou Bridge');
+    expect(bridge?.bucket).toBe(LABEL_BUCKET.bridge);
+    // 桥梁与公园同桶时桥梁排前面
+    const near = rankLabels(specs, 'mid', 0, 0);
+    expect(near.findIndex((item) => item.kind === 'bridge')).toBeLessThan(
+      near.findIndex((item) => item.kind === 'park'),
+    );
   });
 });
