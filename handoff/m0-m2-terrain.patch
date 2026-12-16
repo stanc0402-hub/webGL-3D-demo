@@ -1,0 +1,1701 @@
+diff --git a/README.md b/README.md
+index 8d54080..21bc4a7 100644
+--- a/README.md
++++ b/README.md
+@@ -44,6 +44,7 @@ npm run assets:build -- --src /path/to/m0-4km
+ ├── public/assets/                 运行时资产（由脚本生成，已提交）
+ │   ├── manifest.json              每个文件的字节数 + sha256 + 总量
+ │   ├── buildings.bin              1800 × 32B 定长记录
++│   ├── footprints.bin             100 个 OSM 锚点 × 真实多边形（663 顶点，6936B）
+ │   ├── dem/terrain_r{r}_c{c}_{near|far}.bin   8×8×2 = 128 块瓦片
+ │   ├── parks.json / roads.json / water.json   ENU 米制矢量图层
+ ├── src/
+@@ -70,9 +71,10 @@ npm run assets:build -- --src /path/to/m0-4km
+ - `OrbitControls`：阻尼、俯仰角限制、距离 60–3200m。
+ - 光照：`HemisphereLight` + 单个 `DirectionalLight`，`PCFSoftShadowMap`，**单张阴影贴图覆盖半径 500m**。
+ - 地形：8×8 块 500m 瓦片拼成 4km × 4km 网格（近档 33×33 → 129×129 节点，远档 17×17 → 65×65）。
+-- 建筑：1800 栋按「原型 × 冷暖」**合批成 6 个 `InstancedMesh`** + 1 个地标材质，底部按地形高程落地；每栋带 `aBaseY`（裙房从本栋地面起算）与实例色调微差。
++- 建筑：1800 栋中 **100 个 OSM 锚点用源数据真实多边形**（`footprints.bin`）合并成 **1 个 Mesh / 1 个 draw call**，其余 1700 栋按「原型 × 冷暖」合批成 6 个 `InstancedMesh` + 1 个地标材质；两类建筑都按 footprint 顶点（程序化为四角）+ 中心采样 DEM，基座取最低点、墙体向下延伸裙边（`max(2m, 3×高差)`，封顶 12m），每栋带 `aBaseY`（窗格从本栋地面起算）与色调微差。GLO-30 是 DSM，统一按 **3m 经验值**折回地面（见 §7 假设）。
+ - 图层：公园（合并多边形 1 个 draw call）、水面（1 个）、道路 + 拱桥 + 水岸线合并成 1 个顶点色线图层，全部按地形高程重铺。
+ - 路名（M1 第二批）：140 条带名记录去重成 57 个名称，剔除 2 个桥名（由 POI 卡承担）后烘焙 **55 条**，启动期用 canvas 烘焙成 **2048×768 图集（实测 PNG 233KB）+ 1 个合并网格 = 1 个 draw call**；文字沿道路方向角旋转、逐顶点贴地形抬高 1.6m，单屏 ≤60 / 总量 ≤200，按等级权重 → 距离排序、屏幕 AABB 重叠时丢低优先级；相机像素/米 < 0.6 全隐、> 0.85 全显。DOM 标签层不再出现道路名，只保留 POI / 公园 / 桥梁 / 片区，开关标签层不影响路名。
++- 真实 footprint（M2 第一批）：`source=osm` 的 100 个要素从 `buildings_filled.geojson` 提取真实多边形，构建期写成 `public/assets/footprints.bin`（32B 头 + 100×16B 记录 + 663×8B 局部 ENU 顶点，共 **6,936B**，sha256 进 manifest）；运行时耳切三角化 + 墙体/屋顶/裙边合并成 1 个 Mesh，复用立面窗格材质（世界坐标算 UV），三角形 → `buildingId` 映射用于拾取；程序化建筑仍是矩形 InstancedMesh。合并网格不参与实例裁剪，三档均保留 100 栋。
+ - 交互（M1）：13 个 POI（神农城 + 10 个程序化公园 + 2 座有名字的桥），近层标签开卡、远层只聚焦；canvas 点击走「500m 瓦片 AABB 粗筛 → InstancedMesh raycast」，命中建筑用 instanceColor 提亮，普通建筑开通用卡；POI 卡打开时 600ms 缓动飞到目标点。
+ - 阴影：单张 500m 阴影贴图按需重绘（阴影中心移动 ≥ 1 texel 或几何/档位变化才更新），静止时整帧复用。
+ - 不做：水面反射、后处理、移动端适配。
+@@ -117,6 +119,22 @@ npm run assets:build -- --src /path/to/m0-4km
+ | 26 | u16 | flags | bit0 投阴影、bit1 收阴影、bit2 地标（h≥80）、bit3 地下、**bit4 来自 OSM** |
+ | 28 | u32 | reserved | 0 |
+ 
++**OSM footprint（FPT1）**：32B 头 + `count×16B` 记录 + `vertexTotal×8B` 局部顶点
++
++| 偏移 | 类型 | 字段 |
++| --- | --- | --- |
++| 0 | u32 | magic `'FPT1'` |
++| 4 | u16 | version = 1 |
++| 6 | u16 | count（100） |
++| 8 | u32 | vertexTotal（663） |
++| 12 | u32 | recordOffset = 32 |
++| 16 | u32 | vertexOffset = 32 + count×16 |
++| 20–31 | u32×3 | reserved |
++
++记录 16B：`buildingId u32 | vertexCount u16 | materialId u16 | height f32 | flags u16 | reserved u16`；顶点为相对同下标 `buildings.bin` 记录 (x,z) 的局部 ENU `(x,z) f32`，环已归一化为「俯视顺时针 + 最小坐标起点」，运行时耳切三角化。当前 **100 个 OSM 锚点 / 663 个源顶点 / 6,936B**，sha256 写入 manifest，构建两次字节一致（`scripts/build-assets.test.mjs` 覆盖）。
++
++**DSM 3m 修正假设**：GLO-30 是 DSM，建成区屋顶/树冠会把地面高程抬高。本批对所有建筑采样值统一减去 **3m** 后再取最小值作为基座；假设 4km 研究区全部属于建成区。屋顶高度仍按记录 `height` 从修正后的地面起算，因此建筑不会被整体抬高；裙边向下 `max(2m, 3×局部高差)`（封顶 12m）主要作为 DEM 低估 / 插值误差的安全垫。后续若接入 landcover 掩膜，应只在 urban 类做该修正。
++
+ **DEM 瓦片（DEM2）**：32B 头 + gridSize² 个 **uint16（0.1m 量化）**
+ 
+ | 偏移 | 类型 | 字段 |
+@@ -138,7 +156,7 @@ npm run assets:build -- --src /path/to/m0-4km
+ 
+ **manifest.json**：`dataset`（原点、DEM 参数、高程范围）、`terrain.tiles`（128 条瓦片元信息）、`assets`（每个文件的 bytes + sha256）、`totals`（文件数、总字节、2MB 预算）。构建脚本会回读校验每个文件的字节数与 sha256。
+ 
+-**资产体积与瓦片流式（M1 结论：不做）**：4×4 全套 132 个文件共 **282,116B（≈275.5KiB）**，manifest 的 2MB 预算只用了 13.5%；近档 DEM 单瓦片 **2210B**、远档 **610B**，距「单瓦片 120KB」上限差两个数量级。因此本轮仍然一次拉全量资产，**不引入瓦片流式加载**；等 M2 扩到多城市（城市数 ×N、单城资产量接近 120KB/瓦片）再按相机距离做瓦片调度。当前这套资产的瓶颈在 draw call 与几何量，不在网络。
++**资产体积与瓦片流式（M1 结论：不做）**：4×4 全套 **133 个文件共 289,052B（≈282.3KiB）**（含新增 `footprints.bin` 6,936B），manifest 的 2MB 预算只用了 14.4%；近档 DEM 单瓦片 **2210B**、远档 **610B**，距「单瓦片 120KB」上限差两个数量级。因此 M2 本轮仍然一次拉全量资产，**不引入瓦片流式加载**；等扩到多城市（城市数 ×N、单城资产量接近 120KB/瓦片）再按相机距离做瓦片调度。当前这套资产的瓶颈在 draw call 与几何量，不在网络。
+ 
+ ## 8. 性能基线
+ 
+@@ -150,13 +168,13 @@ npm run assets:build -- --src /path/to/m0-4km
+ 
+ | tier | draw call（静止帧） | 三角形（静止帧） | 建筑实例 |
+ | --- | --- | --- | --- |
+-| high | 18 | 59k（移动/阴影重绘帧 82k） | 1800 |
+-| mid | 18 | 52k（峰值 68k） | 1200 |
+-| low | 17 | 42k | 600 |
++| high | 17 | 60k | 1800（含 OSM 合并 100） |
++| mid | 17 | 53k | 1200（含 OSM 合并 100） |
++| low | 16 | 42k | 600（含 OSM 合并 100） |
+ 
+-贴地路名固定贡献 1 个 draw call（合并网格 + 单张图集），三档不变；相比 M1 第一批（high 16 / mid 16 / low 15）每个档位 +1。
++OSM 真实 footprint 合并网格固定 1 个 draw call / 1,789 三角形，三档都保留 100 栋（不参与实例裁剪）；贴地路名另固定 1 个 draw call。
+ 
+-软件光栅下 P95 帧时间约 2s，**不代表目标机**；真实 GPU 上这一规模的 draw call 与三角形量属于轻负载。冒烟结果落盘 `test-results/perf-report.json`、`smoke-scene.png`、贴地路名截图 `m1-roadnames.png` / `m1-roadnames-zoom.png`（同图归档在 `handoff/`，便于前后对比）。
++软件光栅下 P95 帧时间约 2s，**不代表目标机**；真实 GPU 上这一规模的 draw call 与三角形量属于轻负载。冒烟结果落盘 `test-results/perf-report.json`、`smoke-scene.png`、贴地路名截图 `m1-roadnames.png` / `m1-roadnames-zoom.png`、坡地贴合截图 `m2-slope-building.png`（同图与 before/after 对比归档在 `handoff/`）。
+ 
+ ### 基准模式 `?bench=1`
+ 
+@@ -210,18 +228,19 @@ http://127.0.0.1:5173/?bench=1&mode=long&seconds=600&tier=high
+ ## 9. 测试
+ 
+ ```bash
+-npm test        # 203 个单测
+-npm run smoke   # Chromium：7 个用例（拖拽/切档、标签/路名/卡片/边界、基准三机位短跑、基准 cycle 短跑、基准 long 短跑、手动切档事件、3D 拾取闭环）
++npm test        # 216 个单测
++npm run smoke   # Chromium：8 个用例（拖拽/切档、标签/路名/卡片/边界、基准三机位短跑、基准 cycle 短跑、基准 long 短跑、手动切档事件、M2 坡地贴合、3D 拾取闭环）
+ ```
+ 
+ - `src/geo/enu.test.ts`：ENU 正反算、往返 < 1cm、EPSG:3857 反例。
+ - `src/assets/readers.test.ts`：32B 建筑记录、DEM2 uint16、魔数/版本/截断报错。
+ - `src/assets/terrain.test.ts`：4 块拼合、共享边一致、双线性插值、索引数。
+-- `scripts/build-assets.test.mjs`：同输入两次构建字节一致、manifest sha 校验、切瓦片共享边、脚本 ENU 与运行时 ENU 一致。
++- `scripts/build-assets.test.mjs`：同输入两次构建字节一致、manifest sha 校验、切瓦片共享边、脚本 ENU 与运行时 ENU 一致、footprints 资产 100 条。
+ - `src/scene/buildingStyles.test.ts`：原型判定阈值、批次上限 8、确定性、逐栋色调范围。
+ - `src/scene/terrainLodMesh.test.ts`：切档不重建几何（几何 / position 属性 / 索引对象引用不变，只改 drawRange 与可见性）。
+ - `src/poi/pois.test.ts`：POI 派生（神农城 + 10 公园 + 2 桥）、桥名去重 / 步行街排除、120m 关联半径、来源字段、连续 20 次切换反查。
+ - `src/scene/picking.test.ts`：屏幕坐标 → NDC、500m 瓦片 AABB 粗筛、instanceId → 记录下标、高亮提亮与开关。
++- `src/scene/footprints.test.ts`：顺时针 / 逆时针 / 凹多边形三角化与绕向、裙边高度封顶、基座取最低采样点、DSM 3m 修正、矩形四角 + 中心采样、合并几何三角形 → buildingId 映射、基座间隙 ≤0.2m、坡度最大建筑定位。
+ - `src/scene/flight.test.ts`：600ms 缓动、起止点、终点误差、飞行中缩放距离不变。
+ - `src/perf/bench.test.ts`：P50/P95/P99、卡顿计数、raw/steady 拆分与预热排除、结果装配（画布/DPR/逐帧档位/预算判定）、固定机位时间线、cycle 分段边界与档位顺序、切档首帧排除与 applyMs、long 60s 桶划分 / P95 漂移判定 / heap 斜率。
+ - `src/perf/tierEvents.test.ts`：手动切档、看门狗降档与 cycle 自动切档都落事件，`source` / `windowP95` 字段正确。
+@@ -229,13 +248,13 @@ npm run smoke   # Chromium：7 个用例（拖拽/切档、标签/路名/卡片/
+ - `src/perf/budget.test.ts`：draw call ≤30、high/mid ≤500k、low ≤150k、资产 ≤1MB。
+ - `src/ui/labels.test.ts`：分层、权重分桶、AABB 剔除、POI 详情标签、桥梁与公园排序、DOM 标签不含道路名（road=0）、low 档上限 16。
+ - `src/scene/roadNames.test.ts`：道路方向角翻转、按长度取折线中点、同名取最长、总量截断 200、单屏 60 与 AABB 重叠剔除、缩放淡入淡出区间、图集货架打包确定性 / UV 翻转 / 超限报错、贴地几何顶点（lift=1.6m）与索引数。
+-- `tests/smoke.spec.ts`：真实资产加载、draw call < 30、1800 栋、两档 DEM 各 64 块、标签/开卡/相机边界、远层只聚焦、贴地路名 1 draw call / 单屏 ≤60 / 总量 ≤200 / 图集 ≤300KB、标签层开关不影响路名、切档后路名不变、远层路名淡出为 0、3D 点建筑高亮（拾取 ≤8ms）、点 POI 开卡、飞到 POI 终点误差 ≤5m、普通建筑卡字段、连续 20 次切换、基准 pose / cycle / long 短跑字段齐全（cycle 4 段顺序 + 切档耗时、long 桶 + heap 序列）、运行中手动切档写入 `tierEvents`、无 console error。
++- `tests/smoke.spec.ts`：真实资产加载、draw call < 30、1800 栋、两档 DEM 各 64 块、标签/开卡/相机边界、远层只聚焦、贴地路名 1 draw call / 单屏 ≤60 / 总量 ≤200 / 图集 ≤300KB、标签层开关不影响路名、切档后路名不变、远层路名淡出为 0、OSM footprint 100 锚点 / 663 源顶点 / 6936B / 1 draw call / 基座间隙 ≤0.2m、坡地贴合截图、切档后合并网格不丢、3D 点建筑高亮（拾取 ≤8ms）、点 POI 开卡、飞到 POI 终点误差 ≤5m、普通建筑卡字段、连续 20 次切换、基准 pose / cycle / long 短跑字段齐全（cycle 4 段顺序 + 切档耗时、long 桶 + heap 序列）、运行中手动切档写入 `tierEvents`、无 console error。
+ 
+ ## 10. 下一步
+ 
+-1. 瓦片流式：M1 实测 4×4 全套 282KB、单瓦片最坏 2210B，远低于 120KB/瓦片预算，**本轮不做**；M2 多城市数据量上来后再按相机距离调度。
++1. 瓦片流式：M1 实测 4×4 全套 289KB、单瓦片最坏 2210B，远低于 120KB/瓦片预算，**本轮不做**；扩到多城市、数据量上来后再按相机距离调度。
+ 2. 贴地路名现在是 32m 世界字高、单色无描边；后续可补屏幕空间最小字号与沿路曲线的逐字弯曲（描边会突破 300KB 图集预算，需要换 SDF 或分块图集）。
+-3. 建筑几何仍是盒体（procedural 用 w/d/rotation，OSM 用 AABB），后续接真实轮廓 + LOD + 材质分桶。
++3. 建筑已接入 OSM 真实轮廓（100 个锚点、1 个合并 Mesh）；下一步补 OSM `height`/`levels` 标签优先级、带 landcover 掩膜的 DSM 修正，以及 OSM 合并网格的 LOD（当前 1,789 三角形全档常驻）。
+ 4. 道路目前在高度图上抬 0.7m 画线，后续可做路宽挤出与交叉口处理。
+ 5. POI 先覆盖 13 个数据内地点（其中 9 个 120m 内有建筑、可 3D 拾取）；补真实公园 / 桥梁资料前不写入史实，只保留数据来源说明。
+ 6. 数据侧：`server` 端缓存与 gzip/brotli，manifest 版本号变更时整体失效重拉。
+diff --git a/public/assets/footprints.bin b/public/assets/footprints.bin
+new file mode 100644
+index 0000000000000000000000000000000000000000..10efc41c0f524b265872b05a84a5e309fbc925ab
+GIT binary patch
+literal 6936
+zcmZ9Q30Rd?x5tl!sDy-w6Q~F%V#q}zLqa+4-jd)%;y_AVB`+7P6iu^o9uN`v_>9O|
+z0cSK)Li8g;&%0k0Cp4!rGekrraxBx*%<ujVUp=0Cd>%RH_wN1fVePg4YwZ&<a@c?-
+zrexD92a~Cb$z)1$;*Z@wM^h7?XreWLt>0{!*Zv<rXUC3q+|-V()7g&aYRBGo{F)t)
+zf?M0HF9~kTf0IdXTyF~BoNd}C!M5|QZDjuZ)!$;rr{Lx`@1KT!ZTL)M|7Z63&W^ut
+zWd8g$e!X4$kFc}J!E`IGK(pG{iJ@%Q=L);o%-0sSU5{sD`?L3Z+qDbW!{+_|jr^>C
+zENna9aJ%=j?0BPHe`g%P_Wf627n}L^!%jB)JJ{I&+58oD+!qJ39WM!XvKj9!yY^{z
+zJPU4NGv6nT?_=1%?7yP1|FiiE?cU!BTYd2F{`>6ue+B<1ME>Jn7TD_3fA>ERx3J-F
+z8{fxhf5p#LyY`2$?RZZb`#&4chXAt1(BI>aY2;_)725G`*w$WG?b@AKtgU?`;HEbA
+zO>As`W}lUId;+!||9WHlv-SLJ$4~9JDVw#O-_?#aJC1>E=No9pv348>x3JmI8?bG>
+zjIrzgCTyz@<KUJy@4s!=e;RCSulMcVpJCU35p28PC3c)`$II>bV>|xTj@Q7=Y}UIT
+zwzXHj9T(W~CcF0yyY@qN?MLj|kHNO~xB}bmw_#fcV~V?%l2_XsiOc;3Ea#fN1T10I
+z<A)gI@}oY&?YkJ6+kTLMC9GfrR^7iyFjn>-D!iMHktG`@2v}~JI#hLV9Am)hVc{D_
+zN=m%AxcLnkmN`Md5?1bMqYPNhe<#)`@a)07L*<aLFab+g!3L~W9*Q$2=5!M8^^23Y
+z;sOLLVFeqo8uX7S!!>A-I{ra_=1CB+gaynz32M`8!&LgsDs6Q58Et06IRT4Z(R)=@
+z*Hj%=7dL0B;Hsr!`ou5HBWstk&P?HVd8umf4^*&HC%#a>oJ*GG-n)fk{QpW=z{Vh#
+z-3m4?oz{#aU52Y$XCsU!JDM_nYh(T4kHofhm3jxqhvuV$+cDl4ksPsC)XaK8&h}_3
+z3kS@X7yVkvZR<XiD-X4h-s!now<Yd!{o!6Jq<NU!bfmL&T<JDi7>6E2%6Qi|jWjJp
+z7FNtO@}{_3-!}>?Zkoeio@n%QHk3@7YMiR<h@Dc6*&dpqPV_Yf>`OPc+zXMJVis*n
+z<$L`G8pS2WvU`ZL;j-wcES?stoZq-8pI(R*vdh;p{+|x=*M9rtp&5PU<?v7C_>bS^
+zyxx+GBdfYT5gBdMWlYTpExX-3`QgEA&Tq8r=G4n@2n>)9C#D$*$#tT<bh9zMtcy63
+zbimjZ-CFq+pE2_8?zPTigoc)=U;q43FId~mXm@F>zW;cHku@nzbG|s;sOq|1jCZS7
+z%Z>T$`-VF7V51u3vR&=FzY+UyQ`^>E5P=!z81DjSa86CGpD(?FH$*<YFkgD?%80zT
+zy^r;M5j(yQcE2HLH|qbmt?tZer!qyZ=;ypfz+&NwFj2czSFrL5Uc?+%w3Yo^vbTHz
+zTR+v2E*;hWf$uYyyWz3RS4L$Oh{+QMOPINQ@#z8u8=H=_W33sM^7sFxa@$W6%Z<IF
+zd&o4wbK=B9cL@C2%Ia2JvN$?8SU);=1pDu+Uw(90)&DU9-ziabXPk+XLiX2H>ybD?
+znR`DquTCwoRKGsd98q0u>5;hGGIswdt!CC?%OIE2T0iG;T1?F{?bkow*UCDlN8XCl
+zwb0Pk=E90#(R=JP?eV;+;_Kh4wRg(r2p5M>#M(9Q;d7tx{S6_LHj2Evqr}XH0=~b1
+z9ZRs8vzYDig&44Jgn35pB2oVS2y-{5MWVs~E!{hPhe)cM*!Wpk;iJMb3&hh4zG{kl
+zfmofItVV|?<Lk+4wnwsHK9#*{llElC3^lW16YGmtDJeJ1MIGbS&YyoV`xN(KZ_D(m
+zt}hW+IeK{MNcO#){{xiAu549$%w0uPZ&M3bbW$t(ZzcwM3Yhci#JOx1uzGsILmkYI
+zXU<fus_Toa#e;o#sdvgh)p@S6Zh0A;o9-I4O0DhCOv3WegI=0z&|(1_P74>PQ<YmZ
+zK1I&$Et*&G4lSu}i$2$UK!<g&-2;u}h?b(Zo0swRZ~qi0H#X%=SBN2Dn?>=oaxJ%g
+zTiMTfw?;pC*7uN}HR%fL%Ti~3-3<Dvn#a+`$&J~%$<*C=7*KBZPB-x9Ky*uq9*H3W
+z#{PlmmQt|tyL?$qpZKo$eZ)9ycSdAQipEdQiIkKBA|d$`v9f;#XVg~&m2_jzOGQ*x
+zPnCB!6YbidywiJ&OtFFeT-Vi!U^OHxO<jI8h<#;Zr=8+f+)LK+MR3((Rn|FIw7Ya%
+znM^5)@v-%{Dlnrjc8@gn-T!aRr<a=%Ts2y#6E*7h5ua%%H!5Q2W37I+D{($f&`&Nm
+z>dco;H$g)Z(b=bp=jzwFJ;@7Ba^Z?NF|ziN2o2pM>dx%sTv|x?v?5V@%v%mGTOelS
+z`lDZ&*8b9Dy02p1av^^>8N;$$i8Re*pd;Gq)U#^SYbjduq6Nw!&=1|8tm<d`7&Wu5
+zn={2|ZLYb_98)t$i+5ct?rje=ejl-jxpb9Occ$N=2ZPXOZ(;5|OUyO<S)Ysao9|iN
+z(-z>@Z5Y>=*gtNWKCzV=?`G0tYSI+_)Y(l#jCj{mTEn(iIIrO%_F4yHa{V9LkuL4=
+zZFf<!VV!m`Ul(Kdcay`i_i;{r(41Us+Esq@ksx2Sk>RE3B2C|?ogcagU$}2c(;eCW
+zXiLe4e-pzyw2`$v$bVgA-rZ1@xIBcs)x<h4+MA-bOzkciAC2p$<=p;~_=;v-U*f-h
+zM%|eTeTut}kyQ7Q-YLP+F!#<Q-qX;JE!x9?A}uQGD^cK?Ct_;86f;_z<m%MnoZlJo
+zWXJQILm@FUSu`)wnSVO#kJAe)KGU*Sy`oRdX{kS+cTKB16H9zPLNiiSVTB8M{#D}I
+zhrIm{6}qPx`n5;#o^>A8DWMNKnWq<cUL{w4tT*r3)JW5Nkuxh*RMyLUo>cL!;n<}T
+zAAOn6lLA(1kh^hj`?uzJ*PCdmC;qwzEgy(REMx7##O3$mRHdh&pB(Qt8ok?XWmVMi
+zuyR`14!uZ4qetn3TmtavW0vK{WEEcOE($BM%tOLvlBWyNnL_sHMXtZ5(ckKW`i$Jp
+z#KTNABlj?|*aaPaUC$JS8mw`?=F(%48my<J)RP~ktJSGB*nKf^S1-ysPe<Eo@T0{l
+zqwQVte;j+eO+FYee2Ta5{Vh?|bqiyc;Mbpv>{Yu(H>c0VuYXP=cicrU-evE%(Towq
+z>Mr3LG+ZS|?4oapy0`sv;%m2}zbfz?L7sU;o5h^C{5tWNEMWB4OLL6BLas|jCzhE@
+zHoQRJyXHYIoAk4rLh<{#D)w4y>W#YsmJR-M@qyM7R+ml}VqYKh;8VW)30ORy=c~bd
+z_fu=vj6z?t(VPw{P0uGcjKW8<#l)Nr_;5aZtki2}rJ`r+bhptT3K+jm73&X|ks~9t
+zDeil;O|P}J(5}(WJ}T9d9ZIj=dIX(2uEA*ByN#bPwN)-U<)?>bE@NF))Lyy7rmqI$
+zt5v#Ve7-tAGzUARsgoN6#T56OdPMbBG%p{&%n}_OSBOIoen59M&i5hnx8Yeb{^)}5
+z#B(-V@tLjcrv*9ro=Ql*sA{){h_bxrjF}BNB5`>=e$++ME}a(MAQ$fzu;Ej@mAx(|
+zCO%O$v-~;Nt?YHN=6CrMa-~1@!d(>_8lkzT?P1J({Pr&AJWt<u|0{GkU){=CV92CV
+z+RV4-7+a=B3s`1N`cQwTe4cD~sX2Nxl{uTJz-Fn$Q#2ZNja<@<ym&+0nUhQYFQ>+x
+zqp$40n{zhdQ+4{<HJSQ*{l3+2#r5ImjSsA65m|a{j-sB?%koUrR*#6ao#;|03Cq~=
+zkFd#30h6m9sO}+4^_@T0Q)_f4|34rO{HPi3h+*0J#Loh8Fn_q-&1pJ$p))$<Xf!V>
+zASQmK_D;u6j?~o!*z`x%l}@Z)MT0H+#m&R;^Frm~a9K}CR`|;b@?|ML?I_OrZV=(6
+zCUR36_IXu&cyJ-U_9F39XXZUY-Dt7a?7YVr>uOl`dF*po&tCPVfYGOhMxTNiKa?{Z
+z$owy=^7q53RYDoZkNtHd9>R&`F?#(Uf!MK^)lQcBKU!%%#U+*oe;*A^=iJiuc-J6p
+z_NVQQwQF+p`9FCWff=W@yt}{QBL}q7W54nlC}^ji-Kd=!(ptjo)0KPAo7ljKnmGqQ
+zaFt1Q3E04i8a;=6nWnNPUB$Mu@ZVYilcTRvi_F4*YtgA$YQQV*hP967Q^LafIoJF)
+z^`;wj@nZJ&yt#Q%U+lO<z|;Z%HV0;mMT?fGJ5QQ$?`fu8I^BS83>UBr4b9RMmtUhs
+z8?It%o|224xTpB*4+B2de>t}jJAH))UZ-Yh;104<z|_3g$&U@x0)EEP!N;-vIJG`1
+zOu`c8ZZJ;3)IWJ@VonHppGgeqdT8hfJuqV@F_9-aB}~K@+eX6Vfkfk*kCv$BMP-`f
+zxBnwy{A~#uSEj>8_{-7M)^YS}C61mPC}9axd$=jsNJ%+O{q~J|Jg)-1`3_w@O>RC*
+zOrPK$lxdMkM=S&OwYHoe>Y&rkJtB&Fe3icbu%v%JaTkUCR%tLfHJ@5>0Cr5%xz}(G
+zTQwLvrfD$euvPDo7(ret)vdk~TvbjT9f2nA)s7Cf=A?2xw|x}#RfRU*O|pj5=t&gu
+zT%p4X)<gGn<Bn2HY&94A?uSX3d|ga!+??DTW~@#%@VkSwm+7O!E#wD7gQ?~I#hubZ
+zZtTomESx(>1vYw7z}(}K%(?B`b6*RmX04$%b0wd&GVaWIK`)K*HD=_-pxZxT_l^Rl
+zK5A(W-Qy*BPQ7-M`0K8!ws>;4o1ho}(g!`eVeaumAoE1C=X>b3r{Fnv(VBy^J$f@w
+zG``w|`qu+3cEb0}tZyTEHiQ`bLsY+>eSqh3bofZ(kbB;rF6{j`G`AK0{|MhSb7tk7
+zX(xQ+A$#qquf7vvcm-EQ=G+c3&iZ;$cmBv80|n1z2gm=?vTpU1$q^swrN{1LleL`F
+zJ!`vif6m#sxH*9Mc!&?bOfFr--8WRgVtCm+bAjhW_Wm+{xr(^#z}@FI^{`nlTK^F~
+z`lT+DX0Y#p`0NB@=g;ZX2LVP=$6vH>e(xkR+BOisF~o1WpubE=KF@vhBS}B?PTy$W
+z8?1Ikk2E?ZNPMDNS?jcmn^#lI1>)yxgxlx`XvSWAy@EVc%D&UIz>E`Um#22t_b7gs
+zVJYieMV?uP{#BC?+^w-fKJS2TS_I<}KdZ>i0gQc_yN%RCn%9!ogYeZIv^PN?YPmO^
+z>G%7HADG)89m%n_Q^TC+?sG~XS$hGSzr?+382%O^V8)N*UU$LD)LqNa3s3T}qW=bM
+z=g&*oOC?$mkAFKbet~vp&Tm@!&F9hLc;-sLpNFuwa`fO!_MybipJRD{nX=}|wQCNb
+z8LsN<-yDrh5ujJUZldlD=UfV?SvpV~KPAT(m}$ok!|8XFvuR0P^aXy~MHNpgLU(#|
+z#$RwR^x-a4#5}!O+f4N^z>%1JSGBv;k+zw{`cuvN8w{+1N(L(Di=Sz~oD*njr3MQa
+z9TV)olG-eh-(^168~n#m<9wyTXxHZ&jNg8xpY<Jx%}vZ3WzC=DoPp#j6ZtiYdZ8J$
+zTNw3lrFQ&-m&hqsut^y4SE<9~oGaW3cTrm`&`UP#Vjm9FjYC;e5NEosF@9(#cg0Xw
+zXOqW*SW8pxvR$$DPxvIigZXbmW4$@UpSWkX<Ze>Uy~v-su1Hz$6(-Ypd|;y<JN^dG
+zrs&(&U7{umCC7fu-KQ(Me1kjO^O4j#=us$l-JR^yn|xox+Pk6gY2?sX+3OF~Mb{#E
+zZe?nYb<~A{#LhYDwEeo@We21B^-i48D#r2V{2j<O&f3^l9r!)w@j==p?W$zMVdnQ%
+zPkJ;l&JRt{T^7B-?`z)Je1o|BC|1DKL2V*~N}T1`{XuH|;ZxWp7F~LPuKFCT-C9lD
+zcP01cQZKgQcamzcWoke2d9~m<c_@RrvJLmfQ}}Zz_mk7)h>i#6zjH<9+z!D1-oXF8
+zsVDd2$KOz6U!>lN)@Ua;1fYYL=<kWP-EHi@@BVb2JCIj@M5h;9c;49W@x0~eLL1_2
+a0rkxHoc{-mQ^ol$z_#DxmmgriD)oPHXNVgB
+
+literal 0
+HcmV?d00001
+
+diff --git a/public/assets/manifest.json b/public/assets/manifest.json
+index c98c06e..67b7a95 100644
+--- a/public/assets/manifest.json
++++ b/public/assets/manifest.json
+@@ -1 +1 @@
+-{"version":2,"dataset":{"label":"M0 4km × 4km（UTM 49N / WGS84）","origin":{"lon":113.1284767,"lat":27.8213698,"height":0},"sideMeters":4000,"enuOriginOffset":{"east":0,"north":0},"dem":{"source":"Copernicus DEM GLO-30（ESA/DLR，需署名）","masterNodes":257,"masterSpacing":15.625,"scale":10,"tileSize":500,"tilesPerSide":8,"nearNodes":33,"farNodes":17},"heightRange":{"min":26.26178550720215,"max":99.40923309326172}},"terrain":{"tiles":[{"id":"terrain_r0_c0_near","level":"near","row":0,"col":0,"gridSize":33,"spacing":15.625,"originEast":-2000,"originNorth":2000,"file":"dem/terrain_r0_c0_near.bin"},{"id":"terrain_r0_c1_near","level":"near","row":0,"col":1,"gridSize":33,"spacing":15.625,"originEast":-1500,"originNorth":2000,"file":"dem/terrain_r0_c1_near.bin"},{"id":"terrain_r0_c2_near","level":"near","row":0,"col":2,"gridSize":33,"spacing":15.625,"originEast":-1000,"originNorth":2000,"file":"dem/terrain_r0_c2_near.bin"},{"id":"terrain_r0_c3_near","level":"near","row":0,"col":3,"gridSize":33,"spacing":15.625,"originEast":-500,"originNorth":2000,"file":"dem/terrain_r0_c3_near.bin"},{"id":"terrain_r0_c4_near","level":"near","row":0,"col":4,"gridSize":33,"spacing":15.625,"originEast":0,"originNorth":2000,"file":"dem/terrain_r0_c4_near.bin"},{"id":"terrain_r0_c5_near","level":"near","row":0,"col":5,"gridSize":33,"spacing":15.625,"originEast":500,"originNorth":2000,"file":"dem/terrain_r0_c5_near.bin"},{"id":"terrain_r0_c6_near","level":"near","row":0,"col":6,"gridSize":33,"spacing":15.625,"originEast":1000,"originNorth":2000,"file":"dem/terrain_r0_c6_near.bin"},{"id":"terrain_r0_c7_near","level":"near","row":0,"col":7,"gridSize":33,"spacing":15.625,"originEast":1500,"originNorth":2000,"file":"dem/terrain_r0_c7_near.bin"},{"id":"terrain_r1_c0_near","level":"near","row":1,"col":0,"gridSize":33,"spacing":15.625,"originEast":-2000,"originNorth":1500,"file":"dem/terrain_r1_c0_near.bin"},{"id":"terrain_r1_c1_near","level":"near","row":1,"col":1,"gridSize":33,"spacing":15.625,"originEast":-1500,"originNorth":1500,"file":"dem/terrain_r1_c1_near.bin"},{"id":"terrain_r1_c2_near","level":"near","row":1,"col":2,"gridSize":33,"spacing":15.625,"originEast":-1000,"originNorth":1500,"file":"dem/terrain_r1_c2_near.bin"},{"id":"terrain_r1_c3_near","level":"near","row":1,"col":3,"gridSize":33,"spacing":15.625,"originEast":-500,"originNorth":1500,"file":"dem/terrain_r1_c3_near.bin"},{"id":"terrain_r1_c4_near","level":"near","row":1,"col":4,"gridSize":33,"spacing":15.625,"originEast":0,"originNorth":1500,"file":"dem/terrain_r1_c4_near.bin"},{"id":"terrain_r1_c5_near","level":"near","row":1,"col":5,"gridSize":33,"spacing":15.625,"originEast":500,"originNorth":1500,"file":"dem/terrain_r1_c5_near.bin"},{"id":"terrain_r1_c6_near","level":"near","row":1,"col":6,"gridSize":33,"spacing":15.625,"originEast":1000,"originNorth":1500,"file":"dem/terrain_r1_c6_near.bin"},{"id":"terrain_r1_c7_near","level":"near","row":1,"col":7,"gridSize":33,"spacing":15.625,"originEast":1500,"originNorth":1500,"file":"dem/terrain_r1_c7_near.bin"},{"id":"terrain_r2_c0_near","level":"near","row":2,"col":0,"gridSize":33,"spacing":15.625,"originEast":-2000,"originNorth":1000,"file":"dem/terrain_r2_c0_near.bin"},{"id":"terrain_r2_c1_near","level":"near","row":2,"col":1,"gridSize":33,"spacing":15.625,"originEast":-1500,"originNorth":1000,"file":"dem/terrain_r2_c1_near.bin"},{"id":"terrain_r2_c2_near","level":"near","row":2,"col":2,"gridSize":33,"spacing":15.625,"originEast":-1000,"originNorth":1000,"file":"dem/terrain_r2_c2_near.bin"},{"id":"terrain_r2_c3_near","level":"near","row":2,"col":3,"gridSize":33,"spacing":15.625,"originEast":-500,"originNorth":1000,"file":"dem/terrain_r2_c3_near.bin"},{"id":"terrain_r2_c4_near","level":"near","row":2,"col":4,"gridSize":33,"spacing":15.625,"originEast":0,"originNorth":1000,"file":"dem/terrain_r2_c4_near.bin"},{"id":"terrain_r2_c5_near","level":"near","row":2,"col":5,"gridSize":33,"spacing":15.625,"originEast":500,"originNorth":1000,"file":"dem/terrain_r2_c5_near.bin"},{"id":"terrain_r2_c6_near","level":"near","row":2,"col":6,"gridSize":33,"spacing":15.625,"originEast":1000,"originNorth":1000,"file":"dem/terrain_r2_c6_near.bin"},{"id":"terrain_r2_c7_near","level":"near","row":2,"col":7,"gridSize":33,"spacing":15.625,"originEast":1500,"originNorth":1000,"file":"dem/terrain_r2_c7_near.bin"},{"id":"terrain_r3_c0_near","level":"near","row":3,"col":0,"gridSize":33,"spacing":15.625,"originEast":-2000,"originNorth":500,"file":"dem/terrain_r3_c0_near.bin"},{"id":"terrain_r3_c1_near","level":"near","row":3,"col":1,"gridSize":33,"spacing":15.625,"originEast":-1500,"originNorth":500,"file":"dem/terrain_r3_c1_near.bin"},{"id":"terrain_r3_c2_near","level":"near","row":3,"col":2,"gridSize":33,"spacing":15.625,"originEast":-1000,"originNorth":500,"file":"dem/terrain_r3_c2_near.bin"},{"id":"terrain_r3_c3_near","level":"near","row":3,"col":3,"gridSize":33,"spacing":15.625,"originEast":-500,"originNorth":500,"file":"dem/terrain_r3_c3_near.bin"},{"id":"terrain_r3_c4_near","level":"near","row":3,"col":4,"gridSize":33,"spacing":15.625,"originEast":0,"originNorth":500,"file":"dem/terrain_r3_c4_near.bin"},{"id":"terrain_r3_c5_near","level":"near","row":3,"col":5,"gridSize":33,"spacing":15.625,"originEast":500,"originNorth":500,"file":"dem/terrain_r3_c5_near.bin"},{"id":"terrain_r3_c6_near","level":"near","row":3,"col":6,"gridSize":33,"spacing":15.625,"originEast":1000,"originNorth":500,"file":"dem/terrain_r3_c6_near.bin"},{"id":"terrain_r3_c7_near","level":"near","row":3,"col":7,"gridSize":33,"spacing":15.625,"originEast":1500,"originNorth":500,"file":"dem/terrain_r3_c7_near.bin"},{"id":"terrain_r4_c0_near","level":"near","row":4,"col":0,"gridSize":33,"spacing":15.625,"originEast":-2000,"originNorth":0,"file":"dem/terrain_r4_c0_near.bin"},{"id":"terrain_r4_c1_near","level":"near","row":4,"col":1,"gridSize":33,"spacing":15.625,"originEast":-1500,"originNorth":0,"file":"dem/terrain_r4_c1_near.bin"},{"id":"terrain_r4_c2_near","level":"near","row":4,"col":2,"gridSize":33,"spacing":15.625,"originEast":-1000,"originNorth":0,"file":"dem/terrain_r4_c2_near.bin"},{"id":"terrain_r4_c3_near","level":"near","row":4,"col":3,"gridSize":33,"spacing":15.625,"originEast":-500,"originNorth":0,"file":"dem/terrain_r4_c3_near.bin"},{"id":"terrain_r4_c4_near","level":"near","row":4,"col":4,"gridSize":33,"spacing":15.625,"originEast":0,"originNorth":0,"file":"dem/terrain_r4_c4_near.bin"},{"id":"terrain_r4_c5_near","level":"near","row":4,"col":5,"gridSize":33,"spacing":15.625,"originEast":500,"originNorth":0,"file":"dem/terrain_r4_c5_near.bin"},{"id":"terrain_r4_c6_near","level":"near","row":4,"col":6,"gridSize":33,"spacing":15.625,"originEast":1000,"originNorth":0,"file":"dem/terrain_r4_c6_near.bin"},{"id":"terrain_r4_c7_near","level":"near","row":4,"col":7,"gridSize":33,"spacing":15.625,"originEast":1500,"originNorth":0,"file":"dem/terrain_r4_c7_near.bin"},{"id":"terrain_r5_c0_near","level":"near","row":5,"col":0,"gridSize":33,"spacing":15.625,"originEast":-2000,"originNorth":-500,"file":"dem/terrain_r5_c0_near.bin"},{"id":"terrain_r5_c1_near","level":"near","row":5,"col":1,"gridSize":33,"spacing":15.625,"originEast":-1500,"originNorth":-500,"file":"dem/terrain_r5_c1_near.bin"},{"id":"terrain_r5_c2_near","level":"near","row":5,"col":2,"gridSize":33,"spacing":15.625,"originEast":-1000,"originNorth":-500,"file":"dem/terrain_r5_c2_near.bin"},{"id":"terrain_r5_c3_near","level":"near","row":5,"col":3,"gridSize":33,"spacing":15.625,"originEast":-500,"originNorth":-500,"file":"dem/terrain_r5_c3_near.bin"},{"id":"terrain_r5_c4_near","level":"near","row":5,"col":4,"gridSize":33,"spacing":15.625,"originEast":0,"originNorth":-500,"file":"dem/terrain_r5_c4_near.bin"},{"id":"terrain_r5_c5_near","level":"near","row":5,"col":5,"gridSize":33,"spacing":15.625,"originEast":500,"originNorth":-500,"file":"dem/terrain_r5_c5_near.bin"},{"id":"terrain_r5_c6_near","level":"near","row":5,"col":6,"gridSize":33,"spacing":15.625,"originEast":1000,"originNorth":-500,"file":"dem/terrain_r5_c6_near.bin"},{"id":"terrain_r5_c7_near","level":"near","row":5,"col":7,"gridSize":33,"spacing":15.625,"originEast":1500,"originNorth":-500,"file":"dem/terrain_r5_c7_near.bin"},{"id":"terrain_r6_c0_near","level":"near","row":6,"col":0,"gridSize":33,"spacing":15.625,"originEast":-2000,"originNorth":-1000,"file":"dem/terrain_r6_c0_near.bin"},{"id":"terrain_r6_c1_near","level":"near","row":6,"col":1,"gridSize":33,"spacing":15.625,"originEast":-1500,"originNorth":-1000,"file":"dem/terrain_r6_c1_near.bin"},{"id":"terrain_r6_c2_near","level":"near","row":6,"col":2,"gridSize":33,"spacing":15.625,"originEast":-1000,"originNorth":-1000,"file":"dem/terrain_r6_c2_near.bin"},{"id":"terrain_r6_c3_near","level":"near","row":6,"col":3,"gridSize":33,"spacing":15.625,"originEast":-500,"originNorth":-1000,"file":"dem/terrain_r6_c3_near.bin"},{"id":"terrain_r6_c4_near","level":"near","row":6,"col":4,"gridSize":33,"spacing":15.625,"originEast":0,"originNorth":-1000,"file":"dem/terrain_r6_c4_near.bin"},{"id":"terrain_r6_c5_near","level":"near","row":6,"col":5,"gridSize":33,"spacing":15.625,"originEast":500,"originNorth":-1000,"file":"dem/terrain_r6_c5_near.bin"},{"id":"terrain_r6_c6_near","level":"near","row":6,"col":6,"gridSize":33,"spacing":15.625,"originEast":1000,"originNorth":-1000,"file":"dem/terrain_r6_c6_near.bin"},{"id":"terrain_r6_c7_near","level":"near","row":6,"col":7,"gridSize":33,"spacing":15.625,"originEast":1500,"originNorth":-1000,"file":"dem/terrain_r6_c7_near.bin"},{"id":"terrain_r7_c0_near","level":"near","row":7,"col":0,"gridSize":33,"spacing":15.625,"originEast":-2000,"originNorth":-1500,"file":"dem/terrain_r7_c0_near.bin"},{"id":"terrain_r7_c1_near","level":"near","row":7,"col":1,"gridSize":33,"spacing":15.625,"originEast":-1500,"originNorth":-1500,"file":"dem/terrain_r7_c1_near.bin"},{"id":"terrain_r7_c2_near","level":"near","row":7,"col":2,"gridSize":33,"spacing":15.625,"originEast":-1000,"originNorth":-1500,"file":"dem/terrain_r7_c2_near.bin"},{"id":"terrain_r7_c3_near","level":"near","row":7,"col":3,"gridSize":33,"spacing":15.625,"originEast":-500,"originNorth":-1500,"file":"dem/terrain_r7_c3_near.bin"},{"id":"terrain_r7_c4_near","level":"near","row":7,"col":4,"gridSize":33,"spacing":15.625,"originEast":0,"originNorth":-1500,"file":"dem/terrain_r7_c4_near.bin"},{"id":"terrain_r7_c5_near","level":"near","row":7,"col":5,"gridSize":33,"spacing":15.625,"originEast":500,"originNorth":-1500,"file":"dem/terrain_r7_c5_near.bin"},{"id":"terrain_r7_c6_near","level":"near","row":7,"col":6,"gridSize":33,"spacing":15.625,"originEast":1000,"originNorth":-1500,"file":"dem/terrain_r7_c6_near.bin"},{"id":"terrain_r7_c7_near","level":"near","row":7,"col":7,"gridSize":33,"spacing":15.625,"originEast":1500,"originNorth":-1500,"file":"dem/terrain_r7_c7_near.bin"},{"id":"terrain_r0_c0_far","level":"far","row":0,"col":0,"gridSize":17,"spacing":31.25,"originEast":-2000,"originNorth":2000,"file":"dem/terrain_r0_c0_far.bin"},{"id":"terrain_r0_c1_far","level":"far","row":0,"col":1,"gridSize":17,"spacing":31.25,"originEast":-1500,"originNorth":2000,"file":"dem/terrain_r0_c1_far.bin"},{"id":"terrain_r0_c2_far","level":"far","row":0,"col":2,"gridSize":17,"spacing":31.25,"originEast":-1000,"originNorth":2000,"file":"dem/terrain_r0_c2_far.bin"},{"id":"terrain_r0_c3_far","level":"far","row":0,"col":3,"gridSize":17,"spacing":31.25,"originEast":-500,"originNorth":2000,"file":"dem/terrain_r0_c3_far.bin"},{"id":"terrain_r0_c4_far","level":"far","row":0,"col":4,"gridSize":17,"spacing":31.25,"originEast":0,"originNorth":2000,"file":"dem/terrain_r0_c4_far.bin"},{"id":"terrain_r0_c5_far","level":"far","row":0,"col":5,"gridSize":17,"spacing":31.25,"originEast":500,"originNorth":2000,"file":"dem/terrain_r0_c5_far.bin"},{"id":"terrain_r0_c6_far","level":"far","row":0,"col":6,"gridSize":17,"spacing":31.25,"originEast":1000,"originNorth":2000,"file":"dem/terrain_r0_c6_far.bin"},{"id":"terrain_r0_c7_far","level":"far","row":0,"col":7,"gridSize":17,"spacing":31.25,"originEast":1500,"originNorth":2000,"file":"dem/terrain_r0_c7_far.bin"},{"id":"terrain_r1_c0_far","level":"far","row":1,"col":0,"gridSize":17,"spacing":31.25,"originEast":-2000,"originNorth":1500,"file":"dem/terrain_r1_c0_far.bin"},{"id":"terrain_r1_c1_far","level":"far","row":1,"col":1,"gridSize":17,"spacing":31.25,"originEast":-1500,"originNorth":1500,"file":"dem/terrain_r1_c1_far.bin"},{"id":"terrain_r1_c2_far","level":"far","row":1,"col":2,"gridSize":17,"spacing":31.25,"originEast":-1000,"originNorth":1500,"file":"dem/terrain_r1_c2_far.bin"},{"id":"terrain_r1_c3_far","level":"far","row":1,"col":3,"gridSize":17,"spacing":31.25,"originEast":-500,"originNorth":1500,"file":"dem/terrain_r1_c3_far.bin"},{"id":"terrain_r1_c4_far","level":"far","row":1,"col":4,"gridSize":17,"spacing":31.25,"originEast":0,"originNorth":1500,"file":"dem/terrain_r1_c4_far.bin"},{"id":"terrain_r1_c5_far","level":"far","row":1,"col":5,"gridSize":17,"spacing":31.25,"originEast":500,"originNorth":1500,"file":"dem/terrain_r1_c5_far.bin"},{"id":"terrain_r1_c6_far","level":"far","row":1,"col":6,"gridSize":17,"spacing":31.25,"originEast":1000,"originNorth":1500,"file":"dem/terrain_r1_c6_far.bin"},{"id":"terrain_r1_c7_far","level":"far","row":1,"col":7,"gridSize":17,"spacing":31.25,"originEast":1500,"originNorth":1500,"file":"dem/terrain_r1_c7_far.bin"},{"id":"terrain_r2_c0_far","level":"far","row":2,"col":0,"gridSize":17,"spacing":31.25,"originEast":-2000,"originNorth":1000,"file":"dem/terrain_r2_c0_far.bin"},{"id":"terrain_r2_c1_far","level":"far","row":2,"col":1,"gridSize":17,"spacing":31.25,"originEast":-1500,"originNorth":1000,"file":"dem/terrain_r2_c1_far.bin"},{"id":"terrain_r2_c2_far","level":"far","row":2,"col":2,"gridSize":17,"spacing":31.25,"originEast":-1000,"originNorth":1000,"file":"dem/terrain_r2_c2_far.bin"},{"id":"terrain_r2_c3_far","level":"far","row":2,"col":3,"gridSize":17,"spacing":31.25,"originEast":-500,"originNorth":1000,"file":"dem/terrain_r2_c3_far.bin"},{"id":"terrain_r2_c4_far","level":"far","row":2,"col":4,"gridSize":17,"spacing":31.25,"originEast":0,"originNorth":1000,"file":"dem/terrain_r2_c4_far.bin"},{"id":"terrain_r2_c5_far","level":"far","row":2,"col":5,"gridSize":17,"spacing":31.25,"originEast":500,"originNorth":1000,"file":"dem/terrain_r2_c5_far.bin"},{"id":"terrain_r2_c6_far","level":"far","row":2,"col":6,"gridSize":17,"spacing":31.25,"originEast":1000,"originNorth":1000,"file":"dem/terrain_r2_c6_far.bin"},{"id":"terrain_r2_c7_far","level":"far","row":2,"col":7,"gridSize":17,"spacing":31.25,"originEast":1500,"originNorth":1000,"file":"dem/terrain_r2_c7_far.bin"},{"id":"terrain_r3_c0_far","level":"far","row":3,"col":0,"gridSize":17,"spacing":31.25,"originEast":-2000,"originNorth":500,"file":"dem/terrain_r3_c0_far.bin"},{"id":"terrain_r3_c1_far","level":"far","row":3,"col":1,"gridSize":17,"spacing":31.25,"originEast":-1500,"originNorth":500,"file":"dem/terrain_r3_c1_far.bin"},{"id":"terrain_r3_c2_far","level":"far","row":3,"col":2,"gridSize":17,"spacing":31.25,"originEast":-1000,"originNorth":500,"file":"dem/terrain_r3_c2_far.bin"},{"id":"terrain_r3_c3_far","level":"far","row":3,"col":3,"gridSize":17,"spacing":31.25,"originEast":-500,"originNorth":500,"file":"dem/terrain_r3_c3_far.bin"},{"id":"terrain_r3_c4_far","level":"far","row":3,"col":4,"gridSize":17,"spacing":31.25,"originEast":0,"originNorth":500,"file":"dem/terrain_r3_c4_far.bin"},{"id":"terrain_r3_c5_far","level":"far","row":3,"col":5,"gridSize":17,"spacing":31.25,"originEast":500,"originNorth":500,"file":"dem/terrain_r3_c5_far.bin"},{"id":"terrain_r3_c6_far","level":"far","row":3,"col":6,"gridSize":17,"spacing":31.25,"originEast":1000,"originNorth":500,"file":"dem/terrain_r3_c6_far.bin"},{"id":"terrain_r3_c7_far","level":"far","row":3,"col":7,"gridSize":17,"spacing":31.25,"originEast":1500,"originNorth":500,"file":"dem/terrain_r3_c7_far.bin"},{"id":"terrain_r4_c0_far","level":"far","row":4,"col":0,"gridSize":17,"spacing":31.25,"originEast":-2000,"originNorth":0,"file":"dem/terrain_r4_c0_far.bin"},{"id":"terrain_r4_c1_far","level":"far","row":4,"col":1,"gridSize":17,"spacing":31.25,"originEast":-1500,"originNorth":0,"file":"dem/terrain_r4_c1_far.bin"},{"id":"terrain_r4_c2_far","level":"far","row":4,"col":2,"gridSize":17,"spacing":31.25,"originEast":-1000,"originNorth":0,"file":"dem/terrain_r4_c2_far.bin"},{"id":"terrain_r4_c3_far","level":"far","row":4,"col":3,"gridSize":17,"spacing":31.25,"originEast":-500,"originNorth":0,"file":"dem/terrain_r4_c3_far.bin"},{"id":"terrain_r4_c4_far","level":"far","row":4,"col":4,"gridSize":17,"spacing":31.25,"originEast":0,"originNorth":0,"file":"dem/terrain_r4_c4_far.bin"},{"id":"terrain_r4_c5_far","level":"far","row":4,"col":5,"gridSize":17,"spacing":31.25,"originEast":500,"originNorth":0,"file":"dem/terrain_r4_c5_far.bin"},{"id":"terrain_r4_c6_far","level":"far","row":4,"col":6,"gridSize":17,"spacing":31.25,"originEast":1000,"originNorth":0,"file":"dem/terrain_r4_c6_far.bin"},{"id":"terrain_r4_c7_far","level":"far","row":4,"col":7,"gridSize":17,"spacing":31.25,"originEast":1500,"originNorth":0,"file":"dem/terrain_r4_c7_far.bin"},{"id":"terrain_r5_c0_far","level":"far","row":5,"col":0,"gridSize":17,"spacing":31.25,"originEast":-2000,"originNorth":-500,"file":"dem/terrain_r5_c0_far.bin"},{"id":"terrain_r5_c1_far","level":"far","row":5,"col":1,"gridSize":17,"spacing":31.25,"originEast":-1500,"originNorth":-500,"file":"dem/terrain_r5_c1_far.bin"},{"id":"terrain_r5_c2_far","level":"far","row":5,"col":2,"gridSize":17,"spacing":31.25,"originEast":-1000,"originNorth":-500,"file":"dem/terrain_r5_c2_far.bin"},{"id":"terrain_r5_c3_far","level":"far","row":5,"col":3,"gridSize":17,"spacing":31.25,"originEast":-500,"originNorth":-500,"file":"dem/terrain_r5_c3_far.bin"},{"id":"terrain_r5_c4_far","level":"far","row":5,"col":4,"gridSize":17,"spacing":31.25,"originEast":0,"originNorth":-500,"file":"dem/terrain_r5_c4_far.bin"},{"id":"terrain_r5_c5_far","level":"far","row":5,"col":5,"gridSize":17,"spacing":31.25,"originEast":500,"originNorth":-500,"file":"dem/terrain_r5_c5_far.bin"},{"id":"terrain_r5_c6_far","level":"far","row":5,"col":6,"gridSize":17,"spacing":31.25,"originEast":1000,"originNorth":-500,"file":"dem/terrain_r5_c6_far.bin"},{"id":"terrain_r5_c7_far","level":"far","row":5,"col":7,"gridSize":17,"spacing":31.25,"originEast":1500,"originNorth":-500,"file":"dem/terrain_r5_c7_far.bin"},{"id":"terrain_r6_c0_far","level":"far","row":6,"col":0,"gridSize":17,"spacing":31.25,"originEast":-2000,"originNorth":-1000,"file":"dem/terrain_r6_c0_far.bin"},{"id":"terrain_r6_c1_far","level":"far","row":6,"col":1,"gridSize":17,"spacing":31.25,"originEast":-1500,"originNorth":-1000,"file":"dem/terrain_r6_c1_far.bin"},{"id":"terrain_r6_c2_far","level":"far","row":6,"col":2,"gridSize":17,"spacing":31.25,"originEast":-1000,"originNorth":-1000,"file":"dem/terrain_r6_c2_far.bin"},{"id":"terrain_r6_c3_far","level":"far","row":6,"col":3,"gridSize":17,"spacing":31.25,"originEast":-500,"originNorth":-1000,"file":"dem/terrain_r6_c3_far.bin"},{"id":"terrain_r6_c4_far","level":"far","row":6,"col":4,"gridSize":17,"spacing":31.25,"originEast":0,"originNorth":-1000,"file":"dem/terrain_r6_c4_far.bin"},{"id":"terrain_r6_c5_far","level":"far","row":6,"col":5,"gridSize":17,"spacing":31.25,"originEast":500,"originNorth":-1000,"file":"dem/terrain_r6_c5_far.bin"},{"id":"terrain_r6_c6_far","level":"far","row":6,"col":6,"gridSize":17,"spacing":31.25,"originEast":1000,"originNorth":-1000,"file":"dem/terrain_r6_c6_far.bin"},{"id":"terrain_r6_c7_far","level":"far","row":6,"col":7,"gridSize":17,"spacing":31.25,"originEast":1500,"originNorth":-1000,"file":"dem/terrain_r6_c7_far.bin"},{"id":"terrain_r7_c0_far","level":"far","row":7,"col":0,"gridSize":17,"spacing":31.25,"originEast":-2000,"originNorth":-1500,"file":"dem/terrain_r7_c0_far.bin"},{"id":"terrain_r7_c1_far","level":"far","row":7,"col":1,"gridSize":17,"spacing":31.25,"originEast":-1500,"originNorth":-1500,"file":"dem/terrain_r7_c1_far.bin"},{"id":"terrain_r7_c2_far","level":"far","row":7,"col":2,"gridSize":17,"spacing":31.25,"originEast":-1000,"originNorth":-1500,"file":"dem/terrain_r7_c2_far.bin"},{"id":"terrain_r7_c3_far","level":"far","row":7,"col":3,"gridSize":17,"spacing":31.25,"originEast":-500,"originNorth":-1500,"file":"dem/terrain_r7_c3_far.bin"},{"id":"terrain_r7_c4_far","level":"far","row":7,"col":4,"gridSize":17,"spacing":31.25,"originEast":0,"originNorth":-1500,"file":"dem/terrain_r7_c4_far.bin"},{"id":"terrain_r7_c5_far","level":"far","row":7,"col":5,"gridSize":17,"spacing":31.25,"originEast":500,"originNorth":-1500,"file":"dem/terrain_r7_c5_far.bin"},{"id":"terrain_r7_c6_far","level":"far","row":7,"col":6,"gridSize":17,"spacing":31.25,"originEast":1000,"originNorth":-1500,"file":"dem/terrain_r7_c6_far.bin"},{"id":"terrain_r7_c7_far","level":"far","row":7,"col":7,"gridSize":17,"spacing":31.25,"originEast":1500,"originNorth":-1500,"file":"dem/terrain_r7_c7_far.bin"}]},"assets":[{"path":"buildings.bin","bytes":57600,"sha256":"0704b0c6fe3da3b8816130f3eb92aafe65877f37cbdd58aaa59171250e38841a","kind":"buildings","count":1800,"recordBytes":32},{"path":"dem/terrain_r0_c0_near.bin","bytes":2210,"sha256":"88b4e326c099f8e3f3dcd41dde2ae92313bbd27d35f4cb6d09f271cf67e488e9","kind":"dem-tile","level":"near","row":0,"col":0},{"path":"dem/terrain_r0_c1_near.bin","bytes":2210,"sha256":"ca52417826c60cd1eb74d4c791ff4eea610009a5fb9c77f204f37845a889f153","kind":"dem-tile","level":"near","row":0,"col":1},{"path":"dem/terrain_r0_c2_near.bin","bytes":2210,"sha256":"36b97944a9514d4aae8c46da0aea3d910fb19e10bf2876faf3714554d30a8f01","kind":"dem-tile","level":"near","row":0,"col":2},{"path":"dem/terrain_r0_c3_near.bin","bytes":2210,"sha256":"bcdb07f6bcefc9fbefea4db1bec919197d3c20339e69f5a595acd41ecc56bc1a","kind":"dem-tile","level":"near","row":0,"col":3},{"path":"dem/terrain_r0_c4_near.bin","bytes":2210,"sha256":"97f148d4046acfed85381863ea1593aeac1430d7ebf8747e8a6e235c5d4c65bf","kind":"dem-tile","level":"near","row":0,"col":4},{"path":"dem/terrain_r0_c5_near.bin","bytes":2210,"sha256":"186b07181370ecdededcc53c7189b4795af0db796c8487747d25a5a63d06b509","kind":"dem-tile","level":"near","row":0,"col":5},{"path":"dem/terrain_r0_c6_near.bin","bytes":2210,"sha256":"386638e5b1a7b1608900a28e0413aa882ed4c152f4516ad1b2bd50b9297638ef","kind":"dem-tile","level":"near","row":0,"col":6},{"path":"dem/terrain_r0_c7_near.bin","bytes":2210,"sha256":"ee1b0e4cd64594799d80cfb01c01ddf4fe0a3284d98d0ecd31cbdd20e7af909f","kind":"dem-tile","level":"near","row":0,"col":7},{"path":"dem/terrain_r1_c0_near.bin","bytes":2210,"sha256":"f268cc8f64bb85cb93a8302843816114b5062363193b1323a539d18a2ddf219c","kind":"dem-tile","level":"near","row":1,"col":0},{"path":"dem/terrain_r1_c1_near.bin","bytes":2210,"sha256":"732e40699d1d0116f3a795b573fe3bfb2ed2d525fe8072f2e0f75dd780932540","kind":"dem-tile","level":"near","row":1,"col":1},{"path":"dem/terrain_r1_c2_near.bin","bytes":2210,"sha256":"42de23e708cb560af5af6676aa63a6c310ef7b7c991a9e492f3141c24c7ab745","kind":"dem-tile","level":"near","row":1,"col":2},{"path":"dem/terrain_r1_c3_near.bin","bytes":2210,"sha256":"6c21c77b615b73011e520791e95cb44ef06d10c0e857e400db4c258a12dbadef","kind":"dem-tile","level":"near","row":1,"col":3},{"path":"dem/terrain_r1_c4_near.bin","bytes":2210,"sha256":"530d994836593174266de6ae89ef5171fe4dc1df8c3d08f684798dbd8206bf7d","kind":"dem-tile","level":"near","row":1,"col":4},{"path":"dem/terrain_r1_c5_near.bin","bytes":2210,"sha256":"392bcccbc152d0115718b743d659962558bbffe99d00d826dc04ba8c1edb5b4e","kind":"dem-tile","level":"near","row":1,"col":5},{"path":"dem/terrain_r1_c6_near.bin","bytes":2210,"sha256":"a2b56c21716e20a7bb0356f4cdb6c93e55b7336a2494ac1a405eec1f66e46665","kind":"dem-tile","level":"near","row":1,"col":6},{"path":"dem/terrain_r1_c7_near.bin","bytes":2210,"sha256":"883a22700994f864d5e07c888b05b60cf7a822c191bf47db48aaf69041117f1b","kind":"dem-tile","level":"near","row":1,"col":7},{"path":"dem/terrain_r2_c0_near.bin","bytes":2210,"sha256":"7e7a1675a877af2b4b1742a9f8e85c2eb6e05828d0cf6e7aab5e69b86384f51f","kind":"dem-tile","level":"near","row":2,"col":0},{"path":"dem/terrain_r2_c1_near.bin","bytes":2210,"sha256":"2e98671684845ed8e9696f96498e7d20c1adf324e021107d11ca14c9dfc1b776","kind":"dem-tile","level":"near","row":2,"col":1},{"path":"dem/terrain_r2_c2_near.bin","bytes":2210,"sha256":"fa19dfaaefb5a88d4e31fdd64254e152b9c4c22f469685eb8f7a08d6849d34e4","kind":"dem-tile","level":"near","row":2,"col":2},{"path":"dem/terrain_r2_c3_near.bin","bytes":2210,"sha256":"b035fb2749622b41928509bc1cd6abb157474e3246fe80f21051000669634d80","kind":"dem-tile","level":"near","row":2,"col":3},{"path":"dem/terrain_r2_c4_near.bin","bytes":2210,"sha256":"b0c24badb77d6a5b2ea0576b1648a90fe0d332bb36242f0aed0721227f254d1e","kind":"dem-tile","level":"near","row":2,"col":4},{"path":"dem/terrain_r2_c5_near.bin","bytes":2210,"sha256":"d6568cb7fafe5ef6c3906b98a2da94617ddc6ed3c6c92f1342a6e262f974e44f","kind":"dem-tile","level":"near","row":2,"col":5},{"path":"dem/terrain_r2_c6_near.bin","bytes":2210,"sha256":"8dd1f0a1f9ee51bcb6b58a6df66ec617e93f196fb35a20237f432052266a74b2","kind":"dem-tile","level":"near","row":2,"col":6},{"path":"dem/terrain_r2_c7_near.bin","bytes":2210,"sha256":"f263418b0224da18e501f5c94d76d923f3eed802e3327f5d9baca32147bf4e83","kind":"dem-tile","level":"near","row":2,"col":7},{"path":"dem/terrain_r3_c0_near.bin","bytes":2210,"sha256":"048b00228c3737ddbe5f55e19ff1c152ae69dbaa38f9bf3d864a1448223723ed","kind":"dem-tile","level":"near","row":3,"col":0},{"path":"dem/terrain_r3_c1_near.bin","bytes":2210,"sha256":"ef1898dc3ca7bc16c06363228508a692dc00b2a648b37794cba183de6f23d163","kind":"dem-tile","level":"near","row":3,"col":1},{"path":"dem/terrain_r3_c2_near.bin","bytes":2210,"sha256":"2f2c7efb4fa04ec0088ced1d47785933c6b52144cf2333539f61022e74b98da7","kind":"dem-tile","level":"near","row":3,"col":2},{"path":"dem/terrain_r3_c3_near.bin","bytes":2210,"sha256":"ed0356eb31c2dc798fa54f8c1eb98026effa9461dc3fa690a1ddb15f4eaea8d9","kind":"dem-tile","level":"near","row":3,"col":3},{"path":"dem/terrain_r3_c4_near.bin","bytes":2210,"sha256":"1e9b6ad3d826ad945f041337e48354d46f2c708273e25d6731c0e1855d13c232","kind":"dem-tile","level":"near","row":3,"col":4},{"path":"dem/terrain_r3_c5_near.bin","bytes":2210,"sha256":"a5f28063d043268d9de9ccb1537562f23a0062f6a66edf3a0f05ec300c54c908","kind":"dem-tile","level":"near","row":3,"col":5},{"path":"dem/terrain_r3_c6_near.bin","bytes":2210,"sha256":"86c95a86a39d475e57d1bdd215da34919ea7e9a45027f62637fb3d378f90c2d3","kind":"dem-tile","level":"near","row":3,"col":6},{"path":"dem/terrain_r3_c7_near.bin","bytes":2210,"sha256":"43d012dd6e8bc876b630789620defc4fc8c6649dbb66627c7f5d0ea060ab085e","kind":"dem-tile","level":"near","row":3,"col":7},{"path":"dem/terrain_r4_c0_near.bin","bytes":2210,"sha256":"9efea18c9d8549dacf3827b44c1a0d6e10332a59ec07b95097c905b933371f84","kind":"dem-tile","level":"near","row":4,"col":0},{"path":"dem/terrain_r4_c1_near.bin","bytes":2210,"sha256":"7bb9cbf47283ccb1a214e11babf4642c3983029ed6da36797ddf45ceb40eef2d","kind":"dem-tile","level":"near","row":4,"col":1},{"path":"dem/terrain_r4_c2_near.bin","bytes":2210,"sha256":"ff3ed7b6c6f00f9f83425856edc9cd04c1739a4ef25d34f6912f46af94efeb3e","kind":"dem-tile","level":"near","row":4,"col":2},{"path":"dem/terrain_r4_c3_near.bin","bytes":2210,"sha256":"4bb3f44e6c837358d76727d1bb5743151ab97e4ca0ead91cbf00c704104ffe21","kind":"dem-tile","level":"near","row":4,"col":3},{"path":"dem/terrain_r4_c4_near.bin","bytes":2210,"sha256":"2a8a3654e65f764806694ebfe3b38f821847a3f2622901f74453e6772614a3fc","kind":"dem-tile","level":"near","row":4,"col":4},{"path":"dem/terrain_r4_c5_near.bin","bytes":2210,"sha256":"61a90a40d47d573738cfa16ffad23a0e1922930566e3dcde7472bb833af4fd51","kind":"dem-tile","level":"near","row":4,"col":5},{"path":"dem/terrain_r4_c6_near.bin","bytes":2210,"sha256":"e395f65176d5450034b54cc66782479bb0c49ff7056d8049ac21331f5019cec4","kind":"dem-tile","level":"near","row":4,"col":6},{"path":"dem/terrain_r4_c7_near.bin","bytes":2210,"sha256":"f3345d8f3deedd12d23da4b666cc6aada1d1cffc1f45e4d627fce7072552f48f","kind":"dem-tile","level":"near","row":4,"col":7},{"path":"dem/terrain_r5_c0_near.bin","bytes":2210,"sha256":"141a5cb9a73ae9c686f988978e47ce1116bebae165fdb4775ca573383bfc38ef","kind":"dem-tile","level":"near","row":5,"col":0},{"path":"dem/terrain_r5_c1_near.bin","bytes":2210,"sha256":"016ad76920cb7b46bdd28358a11f9dca89b3a6a4e7e213820d48de3fa4b0916b","kind":"dem-tile","level":"near","row":5,"col":1},{"path":"dem/terrain_r5_c2_near.bin","bytes":2210,"sha256":"9c4205ab7f20f1e6066c64bf33279f5cdd8f527da34ee3f5d000891ab826527c","kind":"dem-tile","level":"near","row":5,"col":2},{"path":"dem/terrain_r5_c3_near.bin","bytes":2210,"sha256":"166b697ce3e788342400d923d2c75dd147607a08c4207364e73a3f3c2d5beae3","kind":"dem-tile","level":"near","row":5,"col":3},{"path":"dem/terrain_r5_c4_near.bin","bytes":2210,"sha256":"82538b6aefae4ecbd294b6b1272d4787d6f6e4f3f5d8df5e48c66ece0bed833b","kind":"dem-tile","level":"near","row":5,"col":4},{"path":"dem/terrain_r5_c5_near.bin","bytes":2210,"sha256":"306900d6e47eca78de1876c389847abf2bcfd318e10476c61ce71f276a17908f","kind":"dem-tile","level":"near","row":5,"col":5},{"path":"dem/terrain_r5_c6_near.bin","bytes":2210,"sha256":"e296b2ff5ac7c1fb688344ee2f7b7e21b17db99fd3381a45102c497cd5875775","kind":"dem-tile","level":"near","row":5,"col":6},{"path":"dem/terrain_r5_c7_near.bin","bytes":2210,"sha256":"6b58c51f69a46cf45ce1bc106812b44dcaa030c25fd4ce585b587ec5665b0ac0","kind":"dem-tile","level":"near","row":5,"col":7},{"path":"dem/terrain_r6_c0_near.bin","bytes":2210,"sha256":"f37347874783c49840f999b79ce46f37fa37327af391e3c6647510335b920176","kind":"dem-tile","level":"near","row":6,"col":0},{"path":"dem/terrain_r6_c1_near.bin","bytes":2210,"sha256":"867679daa4426acda75a7f0990a58e44a26c4ce9b614846f98265a3b2701b513","kind":"dem-tile","level":"near","row":6,"col":1},{"path":"dem/terrain_r6_c2_near.bin","bytes":2210,"sha256":"54861a58231f439bc7f2db9b6274eb93e5bcc382cc5d7ae5c8c035cf4c1492ed","kind":"dem-tile","level":"near","row":6,"col":2},{"path":"dem/terrain_r6_c3_near.bin","bytes":2210,"sha256":"556530664aad0754053cffb04ec6781157a0e7a47c21108af118bb2b267d898b","kind":"dem-tile","level":"near","row":6,"col":3},{"path":"dem/terrain_r6_c4_near.bin","bytes":2210,"sha256":"ef44ae6be2a10dc2c813afab943bfca117393622411bd8e780f71c69965ec286","kind":"dem-tile","level":"near","row":6,"col":4},{"path":"dem/terrain_r6_c5_near.bin","bytes":2210,"sha256":"106a31212cc1003d230a7f580ed7cb70e4c273ecdb047cbd84cfaad42b1b1d68","kind":"dem-tile","level":"near","row":6,"col":5},{"path":"dem/terrain_r6_c6_near.bin","bytes":2210,"sha256":"53d2f3810435c2abf62254f9507cb2f31b7ec221d88b2c8f7aa2dadfb5c73b5e","kind":"dem-tile","level":"near","row":6,"col":6},{"path":"dem/terrain_r6_c7_near.bin","bytes":2210,"sha256":"ee02522ab68ea398ba8d4e15068f9909b08c8989291083f505dc2fd501236159","kind":"dem-tile","level":"near","row":6,"col":7},{"path":"dem/terrain_r7_c0_near.bin","bytes":2210,"sha256":"7a4d2c66e80ea86b0dfa9ef4075ba129d320df61e6ac45906c67db921f1c5b20","kind":"dem-tile","level":"near","row":7,"col":0},{"path":"dem/terrain_r7_c1_near.bin","bytes":2210,"sha256":"14f2b78175d7240f0251900aa017970ac1a9bd28bc652d76e48dc1ea72f9f88a","kind":"dem-tile","level":"near","row":7,"col":1},{"path":"dem/terrain_r7_c2_near.bin","bytes":2210,"sha256":"e5fe8bd1e3fff8888027d8ae3d82270e57ea5715d18aaacb2813e2cf603aed37","kind":"dem-tile","level":"near","row":7,"col":2},{"path":"dem/terrain_r7_c3_near.bin","bytes":2210,"sha256":"13158fdaccdd1ee1fe6eb74d2ebda812a91d7fefb192cca8ac0ee33fe4416fab","kind":"dem-tile","level":"near","row":7,"col":3},{"path":"dem/terrain_r7_c4_near.bin","bytes":2210,"sha256":"c2242ce47bc9521352190257c2cebd4d23b8dc787f73032ec8c93f7dc2f2447d","kind":"dem-tile","level":"near","row":7,"col":4},{"path":"dem/terrain_r7_c5_near.bin","bytes":2210,"sha256":"473f87a20a5ae50ac85c409a51ebf595a5995a705f01778be51e017f707310a8","kind":"dem-tile","level":"near","row":7,"col":5},{"path":"dem/terrain_r7_c6_near.bin","bytes":2210,"sha256":"8c0c86eeb0365885d48351d45212d05da992f739068c4ada5ba2987170cbfa57","kind":"dem-tile","level":"near","row":7,"col":6},{"path":"dem/terrain_r7_c7_near.bin","bytes":2210,"sha256":"4fd8c720afb84aef4d2810537ba740484cd7262054e3eb5cffa4aca7fba6b6c9","kind":"dem-tile","level":"near","row":7,"col":7},{"path":"dem/terrain_r0_c0_far.bin","bytes":610,"sha256":"7e2778c807a0a92d65b61ca477b57f53dff4976e1d334fc984f26b85211a6292","kind":"dem-tile","level":"far","row":0,"col":0},{"path":"dem/terrain_r0_c1_far.bin","bytes":610,"sha256":"a9c773317d3d0788bc8a313940faaf001eb4787de5a6317191c599d8a7828a0a","kind":"dem-tile","level":"far","row":0,"col":1},{"path":"dem/terrain_r0_c2_far.bin","bytes":610,"sha256":"8e9db8aedafd2c42fe226a122e884e24fe30990ded8cbdd7061d29bc43210945","kind":"dem-tile","level":"far","row":0,"col":2},{"path":"dem/terrain_r0_c3_far.bin","bytes":610,"sha256":"95e268b0da155506c3a8c420d48b6de101afa844be6f1e2c0f0914d4ee995cb6","kind":"dem-tile","level":"far","row":0,"col":3},{"path":"dem/terrain_r0_c4_far.bin","bytes":610,"sha256":"ff86f86affd190ad810faa75a71b962cf95264b50c84f63e2158487a237910f1","kind":"dem-tile","level":"far","row":0,"col":4},{"path":"dem/terrain_r0_c5_far.bin","bytes":610,"sha256":"bceb011c2f56f6c3fee19906efe60e1dd3684fac800178f6f560a8c222dd3670","kind":"dem-tile","level":"far","row":0,"col":5},{"path":"dem/terrain_r0_c6_far.bin","bytes":610,"sha256":"7fffcda4a1f3c1d014ec157faf4e733e847450ec770c700766c9086cc911a16d","kind":"dem-tile","level":"far","row":0,"col":6},{"path":"dem/terrain_r0_c7_far.bin","bytes":610,"sha256":"1146d0ddeb5f9df66bdf38e446d5c9f84f5d2a0de1cdecd934d8c866e2f48f07","kind":"dem-tile","level":"far","row":0,"col":7},{"path":"dem/terrain_r1_c0_far.bin","bytes":610,"sha256":"20f241a093760c3680ece95274ab80fc5668d7673a39abf42a95b462873627c2","kind":"dem-tile","level":"far","row":1,"col":0},{"path":"dem/terrain_r1_c1_far.bin","bytes":610,"sha256":"150c37f9cf4c80213238bb93fcb069d875552e4b626cf1545595bd2408b094f6","kind":"dem-tile","level":"far","row":1,"col":1},{"path":"dem/terrain_r1_c2_far.bin","bytes":610,"sha256":"163af5d2af017cd681e445ff0c277a07a923c6fafce201cb0577fcd9001ac31c","kind":"dem-tile","level":"far","row":1,"col":2},{"path":"dem/terrain_r1_c3_far.bin","bytes":610,"sha256":"3ca07af0b2898bf736bdfaf27682c88de4ffe42b2ea5f995d864e603f49b15bd","kind":"dem-tile","level":"far","row":1,"col":3},{"path":"dem/terrain_r1_c4_far.bin","bytes":610,"sha256":"e5b7b3ad676e36307e1e85cf09f74079057bd4329a872d5068567cf740da1804","kind":"dem-tile","level":"far","row":1,"col":4},{"path":"dem/terrain_r1_c5_far.bin","bytes":610,"sha256":"585872e4cadefe9dd4499836350024a84cfa252e1cf343d05ab258719980cadb","kind":"dem-tile","level":"far","row":1,"col":5},{"path":"dem/terrain_r1_c6_far.bin","bytes":610,"sha256":"a0bd8203fbb89d0fb1b77e31022f6af8264fbbb42b2d9f98db257d13eebd2fd0","kind":"dem-tile","level":"far","row":1,"col":6},{"path":"dem/terrain_r1_c7_far.bin","bytes":610,"sha256":"88ab61f60107900a20e3443a89848928a8a50851bcab2fbbfea79d76516fb87b","kind":"dem-tile","level":"far","row":1,"col":7},{"path":"dem/terrain_r2_c0_far.bin","bytes":610,"sha256":"534ebc48692f51bca3e75b1aaacd49457b04db4772277b022814ddfde50a4027","kind":"dem-tile","level":"far","row":2,"col":0},{"path":"dem/terrain_r2_c1_far.bin","bytes":610,"sha256":"470e5fa3a5d2c2c88634f149a1a51824df6ffc1e98796df1796d8757106a4203","kind":"dem-tile","level":"far","row":2,"col":1},{"path":"dem/terrain_r2_c2_far.bin","bytes":610,"sha256":"4cb4eead8fb114fa87445460cdaf553a62eb9564325f58c1cbf4d926a51f57b8","kind":"dem-tile","level":"far","row":2,"col":2},{"path":"dem/terrain_r2_c3_far.bin","bytes":610,"sha256":"512d92193c2bda9a7531c10418f2d421c5aeaedf368b5bab91074f7c71c4715c","kind":"dem-tile","level":"far","row":2,"col":3},{"path":"dem/terrain_r2_c4_far.bin","bytes":610,"sha256":"ea76f4033e1b8c0c7fb65f38e19361656dd8a4f11d5753d9dcff6be21a369a8e","kind":"dem-tile","level":"far","row":2,"col":4},{"path":"dem/terrain_r2_c5_far.bin","bytes":610,"sha256":"ff4ac29e8154e6d6a3e3655719a859181f374de61fb5896c6d957afe12248b28","kind":"dem-tile","level":"far","row":2,"col":5},{"path":"dem/terrain_r2_c6_far.bin","bytes":610,"sha256":"b8e4113257b15305c6e93e6d949838d651a5bc673608c72bfc8691ff98e0e362","kind":"dem-tile","level":"far","row":2,"col":6},{"path":"dem/terrain_r2_c7_far.bin","bytes":610,"sha256":"e7e8728a03910fc4eb34545d4f33e18f61fa0499fd427dc727f734d664ff1d96","kind":"dem-tile","level":"far","row":2,"col":7},{"path":"dem/terrain_r3_c0_far.bin","bytes":610,"sha256":"284f7652a559079769b7ba82c3d691700249df99c1e20af9e8b7441dba55878b","kind":"dem-tile","level":"far","row":3,"col":0},{"path":"dem/terrain_r3_c1_far.bin","bytes":610,"sha256":"e8ce1f406c022cb81dbe67658c05d3dea54858d95c8781678c568b3244837387","kind":"dem-tile","level":"far","row":3,"col":1},{"path":"dem/terrain_r3_c2_far.bin","bytes":610,"sha256":"3588f47b20df6198ec64220f01453b9b5f17036d67a5073bba9a3651b1958ef9","kind":"dem-tile","level":"far","row":3,"col":2},{"path":"dem/terrain_r3_c3_far.bin","bytes":610,"sha256":"ba19cd52f70b28233ac7432d891d6ba40472cf426eb506160e5b26e7da8abc3f","kind":"dem-tile","level":"far","row":3,"col":3},{"path":"dem/terrain_r3_c4_far.bin","bytes":610,"sha256":"58dd8c1966e08cf85baad71b2ca2e37135f4c2d42855d49af061325aea284a46","kind":"dem-tile","level":"far","row":3,"col":4},{"path":"dem/terrain_r3_c5_far.bin","bytes":610,"sha256":"78acc359dff0dd18e6044510e323bfa0ad7825174157337a628b124c77062995","kind":"dem-tile","level":"far","row":3,"col":5},{"path":"dem/terrain_r3_c6_far.bin","bytes":610,"sha256":"fa27fc8cb6572a624d85e75d4033c500ab101ad150ef55c9420d9c03ec3d6833","kind":"dem-tile","level":"far","row":3,"col":6},{"path":"dem/terrain_r3_c7_far.bin","bytes":610,"sha256":"bf4244fccd7b34d8bcc2cf3d87e1afb99519d33e4f61c1b9c9d4b4ad5e8f06bc","kind":"dem-tile","level":"far","row":3,"col":7},{"path":"dem/terrain_r4_c0_far.bin","bytes":610,"sha256":"4401af0e0ba88711691b4c4b533767676eca4c19147d6965bfe98757f8e5d77a","kind":"dem-tile","level":"far","row":4,"col":0},{"path":"dem/terrain_r4_c1_far.bin","bytes":610,"sha256":"eb4b73cf45c1f3e5ee1d42ebde588c5729bfeb8eb4080962a423368ca62826c0","kind":"dem-tile","level":"far","row":4,"col":1},{"path":"dem/terrain_r4_c2_far.bin","bytes":610,"sha256":"82f88fb3aa2c8d798937185103a3f7d7beb38ea0cecd9f704c7cad3b335b016b","kind":"dem-tile","level":"far","row":4,"col":2},{"path":"dem/terrain_r4_c3_far.bin","bytes":610,"sha256":"d380af0ee64bdde48a3078c43265e3fe5b62baadadc4df5dea42a270464fd26a","kind":"dem-tile","level":"far","row":4,"col":3},{"path":"dem/terrain_r4_c4_far.bin","bytes":610,"sha256":"e67245941b6e8e981390bb67821d578d01af4a08311b223dd425e8840d6a1315","kind":"dem-tile","level":"far","row":4,"col":4},{"path":"dem/terrain_r4_c5_far.bin","bytes":610,"sha256":"1b99dc202470bd5a41442fe6c697ce8e6bebe22d984daed2b225e4e15797ff5c","kind":"dem-tile","level":"far","row":4,"col":5},{"path":"dem/terrain_r4_c6_far.bin","bytes":610,"sha256":"40833512bc39aaae070731d083132756b57c967d23523c5685c8a6ce5d79984e","kind":"dem-tile","level":"far","row":4,"col":6},{"path":"dem/terrain_r4_c7_far.bin","bytes":610,"sha256":"0fd70872ad62bc21ab36749dd496ca5c5ca4e25d12c647766d8795cba8f3b07e","kind":"dem-tile","level":"far","row":4,"col":7},{"path":"dem/terrain_r5_c0_far.bin","bytes":610,"sha256":"1813318b1456433c5025dee3812e3043b98d857ef525c0b4f78ab2e4fa5d1e0b","kind":"dem-tile","level":"far","row":5,"col":0},{"path":"dem/terrain_r5_c1_far.bin","bytes":610,"sha256":"7a384e50af3670250a812f8e702ffdca4ad540748ff201d744520506524f1dbc","kind":"dem-tile","level":"far","row":5,"col":1},{"path":"dem/terrain_r5_c2_far.bin","bytes":610,"sha256":"e5d53e92fdd58cd6f64f577546989bae4b98c85982e66c632a9095b5f8966e0a","kind":"dem-tile","level":"far","row":5,"col":2},{"path":"dem/terrain_r5_c3_far.bin","bytes":610,"sha256":"cbc7256a89b911273de80655542acf9886d29aadc46afedfee53190d6eb3a6d2","kind":"dem-tile","level":"far","row":5,"col":3},{"path":"dem/terrain_r5_c4_far.bin","bytes":610,"sha256":"e3ec62dbd449c2cc13d9b96bc371d70111efdc07b481d583580abd549a23159d","kind":"dem-tile","level":"far","row":5,"col":4},{"path":"dem/terrain_r5_c5_far.bin","bytes":610,"sha256":"505a9abaa597dc136cbd8da1398c7cc5538bcde4d4fcfe2465d7d1e0d02f1b97","kind":"dem-tile","level":"far","row":5,"col":5},{"path":"dem/terrain_r5_c6_far.bin","bytes":610,"sha256":"4d322382ee5cfd3e3a77b24b856c35292e5379a72e5aac190a9d1a958dd5b82c","kind":"dem-tile","level":"far","row":5,"col":6},{"path":"dem/terrain_r5_c7_far.bin","bytes":610,"sha256":"a887c296aa545a5ac7632e6751d928969041ea23547072771ea0066e833dd7e3","kind":"dem-tile","level":"far","row":5,"col":7},{"path":"dem/terrain_r6_c0_far.bin","bytes":610,"sha256":"77e9842e9bec74cd6acb5802121037876d606a4bdcd8802a2230d03e3d584985","kind":"dem-tile","level":"far","row":6,"col":0},{"path":"dem/terrain_r6_c1_far.bin","bytes":610,"sha256":"d7b0a6e3781eaa08f7f16977651195c3fd0398cfb453771d484bfe9b6d9340f8","kind":"dem-tile","level":"far","row":6,"col":1},{"path":"dem/terrain_r6_c2_far.bin","bytes":610,"sha256":"39a1b85297ab2a4373264dcaf6552d42c3f0a4a6daa0a4a0195706db95ba76e1","kind":"dem-tile","level":"far","row":6,"col":2},{"path":"dem/terrain_r6_c3_far.bin","bytes":610,"sha256":"115e34cd71afe82b05dde622c707c182ca732edbfcc71c08baddbc2ec1722398","kind":"dem-tile","level":"far","row":6,"col":3},{"path":"dem/terrain_r6_c4_far.bin","bytes":610,"sha256":"1f82a59c5593ef6840e5928c63acf7395417b4a039022a6364c21e2525403c48","kind":"dem-tile","level":"far","row":6,"col":4},{"path":"dem/terrain_r6_c5_far.bin","bytes":610,"sha256":"e8469fc13e193f768d96ea0459c49abac01335a424176660274e64f4d3a06f98","kind":"dem-tile","level":"far","row":6,"col":5},{"path":"dem/terrain_r6_c6_far.bin","bytes":610,"sha256":"9ab25be2c451c2c7ac6b1dc8dc52a9cd19c655e01008c580335471276a2e4714","kind":"dem-tile","level":"far","row":6,"col":6},{"path":"dem/terrain_r6_c7_far.bin","bytes":610,"sha256":"7efd5f2fe748773c5af63624232a77282395277b5bb381701da71cfa5eb3f646","kind":"dem-tile","level":"far","row":6,"col":7},{"path":"dem/terrain_r7_c0_far.bin","bytes":610,"sha256":"300bc3b5a4e3eba81afb99c15176097977d27853ac1e097731e865351a92c783","kind":"dem-tile","level":"far","row":7,"col":0},{"path":"dem/terrain_r7_c1_far.bin","bytes":610,"sha256":"7288229c61e577342d045c09211778668683c89c4c2762a1dd0f683e498d40ba","kind":"dem-tile","level":"far","row":7,"col":1},{"path":"dem/terrain_r7_c2_far.bin","bytes":610,"sha256":"f6d7558e000d159eb747bc613523c38fd8667a46d30d42ef6df8618b520f8b1c","kind":"dem-tile","level":"far","row":7,"col":2},{"path":"dem/terrain_r7_c3_far.bin","bytes":610,"sha256":"ab35dd4c13a6f0f1653fd3148efa5fc7a5ab6bee7bb94caeac924a33123fbc79","kind":"dem-tile","level":"far","row":7,"col":3},{"path":"dem/terrain_r7_c4_far.bin","bytes":610,"sha256":"3c66f67ea0e8df1a079eabd6de2a96c0dc1703a8bff7576ee8f4611b1bc76aa5","kind":"dem-tile","level":"far","row":7,"col":4},{"path":"dem/terrain_r7_c5_far.bin","bytes":610,"sha256":"ed320a4ec7cbd13d4b1bf312693f25c9b2cd4edde73e090cb18fed8fe50f0d25","kind":"dem-tile","level":"far","row":7,"col":5},{"path":"dem/terrain_r7_c6_far.bin","bytes":610,"sha256":"ec709e5cc02761ade8498bfb1aab008617a197c83be8f51b6ac29cbfdbc69f5a","kind":"dem-tile","level":"far","row":7,"col":6},{"path":"dem/terrain_r7_c7_far.bin","bytes":610,"sha256":"6916f49d787eb38b096bc16442b1f429ae96fd6c479d6109cf570496b8818e2e","kind":"dem-tile","level":"far","row":7,"col":7},{"path":"parks.json","bytes":1472,"sha256":"20127a68a9f9864bc5935afd99e22c2ceb680883727fdfd7eebb290d45d91560","kind":"parks","count":10},{"path":"roads.json","bytes":40907,"sha256":"aa36a95b701a1243c3d79b67e4eb8b26f4866ec2edb2bacf250fdd0b02e7307f","kind":"roads","count":360},{"path":"water.json","bytes":1657,"sha256":"1e99fb0b0783c9aa0ac56651a7372288951459b07b420645cc7439d0f0f8c2f5","kind":"water","count":7}],"totals":{"files":132,"bytes":282116,"budgetBytes":2097152}}
++{"version":2,"dataset":{"label":"M0 4km × 4km（UTM 49N / WGS84）","origin":{"lon":113.1284767,"lat":27.8213698,"height":0},"sideMeters":4000,"enuOriginOffset":{"east":0,"north":0},"dem":{"source":"Copernicus DEM GLO-30（ESA/DLR，需署名）","masterNodes":257,"masterSpacing":15.625,"scale":10,"tileSize":500,"tilesPerSide":8,"nearNodes":33,"farNodes":17},"heightRange":{"min":26.26178550720215,"max":99.40923309326172}},"terrain":{"tiles":[{"id":"terrain_r0_c0_near","level":"near","row":0,"col":0,"gridSize":33,"spacing":15.625,"originEast":-2000,"originNorth":2000,"file":"dem/terrain_r0_c0_near.bin"},{"id":"terrain_r0_c1_near","level":"near","row":0,"col":1,"gridSize":33,"spacing":15.625,"originEast":-1500,"originNorth":2000,"file":"dem/terrain_r0_c1_near.bin"},{"id":"terrain_r0_c2_near","level":"near","row":0,"col":2,"gridSize":33,"spacing":15.625,"originEast":-1000,"originNorth":2000,"file":"dem/terrain_r0_c2_near.bin"},{"id":"terrain_r0_c3_near","level":"near","row":0,"col":3,"gridSize":33,"spacing":15.625,"originEast":-500,"originNorth":2000,"file":"dem/terrain_r0_c3_near.bin"},{"id":"terrain_r0_c4_near","level":"near","row":0,"col":4,"gridSize":33,"spacing":15.625,"originEast":0,"originNorth":2000,"file":"dem/terrain_r0_c4_near.bin"},{"id":"terrain_r0_c5_near","level":"near","row":0,"col":5,"gridSize":33,"spacing":15.625,"originEast":500,"originNorth":2000,"file":"dem/terrain_r0_c5_near.bin"},{"id":"terrain_r0_c6_near","level":"near","row":0,"col":6,"gridSize":33,"spacing":15.625,"originEast":1000,"originNorth":2000,"file":"dem/terrain_r0_c6_near.bin"},{"id":"terrain_r0_c7_near","level":"near","row":0,"col":7,"gridSize":33,"spacing":15.625,"originEast":1500,"originNorth":2000,"file":"dem/terrain_r0_c7_near.bin"},{"id":"terrain_r1_c0_near","level":"near","row":1,"col":0,"gridSize":33,"spacing":15.625,"originEast":-2000,"originNorth":1500,"file":"dem/terrain_r1_c0_near.bin"},{"id":"terrain_r1_c1_near","level":"near","row":1,"col":1,"gridSize":33,"spacing":15.625,"originEast":-1500,"originNorth":1500,"file":"dem/terrain_r1_c1_near.bin"},{"id":"terrain_r1_c2_near","level":"near","row":1,"col":2,"gridSize":33,"spacing":15.625,"originEast":-1000,"originNorth":1500,"file":"dem/terrain_r1_c2_near.bin"},{"id":"terrain_r1_c3_near","level":"near","row":1,"col":3,"gridSize":33,"spacing":15.625,"originEast":-500,"originNorth":1500,"file":"dem/terrain_r1_c3_near.bin"},{"id":"terrain_r1_c4_near","level":"near","row":1,"col":4,"gridSize":33,"spacing":15.625,"originEast":0,"originNorth":1500,"file":"dem/terrain_r1_c4_near.bin"},{"id":"terrain_r1_c5_near","level":"near","row":1,"col":5,"gridSize":33,"spacing":15.625,"originEast":500,"originNorth":1500,"file":"dem/terrain_r1_c5_near.bin"},{"id":"terrain_r1_c6_near","level":"near","row":1,"col":6,"gridSize":33,"spacing":15.625,"originEast":1000,"originNorth":1500,"file":"dem/terrain_r1_c6_near.bin"},{"id":"terrain_r1_c7_near","level":"near","row":1,"col":7,"gridSize":33,"spacing":15.625,"originEast":1500,"originNorth":1500,"file":"dem/terrain_r1_c7_near.bin"},{"id":"terrain_r2_c0_near","level":"near","row":2,"col":0,"gridSize":33,"spacing":15.625,"originEast":-2000,"originNorth":1000,"file":"dem/terrain_r2_c0_near.bin"},{"id":"terrain_r2_c1_near","level":"near","row":2,"col":1,"gridSize":33,"spacing":15.625,"originEast":-1500,"originNorth":1000,"file":"dem/terrain_r2_c1_near.bin"},{"id":"terrain_r2_c2_near","level":"near","row":2,"col":2,"gridSize":33,"spacing":15.625,"originEast":-1000,"originNorth":1000,"file":"dem/terrain_r2_c2_near.bin"},{"id":"terrain_r2_c3_near","level":"near","row":2,"col":3,"gridSize":33,"spacing":15.625,"originEast":-500,"originNorth":1000,"file":"dem/terrain_r2_c3_near.bin"},{"id":"terrain_r2_c4_near","level":"near","row":2,"col":4,"gridSize":33,"spacing":15.625,"originEast":0,"originNorth":1000,"file":"dem/terrain_r2_c4_near.bin"},{"id":"terrain_r2_c5_near","level":"near","row":2,"col":5,"gridSize":33,"spacing":15.625,"originEast":500,"originNorth":1000,"file":"dem/terrain_r2_c5_near.bin"},{"id":"terrain_r2_c6_near","level":"near","row":2,"col":6,"gridSize":33,"spacing":15.625,"originEast":1000,"originNorth":1000,"file":"dem/terrain_r2_c6_near.bin"},{"id":"terrain_r2_c7_near","level":"near","row":2,"col":7,"gridSize":33,"spacing":15.625,"originEast":1500,"originNorth":1000,"file":"dem/terrain_r2_c7_near.bin"},{"id":"terrain_r3_c0_near","level":"near","row":3,"col":0,"gridSize":33,"spacing":15.625,"originEast":-2000,"originNorth":500,"file":"dem/terrain_r3_c0_near.bin"},{"id":"terrain_r3_c1_near","level":"near","row":3,"col":1,"gridSize":33,"spacing":15.625,"originEast":-1500,"originNorth":500,"file":"dem/terrain_r3_c1_near.bin"},{"id":"terrain_r3_c2_near","level":"near","row":3,"col":2,"gridSize":33,"spacing":15.625,"originEast":-1000,"originNorth":500,"file":"dem/terrain_r3_c2_near.bin"},{"id":"terrain_r3_c3_near","level":"near","row":3,"col":3,"gridSize":33,"spacing":15.625,"originEast":-500,"originNorth":500,"file":"dem/terrain_r3_c3_near.bin"},{"id":"terrain_r3_c4_near","level":"near","row":3,"col":4,"gridSize":33,"spacing":15.625,"originEast":0,"originNorth":500,"file":"dem/terrain_r3_c4_near.bin"},{"id":"terrain_r3_c5_near","level":"near","row":3,"col":5,"gridSize":33,"spacing":15.625,"originEast":500,"originNorth":500,"file":"dem/terrain_r3_c5_near.bin"},{"id":"terrain_r3_c6_near","level":"near","row":3,"col":6,"gridSize":33,"spacing":15.625,"originEast":1000,"originNorth":500,"file":"dem/terrain_r3_c6_near.bin"},{"id":"terrain_r3_c7_near","level":"near","row":3,"col":7,"gridSize":33,"spacing":15.625,"originEast":1500,"originNorth":500,"file":"dem/terrain_r3_c7_near.bin"},{"id":"terrain_r4_c0_near","level":"near","row":4,"col":0,"gridSize":33,"spacing":15.625,"originEast":-2000,"originNorth":0,"file":"dem/terrain_r4_c0_near.bin"},{"id":"terrain_r4_c1_near","level":"near","row":4,"col":1,"gridSize":33,"spacing":15.625,"originEast":-1500,"originNorth":0,"file":"dem/terrain_r4_c1_near.bin"},{"id":"terrain_r4_c2_near","level":"near","row":4,"col":2,"gridSize":33,"spacing":15.625,"originEast":-1000,"originNorth":0,"file":"dem/terrain_r4_c2_near.bin"},{"id":"terrain_r4_c3_near","level":"near","row":4,"col":3,"gridSize":33,"spacing":15.625,"originEast":-500,"originNorth":0,"file":"dem/terrain_r4_c3_near.bin"},{"id":"terrain_r4_c4_near","level":"near","row":4,"col":4,"gridSize":33,"spacing":15.625,"originEast":0,"originNorth":0,"file":"dem/terrain_r4_c4_near.bin"},{"id":"terrain_r4_c5_near","level":"near","row":4,"col":5,"gridSize":33,"spacing":15.625,"originEast":500,"originNorth":0,"file":"dem/terrain_r4_c5_near.bin"},{"id":"terrain_r4_c6_near","level":"near","row":4,"col":6,"gridSize":33,"spacing":15.625,"originEast":1000,"originNorth":0,"file":"dem/terrain_r4_c6_near.bin"},{"id":"terrain_r4_c7_near","level":"near","row":4,"col":7,"gridSize":33,"spacing":15.625,"originEast":1500,"originNorth":0,"file":"dem/terrain_r4_c7_near.bin"},{"id":"terrain_r5_c0_near","level":"near","row":5,"col":0,"gridSize":33,"spacing":15.625,"originEast":-2000,"originNorth":-500,"file":"dem/terrain_r5_c0_near.bin"},{"id":"terrain_r5_c1_near","level":"near","row":5,"col":1,"gridSize":33,"spacing":15.625,"originEast":-1500,"originNorth":-500,"file":"dem/terrain_r5_c1_near.bin"},{"id":"terrain_r5_c2_near","level":"near","row":5,"col":2,"gridSize":33,"spacing":15.625,"originEast":-1000,"originNorth":-500,"file":"dem/terrain_r5_c2_near.bin"},{"id":"terrain_r5_c3_near","level":"near","row":5,"col":3,"gridSize":33,"spacing":15.625,"originEast":-500,"originNorth":-500,"file":"dem/terrain_r5_c3_near.bin"},{"id":"terrain_r5_c4_near","level":"near","row":5,"col":4,"gridSize":33,"spacing":15.625,"originEast":0,"originNorth":-500,"file":"dem/terrain_r5_c4_near.bin"},{"id":"terrain_r5_c5_near","level":"near","row":5,"col":5,"gridSize":33,"spacing":15.625,"originEast":500,"originNorth":-500,"file":"dem/terrain_r5_c5_near.bin"},{"id":"terrain_r5_c6_near","level":"near","row":5,"col":6,"gridSize":33,"spacing":15.625,"originEast":1000,"originNorth":-500,"file":"dem/terrain_r5_c6_near.bin"},{"id":"terrain_r5_c7_near","level":"near","row":5,"col":7,"gridSize":33,"spacing":15.625,"originEast":1500,"originNorth":-500,"file":"dem/terrain_r5_c7_near.bin"},{"id":"terrain_r6_c0_near","level":"near","row":6,"col":0,"gridSize":33,"spacing":15.625,"originEast":-2000,"originNorth":-1000,"file":"dem/terrain_r6_c0_near.bin"},{"id":"terrain_r6_c1_near","level":"near","row":6,"col":1,"gridSize":33,"spacing":15.625,"originEast":-1500,"originNorth":-1000,"file":"dem/terrain_r6_c1_near.bin"},{"id":"terrain_r6_c2_near","level":"near","row":6,"col":2,"gridSize":33,"spacing":15.625,"originEast":-1000,"originNorth":-1000,"file":"dem/terrain_r6_c2_near.bin"},{"id":"terrain_r6_c3_near","level":"near","row":6,"col":3,"gridSize":33,"spacing":15.625,"originEast":-500,"originNorth":-1000,"file":"dem/terrain_r6_c3_near.bin"},{"id":"terrain_r6_c4_near","level":"near","row":6,"col":4,"gridSize":33,"spacing":15.625,"originEast":0,"originNorth":-1000,"file":"dem/terrain_r6_c4_near.bin"},{"id":"terrain_r6_c5_near","level":"near","row":6,"col":5,"gridSize":33,"spacing":15.625,"originEast":500,"originNorth":-1000,"file":"dem/terrain_r6_c5_near.bin"},{"id":"terrain_r6_c6_near","level":"near","row":6,"col":6,"gridSize":33,"spacing":15.625,"originEast":1000,"originNorth":-1000,"file":"dem/terrain_r6_c6_near.bin"},{"id":"terrain_r6_c7_near","level":"near","row":6,"col":7,"gridSize":33,"spacing":15.625,"originEast":1500,"originNorth":-1000,"file":"dem/terrain_r6_c7_near.bin"},{"id":"terrain_r7_c0_near","level":"near","row":7,"col":0,"gridSize":33,"spacing":15.625,"originEast":-2000,"originNorth":-1500,"file":"dem/terrain_r7_c0_near.bin"},{"id":"terrain_r7_c1_near","level":"near","row":7,"col":1,"gridSize":33,"spacing":15.625,"originEast":-1500,"originNorth":-1500,"file":"dem/terrain_r7_c1_near.bin"},{"id":"terrain_r7_c2_near","level":"near","row":7,"col":2,"gridSize":33,"spacing":15.625,"originEast":-1000,"originNorth":-1500,"file":"dem/terrain_r7_c2_near.bin"},{"id":"terrain_r7_c3_near","level":"near","row":7,"col":3,"gridSize":33,"spacing":15.625,"originEast":-500,"originNorth":-1500,"file":"dem/terrain_r7_c3_near.bin"},{"id":"terrain_r7_c4_near","level":"near","row":7,"col":4,"gridSize":33,"spacing":15.625,"originEast":0,"originNorth":-1500,"file":"dem/terrain_r7_c4_near.bin"},{"id":"terrain_r7_c5_near","level":"near","row":7,"col":5,"gridSize":33,"spacing":15.625,"originEast":500,"originNorth":-1500,"file":"dem/terrain_r7_c5_near.bin"},{"id":"terrain_r7_c6_near","level":"near","row":7,"col":6,"gridSize":33,"spacing":15.625,"originEast":1000,"originNorth":-1500,"file":"dem/terrain_r7_c6_near.bin"},{"id":"terrain_r7_c7_near","level":"near","row":7,"col":7,"gridSize":33,"spacing":15.625,"originEast":1500,"originNorth":-1500,"file":"dem/terrain_r7_c7_near.bin"},{"id":"terrain_r0_c0_far","level":"far","row":0,"col":0,"gridSize":17,"spacing":31.25,"originEast":-2000,"originNorth":2000,"file":"dem/terrain_r0_c0_far.bin"},{"id":"terrain_r0_c1_far","level":"far","row":0,"col":1,"gridSize":17,"spacing":31.25,"originEast":-1500,"originNorth":2000,"file":"dem/terrain_r0_c1_far.bin"},{"id":"terrain_r0_c2_far","level":"far","row":0,"col":2,"gridSize":17,"spacing":31.25,"originEast":-1000,"originNorth":2000,"file":"dem/terrain_r0_c2_far.bin"},{"id":"terrain_r0_c3_far","level":"far","row":0,"col":3,"gridSize":17,"spacing":31.25,"originEast":-500,"originNorth":2000,"file":"dem/terrain_r0_c3_far.bin"},{"id":"terrain_r0_c4_far","level":"far","row":0,"col":4,"gridSize":17,"spacing":31.25,"originEast":0,"originNorth":2000,"file":"dem/terrain_r0_c4_far.bin"},{"id":"terrain_r0_c5_far","level":"far","row":0,"col":5,"gridSize":17,"spacing":31.25,"originEast":500,"originNorth":2000,"file":"dem/terrain_r0_c5_far.bin"},{"id":"terrain_r0_c6_far","level":"far","row":0,"col":6,"gridSize":17,"spacing":31.25,"originEast":1000,"originNorth":2000,"file":"dem/terrain_r0_c6_far.bin"},{"id":"terrain_r0_c7_far","level":"far","row":0,"col":7,"gridSize":17,"spacing":31.25,"originEast":1500,"originNorth":2000,"file":"dem/terrain_r0_c7_far.bin"},{"id":"terrain_r1_c0_far","level":"far","row":1,"col":0,"gridSize":17,"spacing":31.25,"originEast":-2000,"originNorth":1500,"file":"dem/terrain_r1_c0_far.bin"},{"id":"terrain_r1_c1_far","level":"far","row":1,"col":1,"gridSize":17,"spacing":31.25,"originEast":-1500,"originNorth":1500,"file":"dem/terrain_r1_c1_far.bin"},{"id":"terrain_r1_c2_far","level":"far","row":1,"col":2,"gridSize":17,"spacing":31.25,"originEast":-1000,"originNorth":1500,"file":"dem/terrain_r1_c2_far.bin"},{"id":"terrain_r1_c3_far","level":"far","row":1,"col":3,"gridSize":17,"spacing":31.25,"originEast":-500,"originNorth":1500,"file":"dem/terrain_r1_c3_far.bin"},{"id":"terrain_r1_c4_far","level":"far","row":1,"col":4,"gridSize":17,"spacing":31.25,"originEast":0,"originNorth":1500,"file":"dem/terrain_r1_c4_far.bin"},{"id":"terrain_r1_c5_far","level":"far","row":1,"col":5,"gridSize":17,"spacing":31.25,"originEast":500,"originNorth":1500,"file":"dem/terrain_r1_c5_far.bin"},{"id":"terrain_r1_c6_far","level":"far","row":1,"col":6,"gridSize":17,"spacing":31.25,"originEast":1000,"originNorth":1500,"file":"dem/terrain_r1_c6_far.bin"},{"id":"terrain_r1_c7_far","level":"far","row":1,"col":7,"gridSize":17,"spacing":31.25,"originEast":1500,"originNorth":1500,"file":"dem/terrain_r1_c7_far.bin"},{"id":"terrain_r2_c0_far","level":"far","row":2,"col":0,"gridSize":17,"spacing":31.25,"originEast":-2000,"originNorth":1000,"file":"dem/terrain_r2_c0_far.bin"},{"id":"terrain_r2_c1_far","level":"far","row":2,"col":1,"gridSize":17,"spacing":31.25,"originEast":-1500,"originNorth":1000,"file":"dem/terrain_r2_c1_far.bin"},{"id":"terrain_r2_c2_far","level":"far","row":2,"col":2,"gridSize":17,"spacing":31.25,"originEast":-1000,"originNorth":1000,"file":"dem/terrain_r2_c2_far.bin"},{"id":"terrain_r2_c3_far","level":"far","row":2,"col":3,"gridSize":17,"spacing":31.25,"originEast":-500,"originNorth":1000,"file":"dem/terrain_r2_c3_far.bin"},{"id":"terrain_r2_c4_far","level":"far","row":2,"col":4,"gridSize":17,"spacing":31.25,"originEast":0,"originNorth":1000,"file":"dem/terrain_r2_c4_far.bin"},{"id":"terrain_r2_c5_far","level":"far","row":2,"col":5,"gridSize":17,"spacing":31.25,"originEast":500,"originNorth":1000,"file":"dem/terrain_r2_c5_far.bin"},{"id":"terrain_r2_c6_far","level":"far","row":2,"col":6,"gridSize":17,"spacing":31.25,"originEast":1000,"originNorth":1000,"file":"dem/terrain_r2_c6_far.bin"},{"id":"terrain_r2_c7_far","level":"far","row":2,"col":7,"gridSize":17,"spacing":31.25,"originEast":1500,"originNorth":1000,"file":"dem/terrain_r2_c7_far.bin"},{"id":"terrain_r3_c0_far","level":"far","row":3,"col":0,"gridSize":17,"spacing":31.25,"originEast":-2000,"originNorth":500,"file":"dem/terrain_r3_c0_far.bin"},{"id":"terrain_r3_c1_far","level":"far","row":3,"col":1,"gridSize":17,"spacing":31.25,"originEast":-1500,"originNorth":500,"file":"dem/terrain_r3_c1_far.bin"},{"id":"terrain_r3_c2_far","level":"far","row":3,"col":2,"gridSize":17,"spacing":31.25,"originEast":-1000,"originNorth":500,"file":"dem/terrain_r3_c2_far.bin"},{"id":"terrain_r3_c3_far","level":"far","row":3,"col":3,"gridSize":17,"spacing":31.25,"originEast":-500,"originNorth":500,"file":"dem/terrain_r3_c3_far.bin"},{"id":"terrain_r3_c4_far","level":"far","row":3,"col":4,"gridSize":17,"spacing":31.25,"originEast":0,"originNorth":500,"file":"dem/terrain_r3_c4_far.bin"},{"id":"terrain_r3_c5_far","level":"far","row":3,"col":5,"gridSize":17,"spacing":31.25,"originEast":500,"originNorth":500,"file":"dem/terrain_r3_c5_far.bin"},{"id":"terrain_r3_c6_far","level":"far","row":3,"col":6,"gridSize":17,"spacing":31.25,"originEast":1000,"originNorth":500,"file":"dem/terrain_r3_c6_far.bin"},{"id":"terrain_r3_c7_far","level":"far","row":3,"col":7,"gridSize":17,"spacing":31.25,"originEast":1500,"originNorth":500,"file":"dem/terrain_r3_c7_far.bin"},{"id":"terrain_r4_c0_far","level":"far","row":4,"col":0,"gridSize":17,"spacing":31.25,"originEast":-2000,"originNorth":0,"file":"dem/terrain_r4_c0_far.bin"},{"id":"terrain_r4_c1_far","level":"far","row":4,"col":1,"gridSize":17,"spacing":31.25,"originEast":-1500,"originNorth":0,"file":"dem/terrain_r4_c1_far.bin"},{"id":"terrain_r4_c2_far","level":"far","row":4,"col":2,"gridSize":17,"spacing":31.25,"originEast":-1000,"originNorth":0,"file":"dem/terrain_r4_c2_far.bin"},{"id":"terrain_r4_c3_far","level":"far","row":4,"col":3,"gridSize":17,"spacing":31.25,"originEast":-500,"originNorth":0,"file":"dem/terrain_r4_c3_far.bin"},{"id":"terrain_r4_c4_far","level":"far","row":4,"col":4,"gridSize":17,"spacing":31.25,"originEast":0,"originNorth":0,"file":"dem/terrain_r4_c4_far.bin"},{"id":"terrain_r4_c5_far","level":"far","row":4,"col":5,"gridSize":17,"spacing":31.25,"originEast":500,"originNorth":0,"file":"dem/terrain_r4_c5_far.bin"},{"id":"terrain_r4_c6_far","level":"far","row":4,"col":6,"gridSize":17,"spacing":31.25,"originEast":1000,"originNorth":0,"file":"dem/terrain_r4_c6_far.bin"},{"id":"terrain_r4_c7_far","level":"far","row":4,"col":7,"gridSize":17,"spacing":31.25,"originEast":1500,"originNorth":0,"file":"dem/terrain_r4_c7_far.bin"},{"id":"terrain_r5_c0_far","level":"far","row":5,"col":0,"gridSize":17,"spacing":31.25,"originEast":-2000,"originNorth":-500,"file":"dem/terrain_r5_c0_far.bin"},{"id":"terrain_r5_c1_far","level":"far","row":5,"col":1,"gridSize":17,"spacing":31.25,"originEast":-1500,"originNorth":-500,"file":"dem/terrain_r5_c1_far.bin"},{"id":"terrain_r5_c2_far","level":"far","row":5,"col":2,"gridSize":17,"spacing":31.25,"originEast":-1000,"originNorth":-500,"file":"dem/terrain_r5_c2_far.bin"},{"id":"terrain_r5_c3_far","level":"far","row":5,"col":3,"gridSize":17,"spacing":31.25,"originEast":-500,"originNorth":-500,"file":"dem/terrain_r5_c3_far.bin"},{"id":"terrain_r5_c4_far","level":"far","row":5,"col":4,"gridSize":17,"spacing":31.25,"originEast":0,"originNorth":-500,"file":"dem/terrain_r5_c4_far.bin"},{"id":"terrain_r5_c5_far","level":"far","row":5,"col":5,"gridSize":17,"spacing":31.25,"originEast":500,"originNorth":-500,"file":"dem/terrain_r5_c5_far.bin"},{"id":"terrain_r5_c6_far","level":"far","row":5,"col":6,"gridSize":17,"spacing":31.25,"originEast":1000,"originNorth":-500,"file":"dem/terrain_r5_c6_far.bin"},{"id":"terrain_r5_c7_far","level":"far","row":5,"col":7,"gridSize":17,"spacing":31.25,"originEast":1500,"originNorth":-500,"file":"dem/terrain_r5_c7_far.bin"},{"id":"terrain_r6_c0_far","level":"far","row":6,"col":0,"gridSize":17,"spacing":31.25,"originEast":-2000,"originNorth":-1000,"file":"dem/terrain_r6_c0_far.bin"},{"id":"terrain_r6_c1_far","level":"far","row":6,"col":1,"gridSize":17,"spacing":31.25,"originEast":-1500,"originNorth":-1000,"file":"dem/terrain_r6_c1_far.bin"},{"id":"terrain_r6_c2_far","level":"far","row":6,"col":2,"gridSize":17,"spacing":31.25,"originEast":-1000,"originNorth":-1000,"file":"dem/terrain_r6_c2_far.bin"},{"id":"terrain_r6_c3_far","level":"far","row":6,"col":3,"gridSize":17,"spacing":31.25,"originEast":-500,"originNorth":-1000,"file":"dem/terrain_r6_c3_far.bin"},{"id":"terrain_r6_c4_far","level":"far","row":6,"col":4,"gridSize":17,"spacing":31.25,"originEast":0,"originNorth":-1000,"file":"dem/terrain_r6_c4_far.bin"},{"id":"terrain_r6_c5_far","level":"far","row":6,"col":5,"gridSize":17,"spacing":31.25,"originEast":500,"originNorth":-1000,"file":"dem/terrain_r6_c5_far.bin"},{"id":"terrain_r6_c6_far","level":"far","row":6,"col":6,"gridSize":17,"spacing":31.25,"originEast":1000,"originNorth":-1000,"file":"dem/terrain_r6_c6_far.bin"},{"id":"terrain_r6_c7_far","level":"far","row":6,"col":7,"gridSize":17,"spacing":31.25,"originEast":1500,"originNorth":-1000,"file":"dem/terrain_r6_c7_far.bin"},{"id":"terrain_r7_c0_far","level":"far","row":7,"col":0,"gridSize":17,"spacing":31.25,"originEast":-2000,"originNorth":-1500,"file":"dem/terrain_r7_c0_far.bin"},{"id":"terrain_r7_c1_far","level":"far","row":7,"col":1,"gridSize":17,"spacing":31.25,"originEast":-1500,"originNorth":-1500,"file":"dem/terrain_r7_c1_far.bin"},{"id":"terrain_r7_c2_far","level":"far","row":7,"col":2,"gridSize":17,"spacing":31.25,"originEast":-1000,"originNorth":-1500,"file":"dem/terrain_r7_c2_far.bin"},{"id":"terrain_r7_c3_far","level":"far","row":7,"col":3,"gridSize":17,"spacing":31.25,"originEast":-500,"originNorth":-1500,"file":"dem/terrain_r7_c3_far.bin"},{"id":"terrain_r7_c4_far","level":"far","row":7,"col":4,"gridSize":17,"spacing":31.25,"originEast":0,"originNorth":-1500,"file":"dem/terrain_r7_c4_far.bin"},{"id":"terrain_r7_c5_far","level":"far","row":7,"col":5,"gridSize":17,"spacing":31.25,"originEast":500,"originNorth":-1500,"file":"dem/terrain_r7_c5_far.bin"},{"id":"terrain_r7_c6_far","level":"far","row":7,"col":6,"gridSize":17,"spacing":31.25,"originEast":1000,"originNorth":-1500,"file":"dem/terrain_r7_c6_far.bin"},{"id":"terrain_r7_c7_far","level":"far","row":7,"col":7,"gridSize":17,"spacing":31.25,"originEast":1500,"originNorth":-1500,"file":"dem/terrain_r7_c7_far.bin"}]},"assets":[{"path":"buildings.bin","bytes":57600,"sha256":"0704b0c6fe3da3b8816130f3eb92aafe65877f37cbdd58aaa59171250e38841a","kind":"buildings","count":1800,"recordBytes":32},{"path":"footprints.bin","bytes":6936,"sha256":"2ef7a2583a594746a499b36bac190bc87da2229274cc411e142a1bc239fffdbf","kind":"footprints","count":100,"recordBytes":16},{"path":"dem/terrain_r0_c0_near.bin","bytes":2210,"sha256":"88b4e326c099f8e3f3dcd41dde2ae92313bbd27d35f4cb6d09f271cf67e488e9","kind":"dem-tile","level":"near","row":0,"col":0},{"path":"dem/terrain_r0_c1_near.bin","bytes":2210,"sha256":"ca52417826c60cd1eb74d4c791ff4eea610009a5fb9c77f204f37845a889f153","kind":"dem-tile","level":"near","row":0,"col":1},{"path":"dem/terrain_r0_c2_near.bin","bytes":2210,"sha256":"36b97944a9514d4aae8c46da0aea3d910fb19e10bf2876faf3714554d30a8f01","kind":"dem-tile","level":"near","row":0,"col":2},{"path":"dem/terrain_r0_c3_near.bin","bytes":2210,"sha256":"bcdb07f6bcefc9fbefea4db1bec919197d3c20339e69f5a595acd41ecc56bc1a","kind":"dem-tile","level":"near","row":0,"col":3},{"path":"dem/terrain_r0_c4_near.bin","bytes":2210,"sha256":"97f148d4046acfed85381863ea1593aeac1430d7ebf8747e8a6e235c5d4c65bf","kind":"dem-tile","level":"near","row":0,"col":4},{"path":"dem/terrain_r0_c5_near.bin","bytes":2210,"sha256":"186b07181370ecdededcc53c7189b4795af0db796c8487747d25a5a63d06b509","kind":"dem-tile","level":"near","row":0,"col":5},{"path":"dem/terrain_r0_c6_near.bin","bytes":2210,"sha256":"386638e5b1a7b1608900a28e0413aa882ed4c152f4516ad1b2bd50b9297638ef","kind":"dem-tile","level":"near","row":0,"col":6},{"path":"dem/terrain_r0_c7_near.bin","bytes":2210,"sha256":"ee1b0e4cd64594799d80cfb01c01ddf4fe0a3284d98d0ecd31cbdd20e7af909f","kind":"dem-tile","level":"near","row":0,"col":7},{"path":"dem/terrain_r1_c0_near.bin","bytes":2210,"sha256":"f268cc8f64bb85cb93a8302843816114b5062363193b1323a539d18a2ddf219c","kind":"dem-tile","level":"near","row":1,"col":0},{"path":"dem/terrain_r1_c1_near.bin","bytes":2210,"sha256":"732e40699d1d0116f3a795b573fe3bfb2ed2d525fe8072f2e0f75dd780932540","kind":"dem-tile","level":"near","row":1,"col":1},{"path":"dem/terrain_r1_c2_near.bin","bytes":2210,"sha256":"42de23e708cb560af5af6676aa63a6c310ef7b7c991a9e492f3141c24c7ab745","kind":"dem-tile","level":"near","row":1,"col":2},{"path":"dem/terrain_r1_c3_near.bin","bytes":2210,"sha256":"6c21c77b615b73011e520791e95cb44ef06d10c0e857e400db4c258a12dbadef","kind":"dem-tile","level":"near","row":1,"col":3},{"path":"dem/terrain_r1_c4_near.bin","bytes":2210,"sha256":"530d994836593174266de6ae89ef5171fe4dc1df8c3d08f684798dbd8206bf7d","kind":"dem-tile","level":"near","row":1,"col":4},{"path":"dem/terrain_r1_c5_near.bin","bytes":2210,"sha256":"392bcccbc152d0115718b743d659962558bbffe99d00d826dc04ba8c1edb5b4e","kind":"dem-tile","level":"near","row":1,"col":5},{"path":"dem/terrain_r1_c6_near.bin","bytes":2210,"sha256":"a2b56c21716e20a7bb0356f4cdb6c93e55b7336a2494ac1a405eec1f66e46665","kind":"dem-tile","level":"near","row":1,"col":6},{"path":"dem/terrain_r1_c7_near.bin","bytes":2210,"sha256":"883a22700994f864d5e07c888b05b60cf7a822c191bf47db48aaf69041117f1b","kind":"dem-tile","level":"near","row":1,"col":7},{"path":"dem/terrain_r2_c0_near.bin","bytes":2210,"sha256":"7e7a1675a877af2b4b1742a9f8e85c2eb6e05828d0cf6e7aab5e69b86384f51f","kind":"dem-tile","level":"near","row":2,"col":0},{"path":"dem/terrain_r2_c1_near.bin","bytes":2210,"sha256":"2e98671684845ed8e9696f96498e7d20c1adf324e021107d11ca14c9dfc1b776","kind":"dem-tile","level":"near","row":2,"col":1},{"path":"dem/terrain_r2_c2_near.bin","bytes":2210,"sha256":"fa19dfaaefb5a88d4e31fdd64254e152b9c4c22f469685eb8f7a08d6849d34e4","kind":"dem-tile","level":"near","row":2,"col":2},{"path":"dem/terrain_r2_c3_near.bin","bytes":2210,"sha256":"b035fb2749622b41928509bc1cd6abb157474e3246fe80f21051000669634d80","kind":"dem-tile","level":"near","row":2,"col":3},{"path":"dem/terrain_r2_c4_near.bin","bytes":2210,"sha256":"b0c24badb77d6a5b2ea0576b1648a90fe0d332bb36242f0aed0721227f254d1e","kind":"dem-tile","level":"near","row":2,"col":4},{"path":"dem/terrain_r2_c5_near.bin","bytes":2210,"sha256":"d6568cb7fafe5ef6c3906b98a2da94617ddc6ed3c6c92f1342a6e262f974e44f","kind":"dem-tile","level":"near","row":2,"col":5},{"path":"dem/terrain_r2_c6_near.bin","bytes":2210,"sha256":"8dd1f0a1f9ee51bcb6b58a6df66ec617e93f196fb35a20237f432052266a74b2","kind":"dem-tile","level":"near","row":2,"col":6},{"path":"dem/terrain_r2_c7_near.bin","bytes":2210,"sha256":"f263418b0224da18e501f5c94d76d923f3eed802e3327f5d9baca32147bf4e83","kind":"dem-tile","level":"near","row":2,"col":7},{"path":"dem/terrain_r3_c0_near.bin","bytes":2210,"sha256":"048b00228c3737ddbe5f55e19ff1c152ae69dbaa38f9bf3d864a1448223723ed","kind":"dem-tile","level":"near","row":3,"col":0},{"path":"dem/terrain_r3_c1_near.bin","bytes":2210,"sha256":"ef1898dc3ca7bc16c06363228508a692dc00b2a648b37794cba183de6f23d163","kind":"dem-tile","level":"near","row":3,"col":1},{"path":"dem/terrain_r3_c2_near.bin","bytes":2210,"sha256":"2f2c7efb4fa04ec0088ced1d47785933c6b52144cf2333539f61022e74b98da7","kind":"dem-tile","level":"near","row":3,"col":2},{"path":"dem/terrain_r3_c3_near.bin","bytes":2210,"sha256":"ed0356eb31c2dc798fa54f8c1eb98026effa9461dc3fa690a1ddb15f4eaea8d9","kind":"dem-tile","level":"near","row":3,"col":3},{"path":"dem/terrain_r3_c4_near.bin","bytes":2210,"sha256":"1e9b6ad3d826ad945f041337e48354d46f2c708273e25d6731c0e1855d13c232","kind":"dem-tile","level":"near","row":3,"col":4},{"path":"dem/terrain_r3_c5_near.bin","bytes":2210,"sha256":"a5f28063d043268d9de9ccb1537562f23a0062f6a66edf3a0f05ec300c54c908","kind":"dem-tile","level":"near","row":3,"col":5},{"path":"dem/terrain_r3_c6_near.bin","bytes":2210,"sha256":"86c95a86a39d475e57d1bdd215da34919ea7e9a45027f62637fb3d378f90c2d3","kind":"dem-tile","level":"near","row":3,"col":6},{"path":"dem/terrain_r3_c7_near.bin","bytes":2210,"sha256":"43d012dd6e8bc876b630789620defc4fc8c6649dbb66627c7f5d0ea060ab085e","kind":"dem-tile","level":"near","row":3,"col":7},{"path":"dem/terrain_r4_c0_near.bin","bytes":2210,"sha256":"9efea18c9d8549dacf3827b44c1a0d6e10332a59ec07b95097c905b933371f84","kind":"dem-tile","level":"near","row":4,"col":0},{"path":"dem/terrain_r4_c1_near.bin","bytes":2210,"sha256":"7bb9cbf47283ccb1a214e11babf4642c3983029ed6da36797ddf45ceb40eef2d","kind":"dem-tile","level":"near","row":4,"col":1},{"path":"dem/terrain_r4_c2_near.bin","bytes":2210,"sha256":"ff3ed7b6c6f00f9f83425856edc9cd04c1739a4ef25d34f6912f46af94efeb3e","kind":"dem-tile","level":"near","row":4,"col":2},{"path":"dem/terrain_r4_c3_near.bin","bytes":2210,"sha256":"4bb3f44e6c837358d76727d1bb5743151ab97e4ca0ead91cbf00c704104ffe21","kind":"dem-tile","level":"near","row":4,"col":3},{"path":"dem/terrain_r4_c4_near.bin","bytes":2210,"sha256":"2a8a3654e65f764806694ebfe3b38f821847a3f2622901f74453e6772614a3fc","kind":"dem-tile","level":"near","row":4,"col":4},{"path":"dem/terrain_r4_c5_near.bin","bytes":2210,"sha256":"61a90a40d47d573738cfa16ffad23a0e1922930566e3dcde7472bb833af4fd51","kind":"dem-tile","level":"near","row":4,"col":5},{"path":"dem/terrain_r4_c6_near.bin","bytes":2210,"sha256":"e395f65176d5450034b54cc66782479bb0c49ff7056d8049ac21331f5019cec4","kind":"dem-tile","level":"near","row":4,"col":6},{"path":"dem/terrain_r4_c7_near.bin","bytes":2210,"sha256":"f3345d8f3deedd12d23da4b666cc6aada1d1cffc1f45e4d627fce7072552f48f","kind":"dem-tile","level":"near","row":4,"col":7},{"path":"dem/terrain_r5_c0_near.bin","bytes":2210,"sha256":"141a5cb9a73ae9c686f988978e47ce1116bebae165fdb4775ca573383bfc38ef","kind":"dem-tile","level":"near","row":5,"col":0},{"path":"dem/terrain_r5_c1_near.bin","bytes":2210,"sha256":"016ad76920cb7b46bdd28358a11f9dca89b3a6a4e7e213820d48de3fa4b0916b","kind":"dem-tile","level":"near","row":5,"col":1},{"path":"dem/terrain_r5_c2_near.bin","bytes":2210,"sha256":"9c4205ab7f20f1e6066c64bf33279f5cdd8f527da34ee3f5d000891ab826527c","kind":"dem-tile","level":"near","row":5,"col":2},{"path":"dem/terrain_r5_c3_near.bin","bytes":2210,"sha256":"166b697ce3e788342400d923d2c75dd147607a08c4207364e73a3f3c2d5beae3","kind":"dem-tile","level":"near","row":5,"col":3},{"path":"dem/terrain_r5_c4_near.bin","bytes":2210,"sha256":"82538b6aefae4ecbd294b6b1272d4787d6f6e4f3f5d8df5e48c66ece0bed833b","kind":"dem-tile","level":"near","row":5,"col":4},{"path":"dem/terrain_r5_c5_near.bin","bytes":2210,"sha256":"306900d6e47eca78de1876c389847abf2bcfd318e10476c61ce71f276a17908f","kind":"dem-tile","level":"near","row":5,"col":5},{"path":"dem/terrain_r5_c6_near.bin","bytes":2210,"sha256":"e296b2ff5ac7c1fb688344ee2f7b7e21b17db99fd3381a45102c497cd5875775","kind":"dem-tile","level":"near","row":5,"col":6},{"path":"dem/terrain_r5_c7_near.bin","bytes":2210,"sha256":"6b58c51f69a46cf45ce1bc106812b44dcaa030c25fd4ce585b587ec5665b0ac0","kind":"dem-tile","level":"near","row":5,"col":7},{"path":"dem/terrain_r6_c0_near.bin","bytes":2210,"sha256":"f37347874783c49840f999b79ce46f37fa37327af391e3c6647510335b920176","kind":"dem-tile","level":"near","row":6,"col":0},{"path":"dem/terrain_r6_c1_near.bin","bytes":2210,"sha256":"867679daa4426acda75a7f0990a58e44a26c4ce9b614846f98265a3b2701b513","kind":"dem-tile","level":"near","row":6,"col":1},{"path":"dem/terrain_r6_c2_near.bin","bytes":2210,"sha256":"54861a58231f439bc7f2db9b6274eb93e5bcc382cc5d7ae5c8c035cf4c1492ed","kind":"dem-tile","level":"near","row":6,"col":2},{"path":"dem/terrain_r6_c3_near.bin","bytes":2210,"sha256":"556530664aad0754053cffb04ec6781157a0e7a47c21108af118bb2b267d898b","kind":"dem-tile","level":"near","row":6,"col":3},{"path":"dem/terrain_r6_c4_near.bin","bytes":2210,"sha256":"ef44ae6be2a10dc2c813afab943bfca117393622411bd8e780f71c69965ec286","kind":"dem-tile","level":"near","row":6,"col":4},{"path":"dem/terrain_r6_c5_near.bin","bytes":2210,"sha256":"106a31212cc1003d230a7f580ed7cb70e4c273ecdb047cbd84cfaad42b1b1d68","kind":"dem-tile","level":"near","row":6,"col":5},{"path":"dem/terrain_r6_c6_near.bin","bytes":2210,"sha256":"53d2f3810435c2abf62254f9507cb2f31b7ec221d88b2c8f7aa2dadfb5c73b5e","kind":"dem-tile","level":"near","row":6,"col":6},{"path":"dem/terrain_r6_c7_near.bin","bytes":2210,"sha256":"ee02522ab68ea398ba8d4e15068f9909b08c8989291083f505dc2fd501236159","kind":"dem-tile","level":"near","row":6,"col":7},{"path":"dem/terrain_r7_c0_near.bin","bytes":2210,"sha256":"7a4d2c66e80ea86b0dfa9ef4075ba129d320df61e6ac45906c67db921f1c5b20","kind":"dem-tile","level":"near","row":7,"col":0},{"path":"dem/terrain_r7_c1_near.bin","bytes":2210,"sha256":"14f2b78175d7240f0251900aa017970ac1a9bd28bc652d76e48dc1ea72f9f88a","kind":"dem-tile","level":"near","row":7,"col":1},{"path":"dem/terrain_r7_c2_near.bin","bytes":2210,"sha256":"e5fe8bd1e3fff8888027d8ae3d82270e57ea5715d18aaacb2813e2cf603aed37","kind":"dem-tile","level":"near","row":7,"col":2},{"path":"dem/terrain_r7_c3_near.bin","bytes":2210,"sha256":"13158fdaccdd1ee1fe6eb74d2ebda812a91d7fefb192cca8ac0ee33fe4416fab","kind":"dem-tile","level":"near","row":7,"col":3},{"path":"dem/terrain_r7_c4_near.bin","bytes":2210,"sha256":"c2242ce47bc9521352190257c2cebd4d23b8dc787f73032ec8c93f7dc2f2447d","kind":"dem-tile","level":"near","row":7,"col":4},{"path":"dem/terrain_r7_c5_near.bin","bytes":2210,"sha256":"473f87a20a5ae50ac85c409a51ebf595a5995a705f01778be51e017f707310a8","kind":"dem-tile","level":"near","row":7,"col":5},{"path":"dem/terrain_r7_c6_near.bin","bytes":2210,"sha256":"8c0c86eeb0365885d48351d45212d05da992f739068c4ada5ba2987170cbfa57","kind":"dem-tile","level":"near","row":7,"col":6},{"path":"dem/terrain_r7_c7_near.bin","bytes":2210,"sha256":"4fd8c720afb84aef4d2810537ba740484cd7262054e3eb5cffa4aca7fba6b6c9","kind":"dem-tile","level":"near","row":7,"col":7},{"path":"dem/terrain_r0_c0_far.bin","bytes":610,"sha256":"7e2778c807a0a92d65b61ca477b57f53dff4976e1d334fc984f26b85211a6292","kind":"dem-tile","level":"far","row":0,"col":0},{"path":"dem/terrain_r0_c1_far.bin","bytes":610,"sha256":"a9c773317d3d0788bc8a313940faaf001eb4787de5a6317191c599d8a7828a0a","kind":"dem-tile","level":"far","row":0,"col":1},{"path":"dem/terrain_r0_c2_far.bin","bytes":610,"sha256":"8e9db8aedafd2c42fe226a122e884e24fe30990ded8cbdd7061d29bc43210945","kind":"dem-tile","level":"far","row":0,"col":2},{"path":"dem/terrain_r0_c3_far.bin","bytes":610,"sha256":"95e268b0da155506c3a8c420d48b6de101afa844be6f1e2c0f0914d4ee995cb6","kind":"dem-tile","level":"far","row":0,"col":3},{"path":"dem/terrain_r0_c4_far.bin","bytes":610,"sha256":"ff86f86affd190ad810faa75a71b962cf95264b50c84f63e2158487a237910f1","kind":"dem-tile","level":"far","row":0,"col":4},{"path":"dem/terrain_r0_c5_far.bin","bytes":610,"sha256":"bceb011c2f56f6c3fee19906efe60e1dd3684fac800178f6f560a8c222dd3670","kind":"dem-tile","level":"far","row":0,"col":5},{"path":"dem/terrain_r0_c6_far.bin","bytes":610,"sha256":"7fffcda4a1f3c1d014ec157faf4e733e847450ec770c700766c9086cc911a16d","kind":"dem-tile","level":"far","row":0,"col":6},{"path":"dem/terrain_r0_c7_far.bin","bytes":610,"sha256":"1146d0ddeb5f9df66bdf38e446d5c9f84f5d2a0de1cdecd934d8c866e2f48f07","kind":"dem-tile","level":"far","row":0,"col":7},{"path":"dem/terrain_r1_c0_far.bin","bytes":610,"sha256":"20f241a093760c3680ece95274ab80fc5668d7673a39abf42a95b462873627c2","kind":"dem-tile","level":"far","row":1,"col":0},{"path":"dem/terrain_r1_c1_far.bin","bytes":610,"sha256":"150c37f9cf4c80213238bb93fcb069d875552e4b626cf1545595bd2408b094f6","kind":"dem-tile","level":"far","row":1,"col":1},{"path":"dem/terrain_r1_c2_far.bin","bytes":610,"sha256":"163af5d2af017cd681e445ff0c277a07a923c6fafce201cb0577fcd9001ac31c","kind":"dem-tile","level":"far","row":1,"col":2},{"path":"dem/terrain_r1_c3_far.bin","bytes":610,"sha256":"3ca07af0b2898bf736bdfaf27682c88de4ffe42b2ea5f995d864e603f49b15bd","kind":"dem-tile","level":"far","row":1,"col":3},{"path":"dem/terrain_r1_c4_far.bin","bytes":610,"sha256":"e5b7b3ad676e36307e1e85cf09f74079057bd4329a872d5068567cf740da1804","kind":"dem-tile","level":"far","row":1,"col":4},{"path":"dem/terrain_r1_c5_far.bin","bytes":610,"sha256":"585872e4cadefe9dd4499836350024a84cfa252e1cf343d05ab258719980cadb","kind":"dem-tile","level":"far","row":1,"col":5},{"path":"dem/terrain_r1_c6_far.bin","bytes":610,"sha256":"a0bd8203fbb89d0fb1b77e31022f6af8264fbbb42b2d9f98db257d13eebd2fd0","kind":"dem-tile","level":"far","row":1,"col":6},{"path":"dem/terrain_r1_c7_far.bin","bytes":610,"sha256":"88ab61f60107900a20e3443a89848928a8a50851bcab2fbbfea79d76516fb87b","kind":"dem-tile","level":"far","row":1,"col":7},{"path":"dem/terrain_r2_c0_far.bin","bytes":610,"sha256":"534ebc48692f51bca3e75b1aaacd49457b04db4772277b022814ddfde50a4027","kind":"dem-tile","level":"far","row":2,"col":0},{"path":"dem/terrain_r2_c1_far.bin","bytes":610,"sha256":"470e5fa3a5d2c2c88634f149a1a51824df6ffc1e98796df1796d8757106a4203","kind":"dem-tile","level":"far","row":2,"col":1},{"path":"dem/terrain_r2_c2_far.bin","bytes":610,"sha256":"4cb4eead8fb114fa87445460cdaf553a62eb9564325f58c1cbf4d926a51f57b8","kind":"dem-tile","level":"far","row":2,"col":2},{"path":"dem/terrain_r2_c3_far.bin","bytes":610,"sha256":"512d92193c2bda9a7531c10418f2d421c5aeaedf368b5bab91074f7c71c4715c","kind":"dem-tile","level":"far","row":2,"col":3},{"path":"dem/terrain_r2_c4_far.bin","bytes":610,"sha256":"ea76f4033e1b8c0c7fb65f38e19361656dd8a4f11d5753d9dcff6be21a369a8e","kind":"dem-tile","level":"far","row":2,"col":4},{"path":"dem/terrain_r2_c5_far.bin","bytes":610,"sha256":"ff4ac29e8154e6d6a3e3655719a859181f374de61fb5896c6d957afe12248b28","kind":"dem-tile","level":"far","row":2,"col":5},{"path":"dem/terrain_r2_c6_far.bin","bytes":610,"sha256":"b8e4113257b15305c6e93e6d949838d651a5bc673608c72bfc8691ff98e0e362","kind":"dem-tile","level":"far","row":2,"col":6},{"path":"dem/terrain_r2_c7_far.bin","bytes":610,"sha256":"e7e8728a03910fc4eb34545d4f33e18f61fa0499fd427dc727f734d664ff1d96","kind":"dem-tile","level":"far","row":2,"col":7},{"path":"dem/terrain_r3_c0_far.bin","bytes":610,"sha256":"284f7652a559079769b7ba82c3d691700249df99c1e20af9e8b7441dba55878b","kind":"dem-tile","level":"far","row":3,"col":0},{"path":"dem/terrain_r3_c1_far.bin","bytes":610,"sha256":"e8ce1f406c022cb81dbe67658c05d3dea54858d95c8781678c568b3244837387","kind":"dem-tile","level":"far","row":3,"col":1},{"path":"dem/terrain_r3_c2_far.bin","bytes":610,"sha256":"3588f47b20df6198ec64220f01453b9b5f17036d67a5073bba9a3651b1958ef9","kind":"dem-tile","level":"far","row":3,"col":2},{"path":"dem/terrain_r3_c3_far.bin","bytes":610,"sha256":"ba19cd52f70b28233ac7432d891d6ba40472cf426eb506160e5b26e7da8abc3f","kind":"dem-tile","level":"far","row":3,"col":3},{"path":"dem/terrain_r3_c4_far.bin","bytes":610,"sha256":"58dd8c1966e08cf85baad71b2ca2e37135f4c2d42855d49af061325aea284a46","kind":"dem-tile","level":"far","row":3,"col":4},{"path":"dem/terrain_r3_c5_far.bin","bytes":610,"sha256":"78acc359dff0dd18e6044510e323bfa0ad7825174157337a628b124c77062995","kind":"dem-tile","level":"far","row":3,"col":5},{"path":"dem/terrain_r3_c6_far.bin","bytes":610,"sha256":"fa27fc8cb6572a624d85e75d4033c500ab101ad150ef55c9420d9c03ec3d6833","kind":"dem-tile","level":"far","row":3,"col":6},{"path":"dem/terrain_r3_c7_far.bin","bytes":610,"sha256":"bf4244fccd7b34d8bcc2cf3d87e1afb99519d33e4f61c1b9c9d4b4ad5e8f06bc","kind":"dem-tile","level":"far","row":3,"col":7},{"path":"dem/terrain_r4_c0_far.bin","bytes":610,"sha256":"4401af0e0ba88711691b4c4b533767676eca4c19147d6965bfe98757f8e5d77a","kind":"dem-tile","level":"far","row":4,"col":0},{"path":"dem/terrain_r4_c1_far.bin","bytes":610,"sha256":"eb4b73cf45c1f3e5ee1d42ebde588c5729bfeb8eb4080962a423368ca62826c0","kind":"dem-tile","level":"far","row":4,"col":1},{"path":"dem/terrain_r4_c2_far.bin","bytes":610,"sha256":"82f88fb3aa2c8d798937185103a3f7d7beb38ea0cecd9f704c7cad3b335b016b","kind":"dem-tile","level":"far","row":4,"col":2},{"path":"dem/terrain_r4_c3_far.bin","bytes":610,"sha256":"d380af0ee64bdde48a3078c43265e3fe5b62baadadc4df5dea42a270464fd26a","kind":"dem-tile","level":"far","row":4,"col":3},{"path":"dem/terrain_r4_c4_far.bin","bytes":610,"sha256":"e67245941b6e8e981390bb67821d578d01af4a08311b223dd425e8840d6a1315","kind":"dem-tile","level":"far","row":4,"col":4},{"path":"dem/terrain_r4_c5_far.bin","bytes":610,"sha256":"1b99dc202470bd5a41442fe6c697ce8e6bebe22d984daed2b225e4e15797ff5c","kind":"dem-tile","level":"far","row":4,"col":5},{"path":"dem/terrain_r4_c6_far.bin","bytes":610,"sha256":"40833512bc39aaae070731d083132756b57c967d23523c5685c8a6ce5d79984e","kind":"dem-tile","level":"far","row":4,"col":6},{"path":"dem/terrain_r4_c7_far.bin","bytes":610,"sha256":"0fd70872ad62bc21ab36749dd496ca5c5ca4e25d12c647766d8795cba8f3b07e","kind":"dem-tile","level":"far","row":4,"col":7},{"path":"dem/terrain_r5_c0_far.bin","bytes":610,"sha256":"1813318b1456433c5025dee3812e3043b98d857ef525c0b4f78ab2e4fa5d1e0b","kind":"dem-tile","level":"far","row":5,"col":0},{"path":"dem/terrain_r5_c1_far.bin","bytes":610,"sha256":"7a384e50af3670250a812f8e702ffdca4ad540748ff201d744520506524f1dbc","kind":"dem-tile","level":"far","row":5,"col":1},{"path":"dem/terrain_r5_c2_far.bin","bytes":610,"sha256":"e5d53e92fdd58cd6f64f577546989bae4b98c85982e66c632a9095b5f8966e0a","kind":"dem-tile","level":"far","row":5,"col":2},{"path":"dem/terrain_r5_c3_far.bin","bytes":610,"sha256":"cbc7256a89b911273de80655542acf9886d29aadc46afedfee53190d6eb3a6d2","kind":"dem-tile","level":"far","row":5,"col":3},{"path":"dem/terrain_r5_c4_far.bin","bytes":610,"sha256":"e3ec62dbd449c2cc13d9b96bc371d70111efdc07b481d583580abd549a23159d","kind":"dem-tile","level":"far","row":5,"col":4},{"path":"dem/terrain_r5_c5_far.bin","bytes":610,"sha256":"505a9abaa597dc136cbd8da1398c7cc5538bcde4d4fcfe2465d7d1e0d02f1b97","kind":"dem-tile","level":"far","row":5,"col":5},{"path":"dem/terrain_r5_c6_far.bin","bytes":610,"sha256":"4d322382ee5cfd3e3a77b24b856c35292e5379a72e5aac190a9d1a958dd5b82c","kind":"dem-tile","level":"far","row":5,"col":6},{"path":"dem/terrain_r5_c7_far.bin","bytes":610,"sha256":"a887c296aa545a5ac7632e6751d928969041ea23547072771ea0066e833dd7e3","kind":"dem-tile","level":"far","row":5,"col":7},{"path":"dem/terrain_r6_c0_far.bin","bytes":610,"sha256":"77e9842e9bec74cd6acb5802121037876d606a4bdcd8802a2230d03e3d584985","kind":"dem-tile","level":"far","row":6,"col":0},{"path":"dem/terrain_r6_c1_far.bin","bytes":610,"sha256":"d7b0a6e3781eaa08f7f16977651195c3fd0398cfb453771d484bfe9b6d9340f8","kind":"dem-tile","level":"far","row":6,"col":1},{"path":"dem/terrain_r6_c2_far.bin","bytes":610,"sha256":"39a1b85297ab2a4373264dcaf6552d42c3f0a4a6daa0a4a0195706db95ba76e1","kind":"dem-tile","level":"far","row":6,"col":2},{"path":"dem/terrain_r6_c3_far.bin","bytes":610,"sha256":"115e34cd71afe82b05dde622c707c182ca732edbfcc71c08baddbc2ec1722398","kind":"dem-tile","level":"far","row":6,"col":3},{"path":"dem/terrain_r6_c4_far.bin","bytes":610,"sha256":"1f82a59c5593ef6840e5928c63acf7395417b4a039022a6364c21e2525403c48","kind":"dem-tile","level":"far","row":6,"col":4},{"path":"dem/terrain_r6_c5_far.bin","bytes":610,"sha256":"e8469fc13e193f768d96ea0459c49abac01335a424176660274e64f4d3a06f98","kind":"dem-tile","level":"far","row":6,"col":5},{"path":"dem/terrain_r6_c6_far.bin","bytes":610,"sha256":"9ab25be2c451c2c7ac6b1dc8dc52a9cd19c655e01008c580335471276a2e4714","kind":"dem-tile","level":"far","row":6,"col":6},{"path":"dem/terrain_r6_c7_far.bin","bytes":610,"sha256":"7efd5f2fe748773c5af63624232a77282395277b5bb381701da71cfa5eb3f646","kind":"dem-tile","level":"far","row":6,"col":7},{"path":"dem/terrain_r7_c0_far.bin","bytes":610,"sha256":"300bc3b5a4e3eba81afb99c15176097977d27853ac1e097731e865351a92c783","kind":"dem-tile","level":"far","row":7,"col":0},{"path":"dem/terrain_r7_c1_far.bin","bytes":610,"sha256":"7288229c61e577342d045c09211778668683c89c4c2762a1dd0f683e498d40ba","kind":"dem-tile","level":"far","row":7,"col":1},{"path":"dem/terrain_r7_c2_far.bin","bytes":610,"sha256":"f6d7558e000d159eb747bc613523c38fd8667a46d30d42ef6df8618b520f8b1c","kind":"dem-tile","level":"far","row":7,"col":2},{"path":"dem/terrain_r7_c3_far.bin","bytes":610,"sha256":"ab35dd4c13a6f0f1653fd3148efa5fc7a5ab6bee7bb94caeac924a33123fbc79","kind":"dem-tile","level":"far","row":7,"col":3},{"path":"dem/terrain_r7_c4_far.bin","bytes":610,"sha256":"3c66f67ea0e8df1a079eabd6de2a96c0dc1703a8bff7576ee8f4611b1bc76aa5","kind":"dem-tile","level":"far","row":7,"col":4},{"path":"dem/terrain_r7_c5_far.bin","bytes":610,"sha256":"ed320a4ec7cbd13d4b1bf312693f25c9b2cd4edde73e090cb18fed8fe50f0d25","kind":"dem-tile","level":"far","row":7,"col":5},{"path":"dem/terrain_r7_c6_far.bin","bytes":610,"sha256":"ec709e5cc02761ade8498bfb1aab008617a197c83be8f51b6ac29cbfdbc69f5a","kind":"dem-tile","level":"far","row":7,"col":6},{"path":"dem/terrain_r7_c7_far.bin","bytes":610,"sha256":"6916f49d787eb38b096bc16442b1f429ae96fd6c479d6109cf570496b8818e2e","kind":"dem-tile","level":"far","row":7,"col":7},{"path":"parks.json","bytes":1472,"sha256":"20127a68a9f9864bc5935afd99e22c2ceb680883727fdfd7eebb290d45d91560","kind":"parks","count":10},{"path":"roads.json","bytes":40907,"sha256":"aa36a95b701a1243c3d79b67e4eb8b26f4866ec2edb2bacf250fdd0b02e7307f","kind":"roads","count":360},{"path":"water.json","bytes":1657,"sha256":"1e99fb0b0783c9aa0ac56651a7372288951459b07b420645cc7439d0f0f8c2f5","kind":"water","count":7}],"totals":{"files":133,"bytes":289052,"budgetBytes":2097152}}
+diff --git a/scripts/build-assets.mjs b/scripts/build-assets.mjs
+index 420a04b..6992195 100644
+--- a/scripts/build-assets.mjs
++++ b/scripts/build-assets.mjs
+@@ -36,6 +36,12 @@ export const DEM_HEADER_BYTES = 32;
+ export const DEM_MAGIC = 0x44454d32; // 'DEM2'
+ export const DEM_VERSION = 2;
+ 
++/** footprints.bin（与 src/assets/schema.ts 保持一致） */
++export const FOOTPRINT_MAGIC = 0x46505431; // 'FPT1'
++export const FOOTPRINT_VERSION = 1;
++export const FOOTPRINT_HEADER_BYTES = 32;
++export const FOOTPRINT_RECORD_BYTES = 16;
++
+ export const BUILDING_FLAGS = {
+   CAST_SHADOW: 1 << 0,
+   RECEIVE_SHADOW: 1 << 1,
+@@ -266,6 +272,10 @@ function round1(value) {
+   return Math.round(value * 10) / 10;
+ }
+ 
++function round3(value) {
++  return Math.round(value * 1000) / 1000;
++}
++
+ export function simplifyPath(points, tolerance = 1.5) {
+   if (points.length <= 2) return points.map(([x, y]) => [round1(x), round1(y)]);
+ 
+@@ -495,6 +505,75 @@ export function encodeBuildings(records) {
+   return buffer;
+ }
+ 
++/** 局部顶点环归一化：去掉闭合重复点、按逆时针（x/z 俯视）定向、起点取最小坐标 */
++export function normalizeFootprintRing(points) {
++  const ring = [];
++  for (const [x, z] of points) {
++    const prev = ring[ring.length - 1];
++    if (!prev || Math.abs(prev[0] - x) > 1e-6 || Math.abs(prev[1] - z) > 1e-6) {
++      ring.push([round3(x), round3(z)]);
++    }
++  }
++  if (ring.length > 1) {
++    const first = ring[0];
++    const last = ring[ring.length - 1];
++    if (Math.abs(first[0] - last[0]) < 1e-6 && Math.abs(first[1] - last[1]) < 1e-6) ring.pop();
++  }
++  if (ring.length < 3) throw new Error('footprint 顶点不足 3 个');
++
++  // 场景平面 x=东、z=南：面积 < 0（俯视顺时针）时屋顶法线朝 +Y
++  let area2 = 0;
++  for (let i = 0; i < ring.length; i += 1) {
++    const [x0, z0] = ring[i];
++    const [x1, z1] = ring[(i + 1) % ring.length];
++    area2 += x0 * z1 - x1 * z0;
++  }
++  if (area2 > 0) ring.reverse();
++
++  // 起点固定为字典序最小点，保证同一栋楼多次构建字节一致
++  let start = 0;
++  for (let i = 1; i < ring.length; i += 1) {
++    if (ring[i][0] < ring[start][0] || (ring[i][0] === ring[start][0] && ring[i][1] < ring[start][1])) {
++      start = i;
++    }
++  }
++  return ring.slice(start).concat(ring.slice(0, start));
++}
++
++/** footprints.bin：32B 头 + N×16B 记录 + M×8B 局部 ENU 顶点 */
++export function encodeFootprints(records) {
++  const vertexTotal = records.reduce((sum, record) => sum + record.vertices.length / 2, 0);
++  const vertexOffset = FOOTPRINT_HEADER_BYTES + records.length * FOOTPRINT_RECORD_BYTES;
++  const buffer = Buffer.alloc(vertexOffset + vertexTotal * 8);
++
++  buffer.writeUInt32LE(FOOTPRINT_MAGIC, 0);
++  buffer.writeUInt16LE(FOOTPRINT_VERSION, 4);
++  buffer.writeUInt16LE(records.length, 6);
++  buffer.writeUInt32LE(vertexTotal, 8);
++  buffer.writeUInt32LE(FOOTPRINT_HEADER_BYTES, 12);
++  buffer.writeUInt32LE(vertexOffset, 16);
++
++  let cursor = 0;
++  records.forEach((record, index) => {
++    const base = FOOTPRINT_HEADER_BYTES + index * FOOTPRINT_RECORD_BYTES;
++    const vertexCount = record.vertices.length / 2;
++    buffer.writeUInt32LE(record.buildingId, base + 0);
++    buffer.writeUInt16LE(vertexCount, base + 4);
++    buffer.writeUInt16LE(record.materialId, base + 6);
++    buffer.writeFloatLE(record.height, base + 8);
++    buffer.writeUInt16LE(record.flags, base + 12);
++    buffer.writeUInt16LE(0, base + 14);
++    for (let v = 0; v < vertexCount; v += 1) {
++      const at = vertexOffset + (cursor + v) * 8;
++      buffer.writeFloatLE(record.vertices[v * 2], at);
++      buffer.writeFloatLE(record.vertices[v * 2 + 1], at + 4);
++    }
++    cursor += vertexCount;
++  });
++
++  return buffer;
++}
++
+ /* ------------------------------------------------------------------ *
+  * 主流程
+  * ------------------------------------------------------------------ */
+@@ -528,7 +607,7 @@ export function buildAssets({ srcDir, outDir, budgetBytes = DATASET.budgetBytes,
+ 
+   /* --- 建筑 --- */
+   const buildingsGeo = readJson(join(srcDir, 'buildings/buildings_filled.geojson'));
+-  const records = [];
++  const entries = [];
+ 
+   for (const feature of buildingsGeo.features) {
+     const props = feature.properties;
+@@ -568,26 +647,65 @@ export function buildAssets({ srcDir, outDir, budgetBytes = DATASET.budgetBytes,
+     if (isOsm) flags |= BUILDING_FLAGS.SOURCE_OSM;
+     if (props.height >= 80) flags |= BUILDING_FLAGS.LANDMARK;
+ 
+-    records.push({
+-      x,
+-      z,
+-      width,
+-      depth,
+-      height: Math.max(1, props.height ?? 6),
+-      rotation,
+-      materialId: materialIdFor(props.zone),
+-      flags,
++    // OSM 锚点：把真实多边形转成相对记录中心的局部场景坐标（x=东、z=南）
++    const footprint = isOsm
++      ? normalizeFootprintRing(ring.map(([east, north]) => [east - x, -north - z]))
++      : null;
++
++    entries.push({
++      record: {
++        x,
++        z,
++        width,
++        depth,
++        height: Math.max(1, props.height ?? 6),
++        rotation,
++        materialId: materialIdFor(props.zone),
++        flags,
++      },
++      footprint,
+     });
+   }
+ 
+   // 排序保证输出与 GeoJSON 顺序解耦（按坐标 + 尺寸），进一步强化确定性
+-  records.sort((a, b) => a.x - b.x || a.z - b.z || a.height - b.height || a.materialId - b.materialId);
++  entries.sort(
++    (a, b) =>
++      a.record.x - b.record.x ||
++      a.record.z - b.record.z ||
++      a.record.height - b.record.height ||
++      a.record.materialId - b.record.materialId,
++  );
++  const records = entries.map((entry) => entry.record);
+   emit('buildings.bin', encodeBuildings(records), {
+     kind: 'buildings',
+     count: records.length,
+     recordBytes: BUILDING_RECORD_BYTES,
+   });
+ 
++  const footprintRecords = [];
++  entries.forEach((entry, index) => {
++    if (!entry.footprint) return;
++    footprintRecords.push({
++      buildingId: index,
++      vertices: new Float32Array(entry.footprint.flat()),
++      height: entry.record.height,
++      materialId: entry.record.materialId,
++      flags: entry.record.flags,
++    });
++  });
++  const footprintBuffer = encodeFootprints(footprintRecords);
++  emit('footprints.bin', footprintBuffer, {
++    kind: 'footprints',
++    count: footprintRecords.length,
++    recordBytes: FOOTPRINT_RECORD_BYTES,
++  });
++  log(
++    `OSM footprint ${footprintRecords.length} 锚点 / ${footprintBuffer.length}B / ${footprintRecords.reduce(
++      (sum, item) => sum + item.vertices.length / 2,
++      0,
++    )} 顶点`,
++  );
++
+   /* --- DEM --- */
+   const tiffPath = join(srcDir, 'dem/dem_master_257node_grid_utm49n.tif');
+   const tiff = parseGeoTiff(readFileSync(tiffPath));
+diff --git a/scripts/build-assets.test.mjs b/scripts/build-assets.test.mjs
+index 6108291..a091bc8 100644
+--- a/scripts/build-assets.test.mjs
++++ b/scripts/build-assets.test.mjs
+@@ -98,6 +98,10 @@ describe.skipIf(!existsSync(SOURCE_DIR))('资产构建确定性（真实数据
+       const buildingMeta = resultA.manifest.assets.find((asset) => asset.kind === 'buildings');
+       expect(buildingMeta.bytes).toBe(buildingMeta.count * 32);
+       expect(buildingMeta.count).toBe(1800);
++      // OSM 锚点 footprint 数量与源数据一致
++      const footprintMeta = resultA.manifest.assets.find((asset) => asset.kind === 'footprints');
++      expect(footprintMeta.count).toBe(100);
++      expect(footprintMeta.bytes).toBeGreaterThan(0);
+       // 64 块近档 + 64 块远档
+       expect(resultA.manifest.terrain.tiles.filter((tile) => tile.level === 'near')).toHaveLength(64);
+       expect(resultA.manifest.terrain.tiles.filter((tile) => tile.level === 'far')).toHaveLength(64);
+diff --git a/src/app.ts b/src/app.ts
+index c1fa77d..1b2c5ef 100644
+--- a/src/app.ts
++++ b/src/app.ts
+@@ -157,7 +157,7 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
+   assetSummary.activeDemLevel = quality.profile.demLevel;
+ 
+   sceneBundle.setTerrain(loaded.terrain);
+-  sceneBundle.setBuildings(loaded.buildings);
++  sceneBundle.setBuildings(loaded.buildings, loaded.footprints);
+   sceneBundle.setParks(loaded.parks.items);
+   sceneBundle.setRoads(loaded.roads.items);
+   sceneBundle.setWater(loaded.water);
+@@ -656,6 +656,7 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
+       labelMax: quality.profile.labelMax,
+       renderedBuildings: sceneBundle.getRenderedBuildingCount(),
+       assets: assetSummary,
++      footprints: sceneBundle.getFootprintStats(),
+       labels: labels.getStats(),
+       roadNames: sceneBundle.getRoadNameStats(),
+       lod: { ...sceneBundle.getTerrainStats(), buildingLevel: sceneBundle.getBuildingLod() },
+diff --git a/src/assets/loadAssets.ts b/src/assets/loadAssets.ts
+index a3755ee..f52d258 100644
+--- a/src/assets/loadAssets.ts
++++ b/src/assets/loadAssets.ts
+@@ -2,17 +2,20 @@ import type {
+   AssetManifest,
+   BuildingChunk,
+   DemLevel,
++  FootprintChunk,
+   GeoJsonLayer,
+   ParkFeature,
+   RoadFeature,
+   WaterLayer,
+ } from './schema';
+-import { parseBuildings, parseDemTile } from './readers';
++import { parseBuildings, parseDemTile, parseFootprints } from './readers';
+ import { TerrainField, type TerrainTile } from './terrain';
+ 
+ export interface LoadedAssets {
+   manifest: AssetManifest;
+   buildings: BuildingChunk;
++  /** OSM 锚点的真实多边形（其余建筑仍是程序化盒体） */
++  footprints: FootprintChunk;
+   terrain: Record<DemLevel, TerrainField>;
+   parks: GeoJsonLayer<ParkFeature>;
+   roads: GeoJsonLayer<RoadFeature>;
+@@ -64,8 +67,9 @@ async function loadTerrainLevel(
+ export async function loadAssets(base = '/assets/'): Promise<LoadedAssets> {
+   const manifest = await fetchJson<AssetManifest>(`${base}manifest.json`);
+ 
+-  const [buildings, near, far, parks, roads, water] = await Promise.all([
++  const [buildings, footprints, near, far, parks, roads, water] = await Promise.all([
+     fetchBuffer(`${base}buildings.bin`).then(parseBuildings),
++    fetchBuffer(`${base}footprints.bin`).then(parseFootprints),
+     loadTerrainLevel(base, manifest, 'near'),
+     loadTerrainLevel(base, manifest, 'far'),
+     fetchJson<GeoJsonLayer<ParkFeature>>(`${base}parks.json`),
+@@ -73,9 +77,16 @@ export async function loadAssets(base = '/assets/'): Promise<LoadedAssets> {
+     fetchJson<WaterLayer>(`${base}water.json`),
+   ]);
+ 
++  if (footprints.count !== buildings.osmCount) {
++    throw new Error(
++      `footprints ${footprints.count} 条与 buildings.bin 的 OSM 记录 ${buildings.osmCount} 条不一致`,
++    );
++  }
++
+   return {
+     manifest,
+     buildings,
++    footprints,
+     terrain: { near, far },
+     parks,
+     roads,
+diff --git a/src/assets/readers.ts b/src/assets/readers.ts
+index b9aa20d..fa15ad7 100644
+--- a/src/assets/readers.ts
++++ b/src/assets/readers.ts
+@@ -6,10 +6,16 @@ import {
+   DEM_MAGIC,
+   DEM_SCALE,
+   DEM_VERSION,
++  FOOTPRINT_HEADER_BYTES,
++  FOOTPRINT_MAGIC,
++  FOOTPRINT_RECORD_BYTES,
++  FOOTPRINT_VERSION,
+   demLevelFromCode,
+   type BuildingChunk,
+   type BuildingRecord,
+   type DemTile,
++  type FootprintChunk,
++  type FootprintRecord,
+ } from './schema';
+ 
+ /** 小端序，与 schema 约定一致 */
+@@ -65,8 +71,72 @@ export function parseBuildings(buffer: ArrayBuffer): BuildingChunk {
+   return { count, records, byteLength: buffer.byteLength, byMaterial, osmCount };
+ }
+ 
+-/** 解析 DEM 瓦片：32 字节头 + gridSize² 个 uint16（0.1m 量化） */
+-export function parseDemTile(buffer: ArrayBuffer): DemTile {
++/** 解析 footprints.bin：32B 头 + N×16B 记录 + M×8B 局部顶点 */
++export function parseFootprints(buffer: ArrayBuffer): FootprintChunk {
++  if (buffer.byteLength < FOOTPRINT_HEADER_BYTES) {
++    throw new Error(`footprints.bin 仅 ${buffer.byteLength}B，不足头部`);
++  }
++  const view = new DataView(buffer);
++  const magic = view.getUint32(0, LITTLE_ENDIAN);
++  if (magic !== FOOTPRINT_MAGIC) {
++    throw new Error(
++      `footprints 魔数不匹配：0x${magic.toString(16)}，期望 0x${FOOTPRINT_MAGIC.toString(16)}`,
++    );
++  }
++  const version = view.getUint16(4, LITTLE_ENDIAN);
++  if (version !== FOOTPRINT_VERSION) {
++    throw new Error(`footprints schema 版本 ${version} 不受支持（当前 ${FOOTPRINT_VERSION}）`);
++  }
++  const count = view.getUint16(6, LITTLE_ENDIAN);
++  const vertexTotal = view.getUint32(8, LITTLE_ENDIAN);
++  const recordOffset = view.getUint32(12, LITTLE_ENDIAN);
++  const vertexOffset = view.getUint32(16, LITTLE_ENDIAN);
++  const expected =
++    FOOTPRINT_HEADER_BYTES + count * FOOTPRINT_RECORD_BYTES + vertexTotal * 8;
++  if (
++    recordOffset !== FOOTPRINT_HEADER_BYTES ||
++    vertexOffset !== FOOTPRINT_HEADER_BYTES + count * FOOTPRINT_RECORD_BYTES ||
++    buffer.byteLength !== expected
++  ) {
++    throw new Error(
++      `footprints 长度/偏移不匹配：文件 ${buffer.byteLength}B，期望 ${expected}B`,
++    );
++  }
++
++  const records: FootprintRecord[] = new Array(count);
++  let cursor = 0;
++  for (let index = 0; index < count; index += 1) {
++    const base = recordOffset + index * FOOTPRINT_RECORD_BYTES;
++    const buildingId = view.getUint32(base + 0, LITTLE_ENDIAN);
++    const vertexCount = view.getUint16(base + 4, LITTLE_ENDIAN);
++    const materialId = view.getUint16(base + 6, LITTLE_ENDIAN);
++    const height = view.getFloat32(base + 8, LITTLE_ENDIAN);
++    const flags = view.getUint16(base + 12, LITTLE_ENDIAN);
++    if (vertexCount < 3 || cursor + vertexCount > vertexTotal) {
++      throw new Error(`footprints 记录 #${index} 顶点数 ${vertexCount} 非法`);
++    }
++    if (!Number.isFinite(height) || height <= 0) {
++      throw new Error(`footprints 记录 #${index} 高度 ${height} 非法`);
++    }
++    const vertices = new Float32Array(vertexCount * 2);
++    for (let v = 0; v < vertexCount; v += 1) {
++      const at = vertexOffset + (cursor + v) * 8;
++      const x = view.getFloat32(at, LITTLE_ENDIAN);
++      const z = view.getFloat32(at + 4, LITTLE_ENDIAN);
++      if (!Number.isFinite(x) || !Number.isFinite(z)) {
++        throw new Error(`footprints 记录 #${index} 顶点 ${v} 含非法数值`);
++      }
++      vertices[v * 2] = x;
++      vertices[v * 2 + 1] = z;
++    }
++    records[index] = { buildingId, vertices, height, materialId, flags };
++    cursor += vertexCount;
++  }
++
++  return { count, vertexCount: vertexTotal, byteLength: buffer.byteLength, records };
++}
++
++/** 解析 DEM 瓦片：32 字节头 + gridSize² 个 uint16（0.1m 量化） */export function parseDemTile(buffer: ArrayBuffer): DemTile {
+   if (buffer.byteLength < DEM_HEADER_BYTES) {
+     throw new Error(`DEM 数据仅 ${buffer.byteLength}B，不足 ${DEM_HEADER_BYTES}B 头部`);
+   }
+diff --git a/src/assets/schema.ts b/src/assets/schema.ts
+index fa8714d..b055390 100644
+--- a/src/assets/schema.ts
++++ b/src/assets/schema.ts
+@@ -92,6 +92,45 @@ export interface BuildingChunk {
+   osmCount: number;
+ }
+ 
++/* ------------------------------------------------------------------ *
++ * OSM footprint（footprints.bin）
++ * ------------------------------------------------------------------ */
++
++/** 魔数 ASCII 'FPT1' */
++export const FOOTPRINT_MAGIC = 0x46505431;
++export const FOOTPRINT_VERSION = 1;
++export const FOOTPRINT_HEADER_BYTES = 32;
++export const FOOTPRINT_RECORD_BYTES = 16;
++
++/**
++ * footprints.bin 布局（全部小端序）：
++ *
++ * 头 32B：magic u32 | version u16 | count u16 | vertexTotal u32 |
++ *         recordOffset u32 | vertexOffset u32 | reserved u32 ×3
++ * 记录 count × 16B：buildingId u32 | vertexCount u16 | materialId u16 |
++ *                   height f32 | flags u16 | reserved u16
++ * 顶点 vertexTotal × 8B：localX f32 | localZ f32
++ *
++ * 顶点是相对 buildings.bin 同下标记录 (x,z) 的局部场景坐标（x=东，z=南），
++ * 环按逆时针（俯视）存储，运行时用耳切法三角化。
++ */
++export interface FootprintRecord {
++  /** 对应 buildings.bin 排序后的记录下标 */
++  buildingId: number;
++  /** 局部顶点 [x0,z0,x1,z1,...]（米） */
++  vertices: Float32Array;
++  height: number;
++  materialId: number;
++  flags: number;
++}
++
++export interface FootprintChunk {
++  count: number;
++  vertexCount: number;
++  byteLength: number;
++  records: FootprintRecord[];
++}
++
+ /** DEM 层级：近档 33×33、远档 17×17 */
+ export type DemLevel = 'near' | 'far';
+ 
+@@ -182,7 +221,7 @@ export interface AssetFileMeta {
+   path: string;
+   bytes: number;
+   sha256: string;
+-  kind: 'buildings' | 'dem-tile' | 'parks' | 'roads' | 'water';
++  kind: 'buildings' | 'footprints' | 'dem-tile' | 'parks' | 'roads' | 'water';
+   count?: number;
+   recordBytes?: number;
+   level?: DemLevel;
+diff --git a/src/perf/api.ts b/src/perf/api.ts
+index aef5e19..dbc3438 100644
+--- a/src/perf/api.ts
++++ b/src/perf/api.ts
+@@ -1,6 +1,6 @@
+ import type { AssetSummary, BuildingRecord, DemLevel } from '../assets/schema';
+ import type { QualityProfile, QualityTier } from '../quality/quality';
+-import type { RoadNameStats } from '../scene/createScene';
++import type { FootprintStats, RoadNameStats } from '../scene/createScene';
+ import type { TerrainLodStats } from '../scene/terrainLodMesh';
+ import type { LabelStats } from '../ui/labels';
+ import type { BenchResult } from './bench';
+@@ -67,6 +67,8 @@ export interface PerfSnapshot extends PerfReport {
+   labels: LabelStats;
+   /** 贴地路名：1 个合并网格 + 2048 图集 */
+   roadNames: RoadNameStats;
++  /** OSM 真实 footprint 合并网格与地形贴合统计 */
++  footprints: FootprintStats;
+   lod: TerrainLodStats & { buildingLevel: DemLevel };
+   camera: CameraSnapshot;
+   card: {
+diff --git a/src/scene/createScene.ts b/src/scene/createScene.ts
+index fa270a4..28dee8c 100644
+--- a/src/scene/createScene.ts
++++ b/src/scene/createScene.ts
+@@ -6,6 +6,7 @@ import {
+   type BuildingChunk,
+   type BuildingRecord,
+   type DemLevel,
++  type FootprintChunk,
+   type ParkFeature,
+   type RoadFeature,
+   type WaterLayer,
+@@ -16,6 +17,12 @@ import { applyCameraConstraints, clampHorizontal } from './cameraBounds';
+ import { createDioramaBase, type DioramaBase } from './dioramaBase';
+ import { createFacadeMaterials } from './facadeMaterial';
+ import { FLY_DURATION_MS, flightError, flightProgress, flightSample, type FlightPlan } from './flight';
++import {
++  buildOsmGeometry,
++  DSM_URBAN_OFFSET_M,
++  fitRectangle,
++  type OsmGeometry,
++} from './footprints';
+ import { BUILDING_STYLES, LIGHTING, PALETTE, WATER_LEVEL_M } from './palette';
+ import {
+   brightenColor,
+@@ -114,6 +121,47 @@ const EMPTY_ROAD_NAME_STATS: RoadNameStats = {
+   atlasCached: false,
+ };
+ 
++/** OSM footprint 贴合统计（HUD / 冒烟 / 性能报告用） */
++export interface FootprintStats {
++  /** OSM 锚点数（合并网格里的建筑数） */
++  count: number;
++  /** footprints.bin 里的源顶点数 */
++  sourceVertices: number;
++  /** 合并网格实际顶点数（每个面独立顶点，用于硬边法线） */
++  meshVertices: number;
++  triangles: number;
++  /** footprints.bin 文件字节 */
++  bytes: number;
++  /** 合并网格固定 1 个 draw call */
++  drawCalls: number;
++  /** 采样到的最大局部高差，米 */
++  maxReliefM: number;
++  /** 高差最大的建筑，冒烟截图用它定位坡地 */
++  slopeBuildingId: number | null;
++  slopeEast: number;
++  slopeNorth: number;
++  slopeReliefM: number;
++  /** 基座高于最低采样点的最大间隙（应 ≈ 0） */
++  maxGapM: number;
++  dsmOffsetM: number;
++}
++
++const EMPTY_FOOTPRINT_STATS: FootprintStats = {
++  count: 0,
++  sourceVertices: 0,
++  meshVertices: 0,
++  triangles: 0,
++  bytes: 0,
++  drawCalls: 0,
++  maxReliefM: 0,
++  slopeBuildingId: null,
++  slopeEast: 0,
++  slopeNorth: 0,
++  slopeReliefM: 0,
++  maxGapM: 0,
++  dsmOffsetM: DSM_URBAN_OFFSET_M,
++};
++
+ export interface SceneBundle {
+   renderer: THREE.WebGLRenderer;
+   scene: THREE.Scene;
+@@ -126,7 +174,9 @@ export interface SceneBundle {
+   /** 强制地形单档（low 档锁远档），null 恢复按距离调度 */
+   forceTerrainLevel(level: DemLevel | null): void;
+   getTerrainStats(): TerrainLodStats;
+-  setBuildings(chunk: BuildingChunk): void;
++  setBuildings(chunk: BuildingChunk, footprints?: FootprintChunk): void;
++  /** OSM 真实 footprint 合并网格的统计 */
++  getFootprintStats(): FootprintStats;
+   /** 屏幕坐标拾取建筑（先 500m 瓦片 AABB 粗筛，再 InstancedMesh raycast） */
+   pickBuilding(clientX: number, clientY: number): number | null;
+   /** 最近一次拾取耗时（粗筛 + raycast），毫秒 */
+@@ -632,6 +682,22 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
+   let currentProfile: QualityProfile | null = null;
+   let highlightEnabled = true;
+   let highlightedBuildingId: number | null = null;
++  /** OSM 真实 footprint：全部锚点合并成 1 个 Mesh / 1 个 draw call */
++  let osmMesh: THREE.Mesh | null = null;
++  let osmData: OsmGeometry | null = null;
++  let osmCount = 0;
++  let footprintStats: FootprintStats = { ...EMPTY_FOOTPRINT_STATS };
++
++  function disposeOsm(): void {
++    if (osmMesh) {
++      scene.remove(osmMesh);
++      osmMesh.geometry.dispose();
++      osmMesh = null;
++    }
++    osmData = null;
++    osmCount = 0;
++    footprintStats = { ...EMPTY_FOOTPRINT_STATS };
++  }
+ 
+   function disposeBuildings(): void {
+     for (const group of buildingGroups) {
+@@ -643,11 +709,14 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
+     instanceLookup.clear();
+     pickTiles = [];
+     highlightedBuildingId = null;
++    disposeOsm();
+   }
+ 
+-  function setBuildings(chunk: BuildingChunk): void {
++  function setBuildings(chunk: BuildingChunk, footprints?: FootprintChunk): void {
+     disposeBuildings();
+     buildingRecords = chunk.records;
++    const footprintIds = new Set<number>(footprints?.records.map((item) => item.buildingId) ?? []);
++    osmCount = footprintIds.size;
+ 
+     // 地标：原点附近最高的一栋，单独用 landmark 材质（第 5 个批次）
+     let landmarkIndex = -1;
+@@ -668,11 +737,15 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
+       id: number;
+       record: BuildingRecord;
+       baseY: number;
++      groundY: number;
++      topY: number;
+     }
+ 
+     const grouped: BuildingEntry[][] = [];
+     chunk.records.forEach((record, index) => {
+       if ((record.flags & BUILDING_FLAGS.UNDERGROUND) !== 0) return;
++      // OSM 锚点走真实 footprint 合并网格，不再进 InstancedMesh
++      if (footprintIds.has(index)) return;
+       const materialIndex =
+         index === landmarkIndex
+           ? buildingMaterials.length - 1
+@@ -683,11 +756,14 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
+               depth: record.depth,
+               height: record.height,
+             });
+-      // 建筑落在真实地形上，略微下沉 1m 以免坡地悬空
++      // 地形贴合：四角 + 中心采样，基座取最低点，墙体向下延伸出裙边
++      const fit = fitRectangle(record, heightAt);
+       (grouped[materialIndex] ??= []).push({
+         id: index,
+         record,
+-        baseY: heightAt(record.x, record.z) - 1,
++        baseY: fit.baseY,
++        groundY: fit.groundY,
++        topY: fit.topY,
+       });
+     });
+ 
+@@ -708,14 +784,14 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
+       const baseColors = new Float32Array(entries.length * 3);
+ 
+       entries.forEach((entry, index) => {
+-        const { record, baseY } = entry;
+-        baseYs[index] = baseY;
++        const { record, baseY, groundY, topY } = entry;
++        baseYs[index] = groundY;
+         ids[index] = entry.id;
+         instanceLookup.set(entry.id, { group: buildingGroups.length, instance: index });
+ 
+         dummy.position.set(record.x, baseY, record.z);
+         dummy.rotation.set(0, record.rotation, 0);
+-        dummy.scale.set(record.width, record.height + 1, record.depth);
++        dummy.scale.set(record.width, topY - baseY, record.depth);
+         dummy.updateMatrix();
+         mesh.setMatrixAt(index, dummy.matrix);
+         const [r, g, b] = buildingTint({
+@@ -738,23 +814,55 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
+       buildingGroups.push({ mesh, total: entries.length, ids, baseColors });
+     });
+ 
++    // OSM 锚点：真实多边形 + 裙边合并成 1 个 Mesh，复用立面窗格材质
++    if (footprints && footprints.records.length > 0) {
++      const data = buildOsmGeometry(footprints.records, chunk.records, heightAt);
++      const geometry = new THREE.BufferGeometry();
++      geometry.setAttribute('position', new THREE.BufferAttribute(data.positions, 3));
++      geometry.setAttribute('normal', new THREE.BufferAttribute(data.normals, 3));
++      geometry.setAttribute('color', new THREE.BufferAttribute(data.colors, 3));
++      geometry.setAttribute('aBaseY', new THREE.BufferAttribute(data.baseYs, 1));
++      geometry.setIndex(new THREE.BufferAttribute(data.indices, 1));
++      geometry.computeBoundingSphere();
++
++      const mesh = new THREE.Mesh(geometry, buildingMaterials[0]);
++      mesh.castShadow = true;
++      mesh.receiveShadow = true;
++      mesh.matrixAutoUpdate = false;
++      mesh.name = 'osm-footprints';
++      scene.add(mesh);
++
++      osmMesh = mesh;
++      osmData = data;
++      footprintStats = {
++        count: data.stats.buildings,
++        sourceVertices: footprints.vertexCount,
++        meshVertices: data.stats.vertices,
++        triangles: data.stats.triangles,
++        bytes: footprints.byteLength,
++        drawCalls: 1,
++        maxReliefM: Math.max(0, data.stats.maxReliefM),
++        slopeBuildingId: data.stats.slopeBuildingId,
++        slopeEast: data.stats.slopeEast,
++        slopeNorth: data.stats.slopeNorth,
++        slopeReliefM: data.stats.slopeReliefM,
++        maxGapM: data.stats.maxGapM,
++        dsmOffsetM: DSM_URBAN_OFFSET_M,
++      };
++    }
++
+     // 500m 瓦片 AABB 粗筛索引（与地形 LOD 瓦片同尺寸）
+     pickTiles = buildPickTiles(
+-      buildingGroups.flatMap((group) =>
+-        group.ids.map((id) => {
+-          const record = chunk.records[id];
+-          return {
+-            id,
+-            x: record.x,
+-            z: record.z,
+-            width: record.width,
+-            depth: record.depth,
+-            height: record.height,
+-            rotation: record.rotation,
+-            baseY: heightAt(record.x, record.z) - 1,
+-          };
+-        }),
+-      ),
++      chunk.records.map((record, id) => ({
++        id,
++        x: record.x,
++        z: record.z,
++        width: record.width,
++        depth: record.depth,
++        height: record.height,
++        rotation: record.rotation,
++        baseY: heightAt(record.x, record.z) - 1,
++      })),
+     );
+ 
+     applyInstanceLimit();
+@@ -779,13 +887,35 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
+     if (group.mesh.instanceColor) group.mesh.instanceColor.needsUpdate = true;
+   }
+ 
++  /** OSM 合并网格的高亮：只改该栋对应的顶点色区间，不重建几何 */
++  function writeOsmColor(buildingId: number, boosted: boolean): void {
++    if (!osmMesh || !osmData) return;
++    const range = osmData.vertexRanges.get(buildingId);
++    if (!range) return;
++    const attribute = osmMesh.geometry.getAttribute('color') as THREE.BufferAttribute;
++    const array = attribute.array as Float32Array;
++    const base = osmData.baseColors;
++    for (let offset = range.start * 3; offset < (range.start + range.count) * 3; offset += 3) {
++      const color = boosted
++        ? brightenColor({ r: base[offset], g: base[offset + 1], b: base[offset + 2] })
++        : { r: base[offset], g: base[offset + 1], b: base[offset + 2] };
++      array[offset] = color.r;
++      array[offset + 1] = color.g;
++      array[offset + 2] = color.b;
++    }
++    attribute.needsUpdate = true;
++  }
++
+   function applyHighlightColor(buildingId: number | null, boosted: boolean): void {
+     if (buildingId === null) return;
+     const location = instanceLookup.get(buildingId);
+-    if (!location) return;
+-    const group = buildingGroups[location.group];
+-    if (!group) return;
+-    writeInstanceColor(group, location.instance, boosted);
++    if (location) {
++      const group = buildingGroups[location.group];
++      if (!group) return;
++      writeInstanceColor(group, location.instance, boosted);
++      return;
++    }
++    writeOsmColor(buildingId, boosted);
+   }
+ 
+   function setHighlight(buildingId: number | null): void {
+@@ -802,8 +932,8 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
+   }
+ 
+   /**
+-   * 屏幕拾取：像素 → NDC → 射线 → 500m 瓦片 AABB 粗筛 → InstancedMesh raycast。
+-   * 飞行中直接返回 null（拾取暂停），耗时记录在 lastPickMs 供 HUD / 冒烟断言。
++   * 屏幕拾取：像素 → NDC → 射线 → 500m 瓦片 AABB 粗筛 → InstancedMesh / OSM 合并网格 raycast。
++   * OSM 网格用 faceIndex → buildingId 映射命中；耗时记录在 lastPickMs 供 HUD / 冒烟断言。
+    */
+   function pickBuilding(clientX: number, clientY: number): number | null {
+     if (isFlying()) return null;
+@@ -822,11 +952,19 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
+     let result: number | null = null;
+ 
+     if (pickCandidates.size > 0) {
+-      const meshes = buildingGroups
++      const meshes: THREE.Object3D[] = buildingGroups
+         .filter((group) => group.mesh.count > 0)
+         .map((group) => group.mesh);
++      if (osmMesh) meshes.push(osmMesh);
+       const hits = pickRaycaster.intersectObjects(meshes, false);
+       for (const hit of hits) {
++        if (hit.object === osmMesh) {
++          const id = osmData?.triangleBuildingIds[hit.faceIndex ?? -1];
++          // 合并网格的三角形按建筑顺序排列，映射不到时视为未命中
++          if (id === undefined || !pickCandidates.has(id)) continue;
++          result = id;
++          break;
++        }
+         const group = buildingGroups.find((item) => item.mesh === hit.object);
+         if (!group) continue;
+         const id = resolveInstanceId(hit.instanceId, group.ids, group.mesh.count);
+@@ -843,10 +981,11 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
+   function applyInstanceLimit(): void {
+     if (!currentProfile) return;
+     const total = buildingGroups.reduce((sum, group) => sum + group.total, 0);
++    // OSM 合并网格固定常驻，实例预算先扣掉它们
++    let budget = Math.max(0, currentProfile.maxBuildings - osmCount);
+     if (total === 0) return;
+ 
+-    const factor = Math.min(1, currentProfile.maxBuildings / total);
+-    let budget = currentProfile.maxBuildings;
++    const factor = Math.min(1, budget / total);
+     // 从后往前分配，保证地标批次（最后一组）永远至少留 1 栋，
+     // 其余批次按比例取整后再受剩余预算约束，合计不会超过 maxBuildings
+     for (let i = buildingGroups.length - 1; i >= 0; i -= 1) {
+@@ -1264,8 +1403,9 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
+     resize,
+     render,
+     dispose,
++    getFootprintStats: () => footprintStats,
+     getRenderedBuildingCount: () =>
+-      buildingGroups.reduce((sum, group) => sum + group.mesh.count, 0),
++      osmCount + buildingGroups.reduce((sum, group) => sum + group.mesh.count, 0),
+     setBuildingLod,
+     getBuildingLod: () => buildingLod,
+   };
+diff --git a/src/scene/footprints.test.ts b/src/scene/footprints.test.ts
+new file mode 100644
+index 0000000..01e2051
+--- /dev/null
++++ b/src/scene/footprints.test.ts
+@@ -0,0 +1,212 @@
++import { describe, expect, it } from 'vitest';
++import type { BuildingRecord, FootprintRecord } from '../assets/schema';
++import {
++  DSM_URBAN_OFFSET_M,
++  buildOsmGeometry,
++  fitFootprint,
++  fitHeights,
++  fitRectangle,
++  normalizeRingCw,
++  signedArea2,
++  skirtHeight,
++  triangulateFootprint,
++} from './footprints';
++
++/** 10×10 方形，俯视顺时针（x/z 面积 < 0） */
++const SQUARE = new Float32Array([0, 0, 0, 10, 10, 10, 10, 0]);
++
++function record(overrides: Partial<BuildingRecord> = {}): BuildingRecord {
++  return {
++    x: 0,
++    z: 0,
++    width: 10,
++    depth: 10,
++    height: 20,
++    rotation: 0,
++    materialId: 0,
++    flags: 0,
++    ...overrides,
++  };
++}
++
++function footprint(buildingId: number, vertices = SQUARE): FootprintRecord {
++  return { buildingId, vertices, height: 20, materialId: 0, flags: 0 };
++}
++
++function triangleArea(
++  points: readonly { x: number; z: number }[],
++  a: number,
++  b: number,
++  c: number,
++): number {
++  const pa = points[a];
++  const pb = points[b];
++  const pc = points[c];
++  return ((pb.x - pa.x) * (pc.z - pa.z) - (pb.z - pa.z) * (pc.x - pa.x)) / 2;
++}
++
++describe('footprint 三角化与绕向', () => {
++  it('顺时针方形切成 2 个三角形，面积与绕向一致（屋顶法线 +Y）', () => {
++    const ring = normalizeRingCw(SQUARE);
++    const triangles = triangulateFootprint(SQUARE);
++    expect(triangles).toHaveLength(6);
++    let area = 0;
++    for (let i = 0; i < triangles.length; i += 3) {
++      const a = triangles[i];
++      const b = triangles[i + 1];
++      const c = triangles[i + 2];
++      const triArea = triangleArea(ring, a, b, c);
++      // 顺时针环：三角形有符号面积为负，对应法线 +Y
++      expect(triArea).toBeLessThan(0);
++      area += -triArea;
++    }
++    expect(area).toBeCloseTo(100, 6);
++  });
++
++  it('逆时针输入会先归一化，结果仍是 +Y', () => {
++    const ccw = new Float32Array([0, 0, 10, 0, 10, 10, 0, 10]);
++    const ring = normalizeRingCw(ccw);
++    expect(signedArea2(ring)).toBeLessThan(0);
++    const triangles = triangulateFootprint(ccw);
++    expect(triangles).toHaveLength(6);
++    for (let i = 0; i < triangles.length; i += 3) {
++      expect(triangleArea(ring, triangles[i], triangles[i + 1], triangles[i + 2])).toBeLessThan(0);
++    }
++  });
++
++  it('L 形凹多边形：n-2 个三角形，总面积不变', () => {
++    // 俯视顺时针 L 形（面积 300）
++    const l = new Float32Array([
++      0, 0,
++      0, 20,
++      10, 20,
++      10, 10,
++      20, 10,
++      20, 0,
++    ]);
++    const ring = normalizeRingCw(l);
++    const triangles = triangulateFootprint(l);
++    expect(triangles).toHaveLength((l.length / 2 - 2) * 3);
++    let area = 0;
++    for (let i = 0; i < triangles.length; i += 3) {
++      area += -triangleArea(ring, triangles[i], triangles[i + 1], triangles[i + 2]);
++    }
++    expect(area).toBeCloseTo(300, 6);
++  });
++
++  it('闭合重复点会被去掉', () => {
++    const closed = new Float32Array([0, 0, 0, 10, 10, 10, 10, 0, 0, 0]);
++    expect(normalizeRingCw(closed)).toHaveLength(4);
++    expect(triangulateFootprint(closed)).toHaveLength(6);
++  });
++});
++
++describe('地形贴合与裙边', () => {
++  it('裙边 = max(2m, 3×高差)，封顶 12m', () => {
++    expect(skirtHeight(0)).toBe(2);
++    expect(skirtHeight(0.4)).toBe(2);
++    expect(skirtHeight(2)).toBe(6);
++    expect(skirtHeight(10)).toBe(12);
++  });
++
++  it('基座取最低采样点，屋顶 = 地面 + 高度', () => {
++    const fit = fitHeights([-5, -4, -4.5], 20);
++    expect(fit.groundY).toBe(-5);
++    expect(fit.reliefM).toBe(1);
++    expect(fit.skirtM).toBe(3);
++    expect(fit.baseY).toBe(-8);
++    expect(fit.topY).toBe(15);
++    expect(fit.gapM).toBe(0);
++  });
++
++  it('OSM footprint 采样顶点 + 中心，并做 3m DSM 修正', () => {
++    const fit = fitFootprint(SQUARE, 0, 0, 20, () => 100);
++    expect(fit.samples).toHaveLength(5);
++    expect(fit.groundY).toBe(100 - DSM_URBAN_OFFSET_M);
++    expect(fit.baseY).toBe(100 - DSM_URBAN_OFFSET_M - 2);
++    expect(fit.topY).toBe(100 - DSM_URBAN_OFFSET_M + 20);
++    expect(fit.gapM).toBe(0);
++  });
++
++  it('矩形四角 + 中心采样：坡地上高差与裙边同步增大', () => {
++    // 东西向 0.1 的坡度：10m 宽 → 1m 高差
++    const slope = (x: number) => 100 + x * 0.1;
++    const fit = fitRectangle(record(), slope);
++    expect(fit.samples).toHaveLength(5);
++    expect(fit.reliefM).toBeCloseTo(1, 6);
++    expect(fit.skirtM).toBeCloseTo(3, 6);
++    // 四角最低高程 = 100 - 0.5，DSM 修正 3m，再向下裙边 3m
++    expect(fit.baseY).toBeCloseTo(100 - 0.5 - DSM_URBAN_OFFSET_M - 3, 6);
++  });
++
++  it('旋转矩形仍取四角最值', () => {
++    const flat = fitRectangle(record({ rotation: Math.PI / 4, width: 10, depth: 10 }), () => 80);
++    expect(flat.reliefM).toBe(0);
++    expect(flat.groundY).toBe(80 - DSM_URBAN_OFFSET_M);
++  });
++});
++
++describe('OSM 合并几何与 faceIndex 映射', () => {
++  const flat = () => 100;
++
++  it('两栋方形 = 20 个三角形，三角形 → buildingId 一一对应', () => {
++    const data = buildOsmGeometry(
++      [footprint(0), footprint(1)],
++      [record(), record({ x: 30 })],
++      flat,
++    );
++    // 每栋：4 边 × 2 + 屋顶 2 = 10
++    expect(data.stats.triangles).toBe(20);
++    expect(data.triangleBuildingIds).toHaveLength(20);
++    expect(data.indices).toHaveLength(60);
++    expect([...data.triangleBuildingIds.slice(0, 10)]).toEqual(Array(10).fill(0));
++    expect([...data.triangleBuildingIds.slice(10)]).toEqual(Array(10).fill(1));
++    expect(data.stats.vertices).toBe(data.positions.length / 3);
++    expect(data.vertexRanges.get(0)?.count).toBeGreaterThan(0);
++  });
++
++  it('墙体外法线水平、屋顶法线 +Y，索引不越界', () => {
++    const data = buildOsmGeometry([footprint(0)], [record()], flat);
++    let roof = 0;
++    for (let i = 0; i < data.indices.length; i += 3) {
++      expect(data.indices[i]).toBeLessThan(data.positions.length / 3);
++      const normalIndex = data.indices[i];
++      const ny = data.normals[normalIndex * 3 + 1];
++      const nx = data.normals[normalIndex * 3];
++      const nz = data.normals[normalIndex * 3 + 2];
++      if (ny > 0.99) roof += 1;
++      else {
++        expect(Math.abs(ny)).toBeLessThan(1e-6);
++        expect(Math.hypot(nx, nz)).toBeCloseTo(1, 5);
++      }
++    }
++    expect(roof).toBe(2);
++  });
++
++  it('贴合后基座间隙 ≤0.2m，且基座不高于最低地面', () => {
++    const bumpy = (x: number, z: number) => 100 + x * 0.2 + z * 0.1;
++    const data = buildOsmGeometry([footprint(0)], [record()], bumpy);
++    expect(data.stats.maxGapM).toBeLessThanOrEqual(0.2);
++    for (let i = 0; i < data.baseYs.length; i += 1) {
++      expect(data.baseYs[i]).toBeLessThanOrEqual(100 + 0.2 * 5 + 0.1 * 5 + 1e-3);
++    }
++  });
++
++  it('坡度最大的建筑被标出来，冒烟截图用它定位', () => {
++    const data = buildOsmGeometry(
++      [footprint(0), footprint(1)],
++      [record(), record({ x: 30 })],
++      (x) => 100 + x * 0.05,
++    );
++    // 第二栋在 x=30，同样的坡度下采样高程更高，但高差由本地坡度决定；
++    // 用不同的高度函数制造更陡的第二栋
++    const steeper = buildOsmGeometry(
++      [footprint(0), footprint(1)],
++      [record(), record({ x: 30 })],
++      (x) => 100 + x * (x > 20 ? 0.5 : 0.02),
++    );
++    expect(data.stats.slopeBuildingId).not.toBeNull();
++    expect(steeper.stats.slopeBuildingId).toBe(1);
++    expect(steeper.stats.slopeReliefM).toBeGreaterThan(data.stats.slopeReliefM);
++  });
++});
+diff --git a/src/scene/footprints.ts b/src/scene/footprints.ts
+new file mode 100644
+index 0000000..ae3b95e
+--- /dev/null
++++ b/src/scene/footprints.ts
+@@ -0,0 +1,386 @@
++import type { BuildingRecord, FootprintRecord } from '../assets/schema';
++import { buildingTint } from './buildingStyles';
++
++/**
++ * OSM 真实 footprint → 合并立面几何 + 地形贴合（纯函数，便于单测）。
++ *
++ * 坐标系：场景 x=东、y=高程、z=南；footprints.bin 里存的是相对记录中心的局部 (x,z)。
++ * 环已由构建脚本归一化为「俯视顺时针（x/z 面积 < 0）」，因此 x/z 平面里
++ * 三角形 (a,b,c) 的法线朝 +Y，可直接做屋顶；墙体沿边的外法线为 (-dz, 0, dx)。
++ */
++
++/** Copernicus GLO-30 是 DSM：建成区屋顶/树冠会把地面抬高，按 3m 经验值折回 */
++export const DSM_URBAN_OFFSET_M = 3;
++
++/** 裙边：max(2m, 3×局部高差)，封顶 12m */
++export const SKIRT_MIN_M = 2;
++export const SKIRT_RELIEF_FACTOR = 3;
++export const SKIRT_MAX_M = 12;
++
++export interface Point2 {
++  x: number;
++  z: number;
++}
++
++/** 有符号面积 ×2（x/z 平面，>0 为逆时针） */
++export function signedArea2(points: readonly Point2[]): number {
++  let area = 0;
++  for (let i = 0; i < points.length; i += 1) {
++    const a = points[i];
++    const b = points[(i + 1) % points.length];
++    area += a.x * b.z - b.x * a.z;
++  }
++  return area;
++}
++
++/** 去掉连续重复点与闭合重复点；不足 3 点抛错 */
++export function cleanRing(vertices: Float32Array): Point2[] {
++  const points: Point2[] = [];
++  for (let i = 0; i < vertices.length; i += 2) {
++    const x = vertices[i];
++    const z = vertices[i + 1];
++    if (!Number.isFinite(x) || !Number.isFinite(z)) throw new Error('footprint 顶点含 NaN');
++    const last = points[points.length - 1];
++    if (last && Math.abs(last.x - x) < 1e-9 && Math.abs(last.z - z) < 1e-9) continue;
++    points.push({ x, z });
++  }
++  if (points.length > 1) {
++    const first = points[0];
++    const last = points[points.length - 1];
++    if (Math.abs(first.x - last.x) < 1e-9 && Math.abs(first.z - last.z) < 1e-9) points.pop();
++  }
++  if (points.length < 3) throw new Error(`footprint 顶点数 ${points.length} < 3`);
++  return points;
++}
++
++/** 归一化为俯视顺时针（面积 < 0），保证屋顶法线朝 +Y */
++export function normalizeRingCw(vertices: Float32Array): Point2[] {
++  const points = cleanRing(vertices);
++  return signedArea2(points) > 0 ? points.reverse() : points;
++}
++
++function cross2(a: Point2, b: Point2, c: Point2): number {
++  return (b.x - a.x) * (c.z - a.z) - (b.z - a.z) * (c.x - a.x);
++}
++
++function pointInTriangle(p: Point2, a: Point2, b: Point2, c: Point2): boolean {
++  const d1 = cross2(a, b, p);
++  const d2 = cross2(b, c, p);
++  const d3 = cross2(c, a, p);
++  return d1 <= 0 && d2 <= 0 && d3 <= 0;
++}
++
++/**
++ * 耳切三角化（简单多边形，无洞）。环必须是俯视顺时针（面积 < 0）。
++ * 返回的下标指向 `normalizeRingCw(vertices)` 的环（与建墙时用的环一致），
++ * 顺序保持环的绕向 → 屋顶法线 +Y。
++ */
++export function triangulateFootprint(vertices: Float32Array): number[] {
++  const points = normalizeRingCw(vertices);
++  if (signedArea2(points) === 0) throw new Error('footprint 面积为 0');
++
++  const remaining = points.map((_, index) => index);
++  const triangles: number[] = [];
++  let guard = 0;
++
++  while (remaining.length > 3) {
++    if (guard > points.length * points.length) throw new Error('footprint 三角化失败');
++    let clipped = false;
++    for (let i = 0; i < remaining.length; i += 1) {
++      const ia = remaining[(i + remaining.length - 1) % remaining.length];
++      const ib = remaining[i];
++      const ic = remaining[(i + 1) % remaining.length];
++      const a = points[ia];
++      const b = points[ib];
++      const c = points[ic];
++      if (cross2(a, b, c) >= -1e-9) continue; // 顺时针环的凸耳
++      let contains = false;
++      for (const other of remaining) {
++        if (other === ia || other === ib || other === ic) continue;
++        if (pointInTriangle(points[other], a, b, c)) {
++          contains = true;
++          break;
++        }
++      }
++      if (contains) continue;
++      triangles.push(ia, ib, ic);
++      remaining.splice(i, 1);
++      clipped = true;
++      break;
++    }
++    guard += 1;
++    if (!clipped) throw new Error('footprint 三角化找不到耳');
++  }
++  triangles.push(remaining[0], remaining[1], remaining[2]);
++  return triangles;
++}
++
++/** 裙边高度：3×局部高差，至少 2m，最多 12m */
++export function skirtHeight(reliefM: number): number {
++  if (!Number.isFinite(reliefM)) return SKIRT_MIN_M;
++  return Math.min(SKIRT_MAX_M, Math.max(SKIRT_MIN_M, reliefM * SKIRT_RELIEF_FACTOR));
++}
++
++export interface HeightFit {
++  /** 采样到的最低地面（已做 DSM 修正） */
++  groundY: number;
++  /** 局部高差 */
++  reliefM: number;
++  /** 墙体底（地面向下裙边） */
++  baseY: number;
++  /** 屋顶 */
++  topY: number;
++  skirtM: number;
++  /** 基座相对最低采样点的间隙，正常应为 0（负数表示嵌入地面） */
++  gapM: number;
++}
++
++/** 由一组采样高程得到贴合参数：基座取最小高程，裙边向下 */
++export function fitHeights(samples: readonly number[], height: number): HeightFit {
++  if (samples.length === 0) {
++    return {
++      groundY: 0,
++      reliefM: 0,
++      baseY: -SKIRT_MIN_M,
++      topY: height,
++      skirtM: SKIRT_MIN_M,
++      gapM: 0,
++    };
++  }
++  let min = Number.POSITIVE_INFINITY;
++  let max = Number.NEGATIVE_INFINITY;
++  for (const value of samples) {
++    if (value < min) min = value;
++    if (value > max) max = value;
++  }
++  const reliefM = max - min;
++  const skirtM = skirtHeight(reliefM);
++  const groundY = min;
++  return {
++    groundY,
++    reliefM,
++    baseY: groundY - skirtM,
++    topY: groundY + height,
++    skirtM,
++    gapM: Math.max(0, groundY - min),
++  };
++}
++
++/** OSM footprint：采样每个顶点 + 顶点平均中心 */
++export function fitFootprint(
++  vertices: Float32Array,
++  centerX: number,
++  centerZ: number,
++  height: number,
++  heightAt: (x: number, z: number) => number,
++  dsmOffset = DSM_URBAN_OFFSET_M,
++): HeightFit & { samples: number[] } {
++  const samples: number[] = [];
++  let sx = 0;
++  let sz = 0;
++  for (let i = 0; i < vertices.length; i += 2) {
++    const x = centerX + vertices[i];
++    const z = centerZ + vertices[i + 1];
++    samples.push(heightAt(x, z));
++    sx += x;
++    sz += z;
++  }
++  const count = vertices.length / 2;
++  samples.push(heightAt(sx / count, sz / count));
++  const corrected = samples.map((value) => value - dsmOffset);
++  return { ...fitHeights(corrected, height), samples };
++}
++
++/** 程序化矩形：四角 + 中心（考虑绕 Y 旋转） */
++export function fitRectangle(
++  record: BuildingRecord,
++  heightAt: (x: number, z: number) => number,
++  dsmOffset = DSM_URBAN_OFFSET_M,
++): HeightFit & { samples: number[] } {
++  const cos = Math.cos(record.rotation);
++  const sin = Math.sin(record.rotation);
++  const halfW = record.width / 2;
++  const halfD = record.depth / 2;
++  const corners: Array<[number, number]> = [
++    [-halfW, -halfD],
++    [halfW, -halfD],
++    [halfW, halfD],
++    [-halfW, halfD],
++    [0, 0],
++  ];
++  const samples = corners.map(([dx, dz]) => {
++    const x = record.x + dx * cos + dz * sin;
++    const z = record.z - dx * sin + dz * cos;
++    return heightAt(x, z) - dsmOffset;
++  });
++  return { ...fitHeights(samples, record.height), samples };
++}
++
++export interface OsmFootprintStats {
++  buildings: number;
++  vertices: number;
++  triangles: number;
++  /** 采样到的最大局部高差 */
++  maxReliefM: number;
++  /** 高差最大的 OSM 建筑，冒烟截图用它定位 */
++  slopeBuildingId: number | null;
++  slopeEast: number;
++  slopeNorth: number;
++  slopeReliefM: number;
++  /** 全部 OSM 建筑里基座高于最低采样点的最大间隙（应 ≤ 0.2m） */
++  maxGapM: number;
++}
++
++export interface OsmGeometry {
++  positions: Float32Array;
++  normals: Float32Array;
++  colors: Float32Array;
++  baseYs: Float32Array;
++  indices: Uint32Array;
++  /** 每个三角形 → buildingId（拾取用） */
++  triangleBuildingIds: Uint32Array;
++  /** buildingId → 顶点区间（高亮时改顶点色） */
++  vertexRanges: Map<number, { start: number; count: number }>;
++  baseColors: Float32Array;
++  stats: OsmFootprintStats;
++}
++
++/**
++ * 把 OSM footprint 合并成一个 BufferGeometry 的数据：
++ * 屋顶（三角化）+ 墙体（含向下裙边），每个面独立顶点以获得硬边法线。
++ * 顶点色 = 逐栋色调 × 「底暗顶亮」，与 InstancedMesh 的观感一致。
++ */
++export function buildOsmGeometry(
++  footprints: readonly FootprintRecord[],
++  records: readonly BuildingRecord[],
++  heightAt: (x: number, z: number) => number,
++  dsmOffset = DSM_URBAN_OFFSET_M,
++): OsmGeometry {
++  const positions: number[] = [];
++  const normals: number[] = [];
++  const colors: number[] = [];
++  const baseYs: number[] = [];
++  const indices: number[] = [];
++  const triangleBuildingIds: number[] = [];
++  const vertexRanges = new Map<number, { start: number; count: number }>();
++  let maxReliefM = -1;
++  let slopeBuildingId: number | null = null;
++  let slopeEast = 0;
++  let slopeNorth = 0;
++  let slopeReliefM = 0;
++  let maxGapM = 0;
++  let triangleCount = 0;
++
++  for (const footprint of footprints) {
++    const record = records[footprint.buildingId];
++    if (!record) continue;
++    const ring = normalizeRingCw(footprint.vertices);
++    const fit = fitFootprint(
++      footprint.vertices,
++      record.x,
++      record.z,
++      record.height,
++      heightAt,
++      dsmOffset,
++    );
++    maxGapM = Math.max(maxGapM, fit.gapM);
++    if (fit.reliefM > maxReliefM) {
++      maxReliefM = fit.reliefM;
++      slopeBuildingId = footprint.buildingId;
++      slopeEast = record.x;
++      slopeNorth = -record.z;
++      slopeReliefM = fit.reliefM;
++    }
++
++    const [tr, tg, tb] = buildingTint(record);
++    const vertexStart = positions.length / 3;
++    const baseY = fit.groundY;
++    const wallBottom = fit.baseY;
++    const topY = fit.topY;
++
++    const shadeAt = (y: number): number => {
++      const t = Math.max(0, Math.min(1, (y - fit.groundY) / Math.max(record.height, 1)));
++      return 0.92 + 0.1 * t;
++    };
++    const pushVertex = (
++      x: number,
++      y: number,
++      z: number,
++      nx: number,
++      ny: number,
++      nz: number,
++    ): number => {
++      positions.push(x, y, z);
++      normals.push(nx, ny, nz);
++      const shade = shadeAt(y);
++      colors.push(tr * shade, tg * shade, tb * shade);
++      baseYs.push(baseY);
++      return positions.length / 3 - 1;
++    };
++
++    // 墙体 + 向下裙边：每个环边一个四边形
++    for (let i = 0; i < ring.length; i += 1) {
++      const a = ring[i];
++      const b = ring[(i + 1) % ring.length];
++      const ax = record.x + a.x;
++      const az = record.z + a.z;
++      const bx = record.x + b.x;
++      const bz = record.z + b.z;
++      const dx = bx - ax;
++      const dz = bz - az;
++      const length = Math.hypot(dx, dz);
++      if (length < 1e-6) continue;
++      const nx = -dz / length;
++      const nz = dx / length;
++
++      const i0 = pushVertex(ax, wallBottom, az, nx, 0, nz);
++      const i1 = pushVertex(bx, wallBottom, bz, nx, 0, nz);
++      const i2 = pushVertex(ax, topY, az, nx, 0, nz);
++      const i3 = pushVertex(bx, topY, bz, nx, 0, nz);
++      indices.push(i0, i1, i2, i1, i3, i2);
++      triangleBuildingIds.push(footprint.buildingId, footprint.buildingId);
++      triangleCount += 2;
++    }
++
++    // 屋顶：三角化（顺时针环 → +Y）
++    const roofTriangles = triangulateFootprint(footprint.vertices);
++    for (let i = 0; i < roofTriangles.length; i += 3) {
++      const a = ring[roofTriangles[i]];
++      const b = ring[roofTriangles[i + 1]];
++      const c = ring[roofTriangles[i + 2]];
++      const ia = pushVertex(record.x + a.x, topY, record.z + a.z, 0, 1, 0);
++      const ib = pushVertex(record.x + b.x, topY, record.z + b.z, 0, 1, 0);
++      const ic = pushVertex(record.x + c.x, topY, record.z + c.z, 0, 1, 0);
++      indices.push(ia, ib, ic);
++      triangleBuildingIds.push(footprint.buildingId);
++      triangleCount += 1;
++    }
++
++    vertexRanges.set(footprint.buildingId, {
++      start: vertexStart,
++      count: positions.length / 3 - vertexStart,
++    });
++  }
++
++  return {
++    positions: new Float32Array(positions),
++    normals: new Float32Array(normals),
++    colors: new Float32Array(colors),
++    baseYs: new Float32Array(baseYs),
++    indices: new Uint32Array(indices),
++    triangleBuildingIds: new Uint32Array(triangleBuildingIds),
++    vertexRanges,
++    baseColors: new Float32Array(colors),
++    stats: {
++      buildings: footprints.length,
++      vertices: positions.length / 3,
++      triangles: triangleCount,
++      maxReliefM,
++      slopeBuildingId,
++      slopeEast,
++      slopeNorth,
++      slopeReliefM,
++      maxGapM,
++    },
++  };
++}
+diff --git a/tests/smoke.spec.ts b/tests/smoke.spec.ts
+index aef35a8..f841a6a 100644
+--- a/tests/smoke.spec.ts
++++ b/tests/smoke.spec.ts
+@@ -539,6 +539,66 @@ test('基准 cycle 短跑：high→mid→low→high 四段 + 切档耗时 / 首
+   expect(consoleErrors).toEqual([]);
+ });
+ 
++test('M2 坡地建筑贴合：footprint 合并 1 draw call、基座间隙 ≤0.2m、不悬空截图', async ({ page }) => {
++  const consoleErrors: string[] = [];
++  page.on('console', (message) => {
++    if (message.type() === 'error') consoleErrors.push(message.text());
++  });
++  page.on('pageerror', (error) => consoleErrors.push(`pageerror: ${error.message}`));
++
++  await page.goto('/?quality=high');
++  await page.waitForFunction(() => window.__PERF_API__?.ready === true, undefined, {
++    timeout: 120_000,
++  });
++  await page.waitForFunction(() => window.__PERF_API__!.getReport().footprints.count > 0, undefined, {
++    timeout: 30_000,
++  });
++
++  const report = await page.evaluate(() => window.__PERF_API__!.getReport());
++  console.log('[smoke] footprint', report.footprints, {
++    drawCalls: report.drawCalls,
++    renderedBuildings: report.renderedBuildings,
++  });
++
++  // 100 个 OSM 锚点 → 1 个合并 Mesh；三角形映射与贴合统计齐全
++  expect(report.footprints.count).toBe(100);
++  expect(report.footprints.sourceVertices).toBe(663);
++  expect(report.footprints.bytes).toBe(6936);
++  expect(report.footprints.meshVertices).toBeGreaterThan(report.footprints.sourceVertices);
++  expect(report.footprints.triangles).toBeGreaterThan(0);
++  expect(report.footprints.drawCalls).toBe(1);
++  expect(report.footprints.maxGapM).toBeLessThanOrEqual(0.2);
++  expect(report.footprints.slopeBuildingId).not.toBeNull();
++  expect(report.assets.buildingCount).toBe(1800);
++  expect(report.assets.layers.parks).toBe(10);
++  expect(report.drawCalls).toBeLessThan(30);
++  expect(report.renderedBuildings).toBeGreaterThanOrEqual(100);
++
++  // 飞到高差最大的 OSM 建筑，截图留档（与 AABB 版本对比见 handoff）
++  await page.evaluate(
++    ({ east, north }) => window.__PERF_API__!.setView(east, north, 240),
++    { east: report.footprints.slopeEast, north: report.footprints.slopeNorth },
++  );
++  await page.waitForTimeout(1_000);
++  await page.screenshot({ path: resolve(OUT_DIR, 'm2-slope-building.png') });
++
++  // 切档后合并网格仍在（OSM 不参与实例裁剪）
++  await page.locator('button[data-quality="mid"]').click();
++  await expect
++    .poll(() => page.evaluate(() => window.__PERF_API__!.getQualityProfile().tier), {
++      timeout: 10_000,
++    })
++    .toBe('mid');
++  await page.waitForTimeout(500);
++  const mid = await page.evaluate(() => window.__PERF_API__!.getReport());
++  expect(mid.footprints.count).toBe(100);
++  expect(mid.footprints.drawCalls).toBe(1);
++  expect(mid.footprints.maxGapM).toBeLessThanOrEqual(0.2);
++  expect(mid.renderedBuildings).toBeLessThanOrEqual(1200);
++  expect(mid.drawCalls).toBeLessThan(30);
++  expect(consoleErrors).toEqual([]);
++});
++
+ test('基准 long 短跑：60s 桶 / 10s heap 序列 / 漂移字段齐全', async ({ page }) => {
+   const consoleErrors: string[] = [];
+   page.on('console', (message) => {
