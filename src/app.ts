@@ -160,6 +160,13 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
   const poisById = new Map(pois.map((poi) => [poi.id, poi]));
   const poiByBuildingId = buildPoiBuildingMap(pois);
 
+  // 路名烘焙：57 个唯一名称剔除 2 个桥名后烘焙 55 条 → 2048 图集 → 1 个合并网格
+  const roadNameStats = await sceneBundle.setRoadNames(
+    loaded.roads.items,
+    pois.map((poi) => poi.titleZh),
+  );
+  console.info('[road-names]', roadNameStats);
+
   const labelRoot = document.querySelector<HTMLElement>('#label-layer');
   const cardRoot = document.querySelector<HTMLElement>('#detail-card');
   if (!labelRoot || !cardRoot) throw new Error('缺少标签层或详情卡容器');
@@ -471,6 +478,10 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
       sceneBundle.setHighlightEnabled(!sceneBundle.isHighlightEnabled());
       hud.update(getSnapshot());
     },
+    onToggleLabels: () => {
+      labels.setVisible(!labels.isVisible());
+      hud.update(getSnapshot());
+    },
   });
 
   // 单一入口：按钮 / URL / 存储 / 脚本 API 都从这里重新应用档位
@@ -538,6 +549,7 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
       renderedBuildings: sceneBundle.getRenderedBuildingCount(),
       assets: assetSummary,
       labels: labels.getStats(),
+      roadNames: sceneBundle.getRoadNameStats(),
       lod: { ...sceneBundle.getTerrainStats(), buildingLevel: sceneBundle.getBuildingLod() },
       camera: {
         x: cameraState.x,
@@ -666,6 +678,17 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
     },
     pickBuildingAt(clientX: number, clientY: number): number | null {
       return sceneBundle.pickBuilding(clientX, clientY);
+    },
+    setLabelsVisible(visible: boolean): boolean {
+      labels.setVisible(visible);
+      hud.update(getSnapshot());
+      return labels.isVisible();
+    },
+    isLabelsVisible(): boolean {
+      return labels.isVisible();
+    },
+    getRoadNames() {
+      return sceneBundle.getRoadNameLabels();
     },
     getPois() {
       return pois.map((poi) => ({

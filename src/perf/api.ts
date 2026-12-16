@@ -1,5 +1,6 @@
 import type { AssetSummary, BuildingRecord, DemLevel } from '../assets/schema';
 import type { QualityProfile, QualityTier } from '../quality/quality';
+import type { RoadNameStats } from '../scene/createScene';
 import type { TerrainLodStats } from '../scene/terrainLodMesh';
 import type { LabelStats } from '../ui/labels';
 import type { BenchResult } from './bench';
@@ -64,6 +65,8 @@ export interface PerfSnapshot extends PerfReport {
   renderedBuildings: number;
   assets: AssetSummary;
   labels: LabelStats;
+  /** 贴地路名：1 个合并网格 + 2048 图集 */
+  roadNames: RoadNameStats;
   lod: TerrainLodStats & { buildingLevel: DemLevel };
   camera: CameraSnapshot;
   card: {
@@ -99,6 +102,18 @@ export interface PerfApi {
   pickAt(clientX: number, clientY: number): number | null;
   /** 只做拾取、不改卡片 / 高亮，供冒烟定位可点击像素 */
   pickBuildingAt(clientX: number, clientY: number): number | null;
+  /** DOM 标签层开关（贴地路名不受影响） */
+  setLabelsVisible(visible: boolean): boolean;
+  isLabelsVisible(): boolean;
+  /** QA：贴地路名清单（含方向角） */
+  getRoadNames(): {
+    id: string;
+    name: string;
+    east: number;
+    north: number;
+    angle: number;
+    weight: number;
+  }[];
   /** POI 轻量信息（含关联建筑下标） */
   getPois(): PoiInfo[];
   getBuildingRecord(buildingId: number): BuildingRecord | null;

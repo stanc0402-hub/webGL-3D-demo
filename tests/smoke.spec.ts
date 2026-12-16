@@ -142,6 +142,11 @@ test('M0 标签层 / 神农城详情卡 / 地形 LOD / 相机边界', async ({ p
     undefined,
     { timeout: 20_000 },
   );
+  await page.waitForFunction(
+    () => (window.__PERF_API__?.getReport().roadNames.total ?? 0) > 0,
+    undefined,
+    { timeout: 20_000 },
+  );
 
   const initial = await page.evaluate(() => window.__PERF_API__!.getReport());
   const canvas = page.locator('#scene-canvas');
@@ -153,18 +158,40 @@ test('M0 标签层 / 神农城详情卡 / 地形 LOD / 相机边界', async ({ p
     park: initial.labels.park,
     road: initial.labels.road,
     district: initial.labels.district,
+    roadNames: initial.roadNames,
     lodNear: initial.lod.activeNear,
     lodFar: initial.lod.activeFar,
     lodBytes: initial.lod.bytes,
     drawCalls: initial.drawCalls,
   });
 
-  // 默认机位是近层：地标 + 公园 + 道路 + 片区都在，同屏不超过 40
+  // 默认机位是近层：地标 + 公园 + 桥梁 + 片区，道路名已迁到贴地网格
   expect(initial.labels.layer).toBe('near');
   expect(initial.labels.visible).toBeGreaterThanOrEqual(3);
   expect(initial.labels.visible).toBeLessThanOrEqual(40);
   expect(initial.labels.landmark).toBe(1);
-  expect(initial.labels.road).toBeGreaterThan(0);
+  expect(initial.labels.road).toBe(0);
+  // 贴地路名：1 个合并网格 / 1 个 draw call、总量 ≤200、单屏 ≤60、图集 ≤300KB
+  expect(initial.roadNames.total).toBeGreaterThan(0);
+  expect(initial.roadNames.total).toBeLessThanOrEqual(200);
+  expect(initial.roadNames.visible).toBeGreaterThan(0);
+  expect(initial.roadNames.visible).toBeLessThanOrEqual(60);
+  expect(initial.roadNames.meshes).toBe(1);
+  expect(initial.roadNames.drawCalls).toBe(1);
+  expect(initial.roadNames.atlasWidth).toBe(2048);
+  expect(initial.roadNames.atlasBytes).toBeLessThanOrEqual(300 * 1024);
+  await page.screenshot({ path: resolve(OUT_DIR, 'm1-roadnames.png') });
+
+  // 关闭 / 开启 DOM 标签不影响贴地路名
+  const roadVisibleBefore = initial.roadNames.visible;
+  const labelsOff = await page.evaluate(() => window.__PERF_API__!.setLabelsVisible(false));
+  expect(labelsOff).toBe(false);
+  await page.waitForTimeout(400);
+  const withLabelsOff = await page.evaluate(() => window.__PERF_API__!.getReport());
+  expect(withLabelsOff.labels.enabled).toBe(false);
+  expect(withLabelsOff.roadNames.visible).toBe(roadVisibleBefore);
+  expect(withLabelsOff.roadNames.drawCalls).toBe(1);
+  await page.evaluate(() => window.__PERF_API__!.setLabelsVisible(true));
   // LOD：每帧索引写入不超过 1.5MB 预算
   expect(initial.lod.bytes).toBeLessThanOrEqual(1.5 * 1024 * 1024);
   expect(initial.lod.nearTiles + initial.lod.farTiles).toBe(64);
@@ -198,8 +225,22 @@ test('M0 标签层 / 神农城详情卡 / 地形 LOD / 相机边界', async ({ p
   await expect(page.locator('#detail-card')).toBeHidden();
   expect((await page.evaluate(() => window.__PERF_API__!.getReport())).card.open).toBe(false);
 
-  // 缩到远层：标签收敛为 1 个地标，公园/道路/片区全部淡出
-  // 缩到远层：标签收敛为 1 个地标，公园 / 桥梁 / 道路 / 片区全部淡出。
+  // 中等缩放截一张贴地路名特写：默认视角下 25px 的路名在坡地上偏小，这张图用于验收
+  // 「沿道路方向旋转 + 贴地不被地形裁断」，不参与断言。
+  await canvas.evaluate((element) => {
+    for (let i = 0; i < 3; i += 1) {
+      element.dispatchEvent(new WheelEvent('wheel', { deltaY: -400, bubbles: true, cancelable: true }));
+    }
+  });
+  await expect
+    .poll(() => page.evaluate(() => window.__PERF_API__!.getReport().roadNames.visible), {
+      timeout: 15_000,
+    })
+    .toBeGreaterThan(0);
+  await page.waitForTimeout(800);
+  await page.screenshot({ path: resolve(OUT_DIR, 'm1-roadnames-zoom.png') });
+
+  // 缩到远层：标签收敛为 1 个地标，公园 / 桥梁 / 片区全部淡出；贴地路名同步淡出
   // 直接向 canvas 派发 wheel，避免缩放后标签胶囊移到光标下方吞掉滚轮事件。
   await canvas.evaluate((element) => {
     for (let i = 0; i < 24; i += 1) {
@@ -228,6 +269,12 @@ test('M0 标签层 / 神农城详情卡 / 地形 LOD / 相机边界', async ({ p
   expect(far.labels.park).toBe(0);
   expect(far.labels.road).toBe(0);
   expect(far.labels.district).toBe(0);
+  await expect
+    .poll(() => page.evaluate(() => window.__PERF_API__!.getReport().roadNames.visible), {
+      timeout: 10_000,
+    })
+    .toBe(0);
+  expect(far.roadNames.drawCalls).toBe(1);
 
   // 远层点标签只聚焦、不开卡，且不产生 3D 高亮（标签与拾取互斥）
   await page.locator('[data-label-id="landmark-shennongcheng"] .label__capsule').click();
@@ -263,13 +310,13 @@ test('M0 标签层 / 神农城详情卡 / 地形 LOD / 相机边界', async ({ p
   }
   expect(clamped).toBe(true);
 
-  // 三档可切：low 锁远档地形 + 标签上限 20
+  // 三档可切：low 锁远档地形 + 标签上限 16（道路名已移出 DOM）
   await page.locator('button[data-quality="low"]').click();
   await expect
     .poll(() => page.evaluate(() => window.__PERF_API__!.getReport().labels.cap), {
       timeout: 10_000,
     })
-    .toBe(20);
+    .toBe(16);
   const low = await page.evaluate(() => window.__PERF_API__!.getReport());
   // low 档强制远档地形：等一帧让 LOD 索引重建完
   await page.waitForFunction(
@@ -278,9 +325,14 @@ test('M0 标签层 / 神农城详情卡 / 地形 LOD / 相机边界', async ({ p
     { timeout: 10_000 },
   );
   const lowTerrain = await page.evaluate(() => window.__PERF_API__!.getReport());
-  expect(low.labels.visible).toBeLessThanOrEqual(20);
+  expect(low.labels.visible).toBeLessThanOrEqual(16);
   expect(lowTerrain.lod.activeNear).toBe(0);
   expect(lowTerrain.lod.activeFar).toBe(64);
+  // 切档不重建路名：网格 / 图集 / 总量保持不变
+  expect(lowTerrain.roadNames.meshes).toBe(1);
+  expect(lowTerrain.roadNames.total).toBe(initial.roadNames.total);
+  expect(lowTerrain.roadNames.atlasWidth).toBe(initial.roadNames.atlasWidth);
+  expect(lowTerrain.roadNames.atlasBytes).toBe(initial.roadNames.atlasBytes);
   // low 档三角形预算 ≤150k、draw call ≤30
   expect(lowTerrain.triangles).toBeLessThanOrEqual(150_000);
   expect(lowTerrain.drawCalls).toBeLessThanOrEqual(30);

@@ -7,9 +7,10 @@ import type { Poi } from '../poi/pois';
  * 设计要点：
  * - 胶囊 + 引线 + 定位点都用绝对定位的 DOM 节点，每帧只写 `transform` 与 `opacity`，
  *   不读任何布局（`offsetWidth` / `getBoundingClientRect` 一律不用），避免强制同步布局。
- * - 分层按「屏幕像素 / 米」判定：远层只出地标，中层加公园名，近层才出道路名与全部标签；
+ * - 分层按「屏幕像素 / 米」判定：远层只出地标，中层加公园名，近层才出全部标签；
  *   层级切换只改 opacity（CSS transition 200ms 淡入淡出），不跳变。
- * - 同屏上限 40（low 档 20），超出按「权重分桶 × 距离」丢弃；
+ * - 道路名已迁到贴地网格（`src/scene/roadNames.ts`），DOM 层只负责地标 / 公园 / 桥梁 / 片区。
+ * - 同屏上限 32（low 档 16），超出按「权重分桶 × 距离」丢弃；
  *   权重排序每 250ms 重排一次，帧内只做屏幕 AABB 碰撞剔除。
  */
 
@@ -51,8 +52,8 @@ export const LABEL_LAYER_KINDS: Readonly<Record<LabelLayerName, readonly LabelKi
 /** 像素/米阈值：低于 farMax 是远层，低于 midMax 是中层，否则近层 */
 export const LABEL_PPM_THRESHOLDS = { farMax: 0.35, midMax: 0.75 } as const;
 
-/** 同屏标签上限 */
-export const LABEL_CAP = { default: 40, low: 20, road: 20 } as const;
+/** 同屏标签上限：道路名移到贴地网格后，DOM 只保留 POI / 公园 / 桥梁 / 片区 */
+export const LABEL_CAP = { default: 32, low: 16, road: 20 } as const;
 
 /** 重排间隔，毫秒 */
 export const LABEL_RERANK_MS = 250;
@@ -65,19 +66,6 @@ export const LABEL_BUCKET: Readonly<Record<LabelKind, number>> = {
   district: 2,
   road: 1,
 } as const;
-
-/** 道路等级 → 排序权重 */
-const ROAD_CLASS_RANK: Readonly<Record<string, number>> = {
-  primary: 5,
-  primary_link: 5,
-  secondary: 4,
-  secondary_link: 4,
-  tertiary: 3,
-  tertiary_link: 3,
-};
-
-/** 只取主干/次干/支路级别的道路名做候选，其余等级不上标签 */
-const ROAD_MIN_CLASS_RANK = 3;
 
 /** 片区名（示意名，不对应真实行政区） */
 const DISTRICTS: readonly { id: string; name: string; east: number; north: number }[] = [
@@ -189,15 +177,9 @@ function ringCentroid(ring: readonly number[]): { east: number; north: number } 
   return count === 0 ? { east: 0, north: 0 } : { east: east / count, north: north / count };
 }
 
-function pathMidpoint(path: readonly number[]): { east: number; north: number } | null {
-  const count = Math.floor(path.length / 2);
-  if (count === 0) return null;
-  const index = Math.floor(count / 2);
-  return { east: path[index * 2], north: path[index * 2 + 1] };
-}
-
 /**
- * 从真实资产派生全部标签候选（地标 1 + 公园 10 + 桥梁 + 道路 + 片区 3）。
+ * 从真实资产派生 DOM 标签候选（地标 1 + 公园 10 + 桥梁 + 片区 3）。
+ * 道路名已迁到贴地网格，这里不再生成 road 规格。
  *
  * 传入 pois 时（M1），地标 / 公园 / 桥梁标签直接复用 POI 数据并带上详情，
  * 近层点击才能开对应卡；不传 pois 时保持 M0 的轻量标签行为（单测 / 旧调用方）。
@@ -258,28 +240,7 @@ export function buildLabelSpecs(
     });
   }
 
-  const seenRoads = new Set<string>();
-  // 桥已经作为 POI 标签出现，同名的道路标签不再重复
-  const poiNames = new Set(pois.map((poi) => poi.titleZh));
-  for (const road of assets.roads.items) {
-    if (!road.name) continue;
-    if (poiNames.has(road.name)) continue;
-    const rank = ROAD_CLASS_RANK[road.class] ?? 0;
-    if (rank < ROAD_MIN_CLASS_RANK) continue;
-    if (seenRoads.has(road.name)) continue;
-    const midpoint = pathMidpoint(road.path);
-    if (!midpoint) continue;
-    seenRoads.add(road.name);
-    specs.push({
-      id: `road-${road.name}`,
-      kind: 'road',
-      name: road.name,
-      east: midpoint.east,
-      north: midpoint.north,
-      bucket: LABEL_BUCKET.road,
-      rank,
-    });
-  }
+  // 道路名已烘焙成贴地网格（src/scene/roadNames.ts），DOM 标签不再生成 road 规格。
 
   for (const district of DISTRICTS) {
     specs.push({
@@ -328,6 +289,8 @@ export interface LabelStats {
   cap: number;
   total: number;
   visible: number;
+  /** DOM 标签层是否显示（与贴地路名互不影响） */
+  enabled: boolean;
   landmark: number;
   park: number;
   bridge: number;
@@ -395,6 +358,15 @@ export class LabelLayer {
   setCap(cap: number): void {
     this.cap = cap;
     this.lastRankAt = Number.NEGATIVE_INFINITY;
+  }
+
+  /** HUD「标签层」开关：只隐藏 DOM 标签，贴地路名不受影响 */
+  setVisible(visible: boolean): void {
+    this.root.hidden = !visible;
+  }
+
+  isVisible(): boolean {
+    return !this.root.hidden;
   }
 
   /** 基准采集期间暂停重排与投影更新，避免把测量工具本身算进帧时间 */
@@ -501,6 +473,7 @@ export class LabelLayer {
       cap: this.cap,
       total: this.specs.length,
       visible: this.visibleCount,
+      enabled: this.isVisible(),
       landmark: 0,
       park: 0,
       bridge: 0,

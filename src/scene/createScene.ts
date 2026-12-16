@@ -25,6 +25,9 @@ import {
   screenToNdc,
   type PickTile,
 } from './picking';
+import { loadOrBuildRoadNameAtlas } from './roadNameAtlas';
+import { RoadNameLayer, type RoadNameLayerStats } from './roadNameLayer';
+import { selectRoadNameLabels } from './roadNames';
 import { snapShadowCenter } from './shadowSnap';
 import { createTerrainMaterial, type TerrainMaterial } from './terrainMaterial';
 import { createTerrainLodMesh, type TerrainLodMesh, type TerrainLodStats } from './terrainLodMesh';
@@ -87,6 +90,30 @@ export interface FlightState {
   lastErrorM: number | null;
 }
 
+/** 贴地路名统计：合并网格 1 个 draw call + 图集体积 */
+export interface RoadNameStats extends RoadNameLayerStats {
+  atlasWidth: number;
+  atlasHeight: number;
+  atlasBytes: number;
+  atlasBuildMs: number;
+  atlasCached: boolean;
+}
+
+const EMPTY_ROAD_NAME_STATS: RoadNameStats = {
+  total: 0,
+  visible: 0,
+  meshes: 0,
+  drawCalls: 0,
+  vertexCount: 0,
+  triangleCount: 0,
+  visibleIds: [],
+  atlasWidth: 0,
+  atlasHeight: 0,
+  atlasBytes: 0,
+  atlasBuildMs: 0,
+  atlasCached: false,
+};
+
 export interface SceneBundle {
   renderer: THREE.WebGLRenderer;
   scene: THREE.Scene;
@@ -119,6 +146,14 @@ export interface SceneBundle {
   getFlightState(): FlightState;
   setParks(items: readonly ParkFeature[]): void;
   setRoads(items: readonly RoadFeature[]): void;
+  /** 启动期烘焙贴地路名（2048 图集 + 1 个合并网格），与 DOM 标签完全解耦 */
+  setRoadNames(
+    roads: readonly RoadFeature[],
+    excludeNames?: readonly string[],
+  ): Promise<RoadNameStats>;
+  getRoadNameStats(): RoadNameStats;
+  /** 当前烘焙的路名清单（只读） */
+  getRoadNameLabels(): { id: string; name: string; east: number; north: number; angle: number; weight: number }[];
   setWater(water: WaterLayer): void;
   applyQuality(profile: QualityProfile): void;
   /**
@@ -258,6 +293,78 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
   let parkMesh: THREE.Mesh | null = null;
   let waterMesh: THREE.Mesh | null = null;
   let staticLines: THREE.LineSegments | null = null;
+
+  /* --------------------------- 贴地路名 --------------------------- */
+
+  let roadNameLayer: RoadNameLayer | null = null;
+  let roadNameLabels: { id: string; name: string; east: number; north: number; angle: number; weight: number }[] = [];
+  let roadNameAtlasInfo = {
+    width: 0,
+    height: 0,
+    bytes: 0,
+    buildMs: 0,
+    cached: false,
+  };
+
+  /**
+   * 启动期一次性烘焙：57 个唯一路名剔除桥名后 55 条 → 2048 图集 → 1 个合并网格。
+   * 之后缩放 / 切档 / 开关 DOM 标签都只影响顶点 alpha，不重建几何。
+   */
+  async function setRoadNames(
+    roads: readonly RoadFeature[],
+    excludeNames: readonly string[] = [],
+  ): Promise<RoadNameStats> {
+    if (roadNameLayer) {
+      scene.remove(roadNameLayer.mesh);
+      roadNameLayer.dispose();
+      roadNameLayer = null;
+    }
+    roadNameAtlasInfo = { width: 0, height: 0, bytes: 0, buildMs: 0, cached: false };
+
+    const labels = selectRoadNameLabels(roads, { excludeNames });
+    if (labels.length === 0) return { ...EMPTY_ROAD_NAME_STATS };
+
+    const atlas = await loadOrBuildRoadNameAtlas(
+      labels.map((label) => ({ id: label.id, text: label.name })),
+    );
+    roadNameAtlasInfo = {
+      width: atlas.width,
+      height: atlas.height,
+      bytes: atlas.bytes,
+      buildMs: atlas.buildMs,
+      cached: atlas.cached,
+    };
+
+    roadNameLayer = new RoadNameLayer({
+      labels,
+      atlas,
+      heightAt,
+      project: (east, north, height) => projectToScreen(east, north, height),
+    });
+    roadNameLabels = labels.map((label) => ({
+      id: label.id,
+      name: label.name,
+      east: label.east,
+      north: label.north,
+      angle: label.angle,
+      weight: label.weight,
+    }));
+    scene.add(roadNameLayer.mesh);
+    return getRoadNameStats();
+  }
+
+  function getRoadNameStats(): RoadNameStats {
+    const base = roadNameLayer?.getStats();
+    if (!base) return { ...EMPTY_ROAD_NAME_STATS };
+    return {
+      ...base,
+      atlasWidth: roadNameAtlasInfo.width,
+      atlasHeight: roadNameAtlasInfo.height,
+      atlasBytes: roadNameAtlasInfo.bytes,
+      atlasBuildMs: roadNameAtlasInfo.buildMs,
+      atlasCached: roadNameAtlasInfo.cached,
+    };
+  }
 
   let parksData: readonly ParkFeature[] = [];
   let roadsData: readonly RoadFeature[] = [];
@@ -1052,6 +1159,16 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
       stepFocus();
     }
     lastClamp = applyCameraConstraints(camera.position, controls.target, heightAt);
+    if (roadNameLayer) {
+      const cameraState = getCameraState();
+      roadNameLayer.update({
+        width: cameraState.width,
+        height: cameraState.height,
+        pixelsPerMeter: cameraState.pixelsPerMeter,
+        cameraEast: cameraState.x,
+        cameraNorth: -cameraState.z,
+      });
+    }
     updateShadowCamera();
     if (terrainLod) terrainStats = terrainLod.update(camera.position);
     if (waterMaterial) waterMaterial.uniforms.uTime.value = performance.now() * 0.001;
@@ -1061,6 +1178,11 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
   function dispose(): void {
     controls.dispose();
     disposeBuildings();
+    if (roadNameLayer) {
+      scene.remove(roadNameLayer.mesh);
+      roadNameLayer.dispose();
+      roadNameLayer = null;
+    }
     terrainLod?.dispose();
     terrainLod = null;
     diorama?.dispose();
@@ -1119,6 +1241,9 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
       parksData = items;
       rebuildParks();
     },
+    setRoadNames,
+    getRoadNameStats,
+    getRoadNameLabels: () => roadNameLabels,
     setRoads(items) {
       roadsData = items;
       rebuildStaticLines();
