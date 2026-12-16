@@ -13,7 +13,34 @@ import type { QualityTier } from '../quality/quality';
 import { budgetsPass, evaluateBudgets, type BudgetCheck } from './budget';
 import type { TierChangeEvent } from './tierEvents';
 
-export const BENCH_VERSION = 'm0-bench-2';
+export const BENCH_VERSION = 'm0-bench-3';
+
+/**
+ * 基准模式：
+ * - pose（默认）：三固定机位，兼容 M0 的 60s 基线；
+ * - cycle：high → mid → low → high 循环，验证真机切档路径；
+ * - long：固定机位 + 固定档位长跑，看 heap / P95 是否漂移。
+ */
+export type BenchMode = 'pose' | 'cycle' | 'long';
+
+export function parseBenchMode(value: string | null): BenchMode {
+  return value === 'cycle' || value === 'long' ? value : 'pose';
+}
+
+/** cycle 固定顺序：high 起、high 收，中间各 45s（180s 总时长下） */
+export const CYCLE_TIERS: readonly QualityTier[] = ['high', 'mid', 'low', 'high'];
+
+/** 切档后稳定时长；短跑时按段长自动压缩，避免把整段吃掉 */
+export const CYCLE_SETTLE_SECONDS = 2;
+
+/** 长跑固定机位：中距离，覆盖标签近层与地形近档 */
+export const LONG_BENCH_POSE: BenchPose = { east: 0, north: 0, distance: 1250 };
+
+/** JS heap 采样间隔 */
+export const LONG_HEAP_INTERVAL_MS = 10_000;
+
+/** P95 桶宽度 */
+export const LONG_BUCKET_MS = 60_000;
 
 /**
  * 预热帧数：默认排除前 120 帧（约 2s @60fps）。
@@ -102,6 +129,7 @@ export interface BenchBudgetReport {
 
 export interface BenchResult {
   version: typeof BENCH_VERSION;
+  mode: BenchMode;
   startedAt: string;
   /** URL / 初始入口指定的档位 */
   tier: QualityTier;
@@ -116,16 +144,27 @@ export interface BenchResult {
   rendererStatsRaw: RendererSummary;
   /** steady 峰值对预算的判定结果 */
   budget: BenchBudgetReport;
-  /** JS heap（Chrome 才有 performance.memory） */
+  /** JS heap 当前值（采集结束那一刻） */
   heapUsedMB: number | null;
+  /** JS heap 序列：每 10s 一次 + 首尾各一次 */
+  heapSeries: HeapSample[];
+  heapSummary: HeapSummary | null;
+  /** cycle：每段 steady 统计 + 切档耗时；其它模式为空数组 */
+  segments: BenchSegmentResult[];
+  /** long：每 60s 一个 P95 桶；其它模式为空数组 */
+  buckets: BenchBucket[];
+  /** long：首尾桶 P95 漂移判断；桶不足 2 个时为 null */
+  drift: BenchBucketDrift | null;
   gpu: { vendor: string; renderer: string };
   userAgent: string;
   hardwareConcurrency: number | null;
   firstInteractiveMs: number | null;
   /** 采集前的预编译 + 静默预热耗时（毫秒） */
   prewarmMs: number;
-  /** 手动切档 + 看门狗降档（按发生顺序） */
-  downgrades: TierChangeEvent[];
+  /** 手动切档 / 看门狗降档 / cycle 自动切档（按发生顺序） */
+  tierEvents: TierChangeEvent[];
+  /** cycle 模式会关掉自适应看门狗，保证档位由脚本控制 */
+  watchdogEnabled: boolean;
   assetsBytes: number;
   poses: number;
   viewport: BenchViewport;
@@ -147,11 +186,258 @@ export interface BenchFrame {
   drawCalls: number;
   triangles: number;
   tier: QualityTier;
-  /** 预热帧：首帧编译 / 切档后的第一帧，只进 raw，不进 steady */
+  /** 启动预热帧 / 切档后的第一帧：只进 raw，不进 steady */
   warmup: boolean;
 }
 
 export const LONG_FRAME_MS = 100;
+
+/* ----------------------------- cycle 模式 ----------------------------- */
+
+export interface CycleSegmentPlan {
+  index: number;
+  tier: QualityTier;
+  /** 段起点（相对采集开始，毫秒） */
+  startMs: number;
+  /** 段首稳定时长：切档后的这段时间只进 raw，不进 steady */
+  settleMs: number;
+  measureStartMs: number;
+  endMs: number;
+}
+
+/**
+ * 把总时长均分成若干段（默认 4 段），段首留 settle 给切档后的缓冲重建。
+ * 短跑（如冒烟 5s）自动把 settle 压到段长的 1/4，保证每段仍有可测窗口。
+ */
+export function buildCyclePlan(options: {
+  seconds: number;
+  settleSeconds?: number;
+  tiers?: readonly QualityTier[];
+}): CycleSegmentPlan[] {
+  const tiers = options.tiers ?? CYCLE_TIERS;
+  const totalMs = Math.max(1000, options.seconds * 1000);
+  const segmentMs = totalMs / tiers.length;
+  const settleMs = Math.min((options.settleSeconds ?? CYCLE_SETTLE_SECONDS) * 1000, segmentMs / 4);
+
+  return tiers.map((tier, index) => {
+    const startMs = index * segmentMs;
+    // 第一段不需要等切档（初始档位在采集前就设好）
+    const settle = index === 0 ? 0 : settleMs;
+    return {
+      index,
+      tier,
+      startMs,
+      settleMs: settle,
+      measureStartMs: startMs + settle,
+      endMs: startMs + segmentMs,
+    };
+  });
+}
+
+export function cycleSegmentAt(
+  plan: readonly CycleSegmentPlan[],
+  elapsedMs: number,
+): { segment: CycleSegmentPlan; settling: boolean } {
+  let segment = plan[plan.length - 1];
+  for (const candidate of plan) {
+    if (elapsedMs < candidate.endMs) {
+      segment = candidate;
+      break;
+    }
+  }
+  return { segment, settling: elapsedMs < segment.measureStartMs };
+}
+
+/** 切档耗时：quality.set 的同步耗时 + 切档后首帧帧时间 */
+export interface BenchSwitchTiming {
+  /** 绝对 rAF 时间戳 */
+  atMs: number;
+  from: QualityTier;
+  to: QualityTier;
+  applyMs: number;
+}
+
+export interface BenchSwitchCost {
+  from: QualityTier;
+  to: QualityTier;
+  applyMs: number;
+  /** 切档后首帧（warmup）的帧时间 */
+  firstFrameMs: number | null;
+}
+
+export interface BenchSegmentResult {
+  index: number;
+  tier: QualityTier;
+  startMs: number;
+  endMs: number;
+  settleMs: number;
+  stats: BenchStatsBundle;
+  rendererStats: RendererSummary;
+  /** 本段开始时的切档记录；第一段为 null */
+  switch: BenchSwitchCost | null;
+}
+
+/**
+ * 按段切分帧序列：段内 raw 含 settle 帧，steady 只保留非 warmup 帧。
+ * 切档记录按「落在段首 settle 窗口内」匹配，低帧率下允许退化到整段查找。
+ */
+export function buildSegmentResults(
+  frames: readonly BenchFrame[],
+  plan: readonly CycleSegmentPlan[],
+  startAtMs: number,
+  switches: readonly BenchSwitchTiming[] = [],
+): BenchSegmentResult[] {
+  return plan.map((segment) => {
+    const from = startAtMs + segment.startMs;
+    const to = startAtMs + segment.endMs;
+    const segmentFrames = frames.filter(
+      (frame) => frame.timestampMs >= from && frame.timestampMs < to,
+    );
+    const steadyFrames = segmentFrames.filter((frame) => !frame.warmup);
+    const switchTiming =
+      segment.index === 0
+        ? null
+        : (switches.find(
+            (item) =>
+              item.atMs >= from &&
+              item.atMs < from + Math.max(segment.settleMs, 1) + LONG_FRAME_MS,
+          ) ?? switches.find((item) => item.atMs >= from && item.atMs < to) ?? null);
+    const firstFrame = switchTiming
+      ? frames.find((frame) => frame.timestampMs >= switchTiming.atMs)
+      : null;
+
+    return {
+      index: segment.index,
+      tier: segment.tier,
+      startMs: segment.startMs,
+      endMs: segment.endMs,
+      settleMs: segment.settleMs,
+      stats: splitBenchStats(segmentFrames, 0),
+      rendererStats: summarizeRenderer(steadyFrames),
+      switch: switchTiming
+        ? {
+            from: switchTiming.from,
+            to: switchTiming.to,
+            applyMs: switchTiming.applyMs,
+            firstFrameMs: firstFrame ? round(firstFrame.frameMs) : null,
+          }
+        : null,
+    };
+  });
+}
+
+/* ------------------------------ long 模式 ------------------------------ */
+
+export interface BenchBucket {
+  index: number;
+  startMs: number;
+  endMs: number;
+  stats: BenchStats;
+  rendererStats: RendererSummary;
+}
+
+/** 每 bucketMs 一个统计桶；最后一桶按 durationMs 截断 */
+export function buildBuckets(
+  frames: readonly BenchFrame[],
+  bucketMs = LONG_BUCKET_MS,
+  durationMs = 600_000,
+  startAtMs = 0,
+): BenchBucket[] {
+  const width = Math.max(1000, bucketMs);
+  const count = Math.max(1, Math.ceil(durationMs / width));
+  const buckets: BenchBucket[] = [];
+
+  for (let index = 0; index < count; index += 1) {
+    const startMs = index * width;
+    const endMs = Math.min(durationMs, startMs + width);
+    const from = startAtMs + startMs;
+    const to = startAtMs + endMs;
+    const bucketFrames = frames.filter(
+      (frame) => frame.timestampMs >= from && frame.timestampMs < to && !frame.warmup,
+    );
+    buckets.push({
+      index,
+      startMs,
+      endMs,
+      stats: benchStats(bucketFrames),
+      rendererStats: summarizeRenderer(bucketFrames),
+    });
+  }
+  return buckets;
+}
+
+export interface HeapSample {
+  /** 相对采集开始的毫秒 */
+  atMs: number;
+  usedMB: number;
+}
+
+export interface HeapSummary {
+  samples: number;
+  firstMB: number;
+  lastMB: number;
+  deltaMB: number;
+  /** 线性回归斜率，MB / 分钟；少于 2 个样本时为 null */
+  slopeMBPerMinute: number | null;
+}
+
+export function heapSlopeMBPerMinute(samples: readonly HeapSample[]): number | null {
+  if (samples.length < 2) return null;
+  const n = samples.length;
+  const xs = samples.map((sample) => sample.atMs / 60_000);
+  const ys = samples.map((sample) => sample.usedMB);
+  const meanX = xs.reduce((sum, value) => sum + value, 0) / n;
+  const meanY = ys.reduce((sum, value) => sum + value, 0) / n;
+  let covariance = 0;
+  let variance = 0;
+  for (let i = 0; i < n; i += 1) {
+    covariance += (xs[i] - meanX) * (ys[i] - meanY);
+    variance += (xs[i] - meanX) ** 2;
+  }
+  if (variance === 0) return null;
+  return round(covariance / variance, 2);
+}
+
+export function summarizeHeap(samples: readonly HeapSample[]): HeapSummary | null {
+  if (samples.length === 0) return null;
+  const first = samples[0];
+  const last = samples[samples.length - 1];
+  return {
+    samples: samples.length,
+    firstMB: round(first.usedMB, 1),
+    lastMB: round(last.usedMB, 1),
+    deltaMB: round(last.usedMB - first.usedMB, 1),
+    slopeMBPerMinute: heapSlopeMBPerMinute(samples),
+  };
+}
+
+export interface BenchBucketDrift {
+  firstP95: number;
+  lastP95: number;
+  deltaMs: number;
+  ratio: number;
+  minP95: number;
+  maxP95: number;
+  /** 末桶 P95 超过首桶 15% 且绝对增量 > 2ms 判为漂移 */
+  drifted: boolean;
+}
+
+export function detectP95Drift(buckets: readonly BenchBucket[]): BenchBucketDrift | null {
+  const valid = buckets.filter((bucket) => bucket.stats.frames > 0);
+  if (valid.length < 2) return null;
+  const firstP95 = valid[0].stats.p95;
+  const lastP95 = valid[valid.length - 1].stats.p95;
+  const values = valid.map((bucket) => bucket.stats.p95);
+  return {
+    firstP95,
+    lastP95,
+    deltaMs: round(lastP95 - firstP95),
+    ratio: firstP95 > 0 ? round(lastP95 / firstP95, 2) : 0,
+    minP95: Math.min(...values),
+    maxP95: Math.max(...values),
+    drifted: lastP95 > firstP95 * 1.15 + 2,
+  };
+}
 
 /** 最近秩分位（与 PerfMonitor 一致） */
 export function percentile(sortedValues: readonly number[], ratio: number): number {
@@ -301,12 +587,20 @@ export function describeRenderer(gpu: { vendor: string; renderer: string }): {
 
 export interface BenchBuildInput {
   startedAt: string;
+  mode?: BenchMode;
   tier: QualityTier;
   tierAtStart: QualityTier;
   tierAtEnd: QualityTier;
   durationSeconds: number;
   frames: readonly BenchFrame[];
   warmupFrames?: number;
+  /** 采集开始时的 rAF 时间戳：段 / 桶按它换算成绝对时间 */
+  startAtMs?: number;
+  /** cycle：分段计划与切档耗时 */
+  cyclePlan?: readonly CycleSegmentPlan[];
+  switches?: readonly BenchSwitchTiming[];
+  /** long：桶宽，默认 60s */
+  bucketMs?: number;
   viewport: BenchViewport;
   devicePixelRatio: number;
   gpu: { vendor: string; renderer: string };
@@ -314,9 +608,11 @@ export interface BenchBuildInput {
   hardwareConcurrency: number | null;
   firstInteractiveMs: number | null;
   prewarmMs: number;
-  downgrades: readonly TierChangeEvent[];
+  tierEvents: readonly TierChangeEvent[];
+  watchdogEnabled?: boolean;
   assetsBytes: number;
   heapUsedMB: number | null;
+  heapSeries?: readonly HeapSample[];
   poses: number;
 }
 
@@ -326,6 +622,8 @@ export interface BenchBuildInput {
  */
 export function buildBenchResult(input: BenchBuildInput): BenchResult {
   const warmupFrames = input.warmupFrames ?? DEFAULT_WARMUP_FRAMES;
+  const mode = input.mode ?? 'pose';
+  const startAtMs = input.startAtMs ?? 0;
   const stats = splitBenchStats(input.frames, warmupFrames);
   const steadyFrames = input.frames
     .slice(Math.max(0, Math.min(warmupFrames, input.frames.length)))
@@ -338,9 +636,24 @@ export function buildBenchResult(input: BenchBuildInput): BenchResult {
     totalBytes: input.assetsBytes,
   });
   const renderer = describeRenderer(input.gpu);
+  const segments =
+    mode === 'cycle' && input.cyclePlan
+      ? buildSegmentResults(input.frames, input.cyclePlan, startAtMs, input.switches ?? [])
+      : [];
+  const buckets =
+    mode === 'long'
+      ? buildBuckets(
+          input.frames,
+          input.bucketMs ?? LONG_BUCKET_MS,
+          input.durationSeconds * 1000,
+          startAtMs,
+        )
+      : [];
+  const heapSeries = [...(input.heapSeries ?? [])];
 
   return {
     version: BENCH_VERSION,
+    mode,
     startedAt: input.startedAt,
     tier: input.tier,
     tierAtStart: input.tierAtStart,
@@ -357,12 +670,18 @@ export function buildBenchResult(input: BenchBuildInput): BenchResult {
       checks,
     },
     heapUsedMB: input.heapUsedMB,
+    heapSeries,
+    heapSummary: summarizeHeap(heapSeries),
+    segments,
+    buckets,
+    drift: buckets.length > 0 ? detectP95Drift(buckets) : null,
     gpu: input.gpu,
     userAgent: input.userAgent,
     hardwareConcurrency: input.hardwareConcurrency,
     firstInteractiveMs: input.firstInteractiveMs,
     prewarmMs: input.prewarmMs,
-    downgrades: input.downgrades.map((event) => ({ ...event })),
+    tierEvents: input.tierEvents.map((event) => ({ ...event })),
+    watchdogEnabled: input.watchdogEnabled ?? true,
     assetsBytes: input.assetsBytes,
     poses: input.poses,
     viewport: { ...input.viewport },

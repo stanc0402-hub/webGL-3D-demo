@@ -1,15 +1,21 @@
-import type { BenchResult } from '../perf/bench';
+import type { BenchMode, BenchResult } from '../perf/bench';
 
 /**
  * 基准结果面板：进度 + 统计 + 「复制 JSON」「下载 JSON」两个出口。
- * 面板自带样式类，避免在 app.ts 里堆 DOM 操作。
+ * pose / cycle / long 共用同一面板，按 mode 追加分段 / 桶 / heap 行。
  */
 
 export interface BenchPanel {
-  setRunning(progress: number, tier: string): void;
+  setRunning(progress: number, tier: string, mode?: BenchMode): void;
   setResult(result: BenchResult): void;
   dispose(): void;
 }
+
+const MODE_LABEL: Readonly<Record<BenchMode, string>> = {
+  pose: '三机位',
+  cycle: '切档循环',
+  long: '长跑',
+};
 
 export function createBenchPanel(): BenchPanel {
   const root = document.querySelector<HTMLElement>('#bench-panel');
@@ -49,17 +55,18 @@ export function createBenchPanel(): BenchPanel {
     const { raw, steady, warmup } = result.stats;
     const over = result.budget.checks.filter((check) => !check.pass);
     const changes =
-      result.downgrades.length === 0
+      result.tierEvents.length === 0
         ? '无'
-        : result.downgrades
+        : result.tierEvents
             .map(
               (event) =>
-                `${event.source === 'manual' ? '手动' : '看门狗'} ${event.from}→${event.to}` +
+                `${event.source === 'manual' ? '手动' : event.source === 'watchdog' ? '看门狗' : '基准'} ${event.from}→${event.to}` +
                 (event.windowP95 === null ? '' : ` @${event.windowP95}ms`),
             )
             .join(' / ');
 
     const rows: [string, string][] = [
+      ['模式', `${MODE_LABEL[result.mode]}（${result.mode}）`],
       ['帧数 raw / steady', `${raw.frames} / ${steady.frames}`],
       ['P50 / P95 / P99（steady）', `${steady.p50} / ${steady.p95} / ${steady.p99} ms`],
       ['P95 / P99（raw）', `${raw.p95} / ${raw.p99} ms`],
@@ -79,7 +86,12 @@ export function createBenchPanel(): BenchPanel {
         `预算（steady 峰值 · ${result.budget.tier}）`,
         result.budget.pass ? '全部通过' : `超限：${over.map((c) => c.label).join(' / ')}`,
       ],
-      ['JS heap', result.heapUsedMB === null ? '不可用' : `${result.heapUsedMB} MB`],
+      [
+        'JS heap 首 / 尾 / 斜率',
+        result.heapSummary
+          ? `${result.heapSummary.firstMB} → ${result.heapSummary.lastMB} MB（${result.heapSummary.deltaMB >= 0 ? '+' : ''}${result.heapSummary.deltaMB}MB，${result.heapSummary.slopeMBPerMinute ?? '—'} MB/min）`
+          : '不可用',
+      ],
       ['GPU', `${result.gpu.vendor} · ${result.gpu.renderer}`],
       [
         '画布 / DPR',
@@ -90,6 +102,30 @@ export function createBenchPanel(): BenchPanel {
       ['档位', `${result.tierAtStart} → ${result.tierAtEnd}`],
       ['切档事件', changes],
     ];
+
+    if (result.mode === 'cycle') {
+      for (const segment of result.segments) {
+        const switchText = segment.switch
+          ? `切档 ${segment.switch.from}→${segment.switch.to} · apply ${segment.switch.applyMs}ms · 首帧 ${segment.switch.firstFrameMs ?? '—'}ms`
+          : '首段（无切档）';
+        rows.push([
+          `段 ${segment.index + 1} · ${segment.tier}`,
+          `P95 ${segment.stats.steady.p95}ms · >100ms ${segment.stats.steady.longFrames} · draw ${segment.rendererStats.avgDrawCalls} · ${switchText}`,
+        ]);
+      }
+    }
+
+    if (result.mode === 'long') {
+      const drift = result.drift;
+      rows.push([
+        'P95 桶',
+        `${result.buckets.length} 个 · ${drift ? `首 ${drift.firstP95} → 末 ${drift.lastP95}ms（${drift.drifted ? '漂移' : '稳定'}）` : '样本不足'}`,
+      ]);
+      rows.push([
+        '桶内最长帧',
+        result.buckets.map((bucket) => bucket.stats.max).join(' / ') || '—',
+      ]);
+    }
     if (metricsEl) {
       metricsEl.textContent = '';
       for (const [label, value] of rows) {
@@ -130,7 +166,7 @@ export function createBenchPanel(): BenchPanel {
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement('a');
     anchor.href = url;
-    anchor.download = `m0-bench-${result.tierAtStart}-${Date.now()}.json`;
+    anchor.download = `m0-bench-${result.mode}-${result.tierAtStart}-${Date.now()}.json`;
     anchor.click();
     setTimeout(() => URL.revokeObjectURL(url), 2000);
   }
@@ -141,9 +177,9 @@ export function createBenchPanel(): BenchPanel {
   downloadButton && (downloadButton.disabled = true);
 
   return {
-    setRunning(progress: number, tier: string): void {
+    setRunning(progress: number, tier: string, mode?: BenchMode): void {
       result = null;
-      stateEl && (stateEl.textContent = '采集中');
+      stateEl && (stateEl.textContent = `采集中${mode ? ` · ${MODE_LABEL[mode]}` : ''}`);
       setProgress(progress, tier);
     },
     setResult(next: BenchResult): void {

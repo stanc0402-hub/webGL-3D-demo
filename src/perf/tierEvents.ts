@@ -9,7 +9,7 @@ import type { DowngradeEvent } from './watchdog';
  * 这里把两条路径收口，并统一带上触发时的窗口 P95。
  */
 
-export type TierChangeSource = 'manual' | 'watchdog';
+export type TierChangeSource = 'manual' | 'watchdog' | 'bench';
 
 export interface TierChangeEvent {
   source: TierChangeSource;
@@ -81,6 +81,21 @@ export class TierChangeLog {
       windowP95: event.windowP95,
       windowIndex: event.windowIndex,
       budgetMs: event.budgetMs,
+    };
+    this.events.push(record);
+    return record;
+  }
+
+  /** cycle 基准按分段计划自动切档：与手动 / 看门狗区分，便于事后归因 */
+  recordBench(input: { from: QualityTier; to: QualityTier; atMs: number }): TierChangeEvent {
+    const record: TierChangeEvent = {
+      source: 'bench',
+      atMs: Math.round(input.atMs),
+      from: input.from,
+      to: input.to,
+      windowP95: null,
+      windowIndex: null,
+      budgetMs: null,
     };
     this.events.push(record);
     return record;

@@ -160,42 +160,58 @@ npm run assets:build -- --src /path/to/m0-4km
 
 ### 基准模式 `?bench=1`
 
+三种模式共用同一套面板与 JSON 导出（`version: m0-bench-3`）：
+
 ```
+# pose（默认）：三固定机位，M0 baseline
 http://127.0.0.1:5173/?bench=1&tier=high&seconds=60
+
+# cycle：high → mid → low → high，每段约 45s，段首 2s 稳定
+http://127.0.0.1:5173/?bench=1&mode=cycle&seconds=180
+
+# long：固定机位 + 固定档位长跑，10 分钟
+http://127.0.0.1:5173/?bench=1&mode=long&seconds=600&tier=high
 ```
 
-- 自动按 3 个固定机位巡航：近 340m → 中 1250m → 远 2900m；每个机位先静止（阴影贴图复用），再用 3–4s 平滑移动。
+- **pose**：自动按 3 个固定机位巡航：近 340m → 中 1250m → 远 2900m；每个机位先静止（阴影贴图复用），再用 3–4s 平滑移动。
+- **cycle**：总时长均分 4 段（180s → 每段 45s），档位固定 high → mid → low → high；每段重跑一遍「近 → 中 → 远」机位，段首 2s 为切档稳定窗口（`settleMs`），切档当帧也算 warmup。每段单独输出 steady P50/P95/P99/max、>100ms 帧、平均 draw call / 三角形，以及该段切档的 `applyMs`（`quality.set` 同步耗时）与 `firstFrameMs`（切档后首帧）。**cycle 期间关闭看门狗**，档位只由分段计划控制。
+- **long**：固定中距离机位（1250m）与固定档位，测 10 分钟内是否漂移。每 10s 采一次 `performance.memory.usedJSHeapSize` 形成 `heapSeries`，结束时给出首尾差与线性斜率（MB/min）；每 60s 一个 P95 桶（`buckets`），并比较首尾桶得到 `drift`（末桶 P95 超首桶 15% 且 >2ms 判漂移）。桶内同时记录最长帧与 >100ms 帧数。
 - 采集期间**暂停 DOM 标签重排与 HUD 的 400ms 刷新**，只有基准面板每 0.5s 更新一次进度，避免把测量工具算进帧时间。
 - 冷启动：开场先 `renderer.compileAsync(scene, camera)` + 三档各静默渲染一帧（`sceneBundle.prewarm`），把首帧编译、阴影贴图分配、DPR 缓冲重建提前付掉；加载遮罩（`#boot-mask`，挂在 `html[data-app-ready]` 上）等预热完成才撤。
 - 切档：近/远两套地形几何在 `setTerrain` 时就全部建好，阴影贴图按尺寸缓存 render target，low 档只切 `uWindowsEnabled` uniform、可见性和实例上限 —— 切档不重建 DEM、不重新生成几何。
-- 结果（`m0-bench-2`）：
-  - `stats.raw`（全部帧）与 `stats.steady`（排除前 `warmup` 帧，默认 120）两份统计，**预算用 steady 对**；
+- 结果（`m0-bench-3`）：
+  - `mode`（`pose` / `cycle` / `long`）；
+  - `stats.raw`（全部帧）与 `stats.steady`（排除启动预热帧 + 切档首帧 + cycle settle，默认 warmup 120 帧）两份统计，**预算用 steady 对**；
   - `stats.warmup` 单独记录被排除的帧数、总耗时、最长帧（首帧编译尖峰留档但不进 P95）；
   - `tier` / `tierAtStart` / `tierAtEnd`、`framesMs` + 逐帧 `framesTier`；
-  - `viewport`（CSS 宽高、canvas 物理宽高、实际渲染 DPR）+ `devicePixelRatio`；
-  - `downgrades`：手动切档（`source: manual`）与看门狗降档（`source: watchdog`）都记录，带触发时的 `windowP95`；
+  - `segments`（cycle）：每段 `tier` / `startMs` / `settleMs` / `stats` / `rendererStats` / `switch.applyMs` / `switch.firstFrameMs`；
+  - `buckets`（long）：每 60s 一个 `{startMs, endMs, stats, rendererStats}`；`drift` 给出首尾桶 P95、差值、比值与是否漂移；
+  - `heapSeries` / `heapSummary`（所有模式都会采样，首尾差 + 斜率 MB/min）；
+  - `tierEvents`：手动切档（`source: manual`）、看门狗降档（`watchdog`）、cycle 自动切档（`bench`）都记录，带触发时的 `windowP95`；
+  - `watchdogEnabled`、`viewport`（CSS 宽高、canvas 物理宽高、实际渲染 DPR）+ `devicePixelRatio`；
   - `budget`（steady 峰值对 draw call ≤30 / 三角形 / 资产体积）、`prewarmMs`、`heapUsedMB`、GPU vendor/renderer、首屏可交互、`note`（按实际 renderer 生成，软件光栅才提示不可作验收依据）。
 - 沙箱 / 低帧率环境可以用 `?warmup=N` 缩短预热窗口，保证 steady 仍有样本。
-- 两个出口：面板「复制 JSON」（剪贴板）与「下载 JSON」（`m0-bench-<tier>-<ts>.json`）；脚本出口 `window.__PERF_API__.getBenchResult()`。
+- 两个出口：面板「复制 JSON」（剪贴板）与「下载 JSON」（`m0-bench-<mode>-<tier>-<ts>.json`）；脚本出口 `window.__PERF_API__.getBenchResult()`。
 
 ### 真机基准怎么跑（macOS）
 
 1. 套完补丁后 `npm install && npm run dev`。
-2. 打开 `http://localhost:5173/?bench=1&tier=high`（默认 60 秒），窗口保持前台，不要切标签页或改窗口大小。
-3. 跑完点「下载 JSON」，把文件发我，并附机器型号 / 芯片 / 浏览器版本。
-4. 三档都要：把 `tier=high` 换成 `mid` / `low` 各跑一次。
+2. 切档路径：打开 `http://localhost:5173/?bench=1&mode=cycle&seconds=180`，跑完下载 JSON。
+3. 长跑：打开 `http://localhost:5173/?bench=1&mode=long&seconds=600&tier=high`，窗口保持前台，不要切标签页或改窗口大小；跑完下载 JSON。
+4. 基线（可选）：`?bench=1&tier=high|mid|low` 各跑一次 60s，用于和 M0 数据对比。
+5. 把 JSON 发我，并附机器型号 / 芯片 / 浏览器版本。
 
 > sandbox 里没有 GPU（SwiftShader 软件光栅），P95 在 1–2s 量级，只能用于**同环境前后对比**，不能作为真机验收依据。
 
 ### 自适应看门狗
 
-滚动 120 帧算 P95，连续 3 个窗口超过本档阈值（high 20ms / mid 25ms / low 33.3ms）自动降一档，**只降不升**；降档事件与手动切档一起写入基准 JSON 的 `downgrades`（`source` 区分 `watchdog` / `manual`），并在 HUD 状态栏提示一次。已经在 low 时不再降。
+滚动 120 帧算 P95，连续 3 个窗口超过本档阈值（high 20ms / mid 25ms / low 33.3ms）自动降一档，**只降不升**；降档事件与手动切档一起写入基准 JSON 的 `tierEvents`（`source` 区分 `watchdog` / `manual` / `bench`），并在 HUD 状态栏提示一次。已经在 low 时不再降。**cycle 基准期间看门狗关闭**，否则自动降档会打乱分段计划。
 
 ## 9. 测试
 
 ```bash
-npm test        # 191 个单测
-npm run smoke   # Chromium：5 个用例（拖拽/切档、标签/路名/卡片/边界、基准短跑、手动切档事件、3D 拾取闭环）
+npm test        # 203 个单测
+npm run smoke   # Chromium：7 个用例（拖拽/切档、标签/路名/卡片/边界、基准三机位短跑、基准 cycle 短跑、基准 long 短跑、手动切档事件、3D 拾取闭环）
 ```
 
 - `src/geo/enu.test.ts`：ENU 正反算、往返 < 1cm、EPSG:3857 反例。
@@ -207,13 +223,13 @@ npm run smoke   # Chromium：5 个用例（拖拽/切档、标签/路名/卡片/
 - `src/poi/pois.test.ts`：POI 派生（神农城 + 10 公园 + 2 桥）、桥名去重 / 步行街排除、120m 关联半径、来源字段、连续 20 次切换反查。
 - `src/scene/picking.test.ts`：屏幕坐标 → NDC、500m 瓦片 AABB 粗筛、instanceId → 记录下标、高亮提亮与开关。
 - `src/scene/flight.test.ts`：600ms 缓动、起止点、终点误差、飞行中缩放距离不变。
-- `src/perf/bench.test.ts`：P50/P95/P99、卡顿计数、raw/steady 拆分与预热排除、结果装配（画布/DPR/逐帧档位/预算判定）、固定机位时间线。
-- `src/perf/tierEvents.test.ts`：手动切档与看门狗降档都落事件，`source` / `windowP95` 字段正确。
+- `src/perf/bench.test.ts`：P50/P95/P99、卡顿计数、raw/steady 拆分与预热排除、结果装配（画布/DPR/逐帧档位/预算判定）、固定机位时间线、cycle 分段边界与档位顺序、切档首帧排除与 applyMs、long 60s 桶划分 / P95 漂移判定 / heap 斜率。
+- `src/perf/tierEvents.test.ts`：手动切档、看门狗降档与 cycle 自动切档都落事件，`source` / `windowP95` 字段正确。
 - `src/perf/watchdog.test.ts`：滚动窗口、连续 3 窗口降档、只降不升、low 地板、reset。
 - `src/perf/budget.test.ts`：draw call ≤30、high/mid ≤500k、low ≤150k、资产 ≤1MB。
 - `src/ui/labels.test.ts`：分层、权重分桶、AABB 剔除、POI 详情标签、桥梁与公园排序、DOM 标签不含道路名（road=0）、low 档上限 16。
 - `src/scene/roadNames.test.ts`：道路方向角翻转、按长度取折线中点、同名取最长、总量截断 200、单屏 60 与 AABB 重叠剔除、缩放淡入淡出区间、图集货架打包确定性 / UV 翻转 / 超限报错、贴地几何顶点（lift=1.6m）与索引数。
-- `tests/smoke.spec.ts`：真实资产加载、draw call < 30、1800 栋、两档 DEM 各 64 块、标签/开卡/相机边界、远层只聚焦、贴地路名 1 draw call / 单屏 ≤60 / 总量 ≤200 / 图集 ≤300KB、标签层开关不影响路名、切档后路名不变、远层路名淡出为 0、3D 点建筑高亮（拾取 ≤8ms）、点 POI 开卡、飞到 POI 终点误差 ≤5m、普通建筑卡字段、连续 20 次切换、基准短跑字段齐全、运行中手动切档写入 `downgrades`、无 console error。
+- `tests/smoke.spec.ts`：真实资产加载、draw call < 30、1800 栋、两档 DEM 各 64 块、标签/开卡/相机边界、远层只聚焦、贴地路名 1 draw call / 单屏 ≤60 / 总量 ≤200 / 图集 ≤300KB、标签层开关不影响路名、切档后路名不变、远层路名淡出为 0、3D 点建筑高亮（拾取 ≤8ms）、点 POI 开卡、飞到 POI 终点误差 ≤5m、普通建筑卡字段、连续 20 次切换、基准 pose / cycle / long 短跑字段齐全（cycle 4 段顺序 + 切档耗时、long 桶 + heap 序列）、运行中手动切档写入 `tierEvents`、无 console error。
 
 ## 10. 下一步
 

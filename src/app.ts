@@ -13,10 +13,20 @@ import {
   BENCH_POSES,
   BenchTimeline,
   DEFAULT_WARMUP_FRAMES,
+  LONG_BENCH_POSE,
+  LONG_BUCKET_MS,
+  LONG_HEAP_INTERVAL_MS,
   buildBenchResult,
+  buildBuckets,
+  buildCyclePlan,
+  cycleSegmentAt,
+  parseBenchMode,
   type BenchFrame,
+  type BenchMode,
   type BenchResult,
+  type BenchSwitchTiming,
   type BenchViewport,
+  type HeapSample,
 } from './perf/bench';
 import { PerfMonitor } from './perf/perfMonitor';
 import { TierChangeLog } from './perf/tierEvents';
@@ -117,7 +127,14 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
   const storage = safeStorage();
   const search = new URLSearchParams(window.location.search);
   const benchEnabled = search.get('bench') === '1';
-  const benchSeconds = Math.min(600, Math.max(1, Number(search.get('seconds')) || 60));
+  const benchMode: BenchMode = parseBenchMode(search.get('mode'));
+  // cycle 默认 180s（4×45s），long 默认 600s（10 个 60s 桶），pose 保持 60s
+  const benchDefaultSeconds =
+    benchMode === 'cycle' ? 180 : benchMode === 'long' ? 600 : 60;
+  const benchSeconds = Math.min(
+    600,
+    Math.max(1, Number(search.get('seconds')) || benchDefaultSeconds),
+  );
   // 预热帧数默认 120；沙箱 / 低帧率环境可以用 ?warmup=N 缩短，保证 steady 仍有样本
   const warmupParam = search.get('warmup');
   const benchWarmupFrames =
@@ -343,9 +360,21 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
   /* --------------------------- 基准模式 --------------------------- */
 
   const benchTimeline = new BenchTimeline({ seconds: benchSeconds });
+  // cycle：总时长均分 4 段，每段重跑一遍「近 → 中 → 远」机位，便于横向比较三档
+  const cyclePlan = benchMode === 'cycle' ? buildCyclePlan({ seconds: benchSeconds }) : [];
+  const cyclePoseTimeline = new BenchTimeline({
+    seconds:
+      cyclePlan.length > 0
+        ? Math.max(1, (cyclePlan[0].endMs - cyclePlan[0].startMs) / 1000)
+        : 1,
+  });
   const benchFrames: BenchFrame[] = [];
-  // 手动切档 + 看门狗降档统一记在这里，采集开始时清空
+  const benchSwitches: BenchSwitchTiming[] = [];
+  const benchHeapSamples: HeapSample[] = [];
+  // 手动切档 + 看门狗降档 + cycle 自动切档统一记在这里，采集开始时清空
   const tierLog = new TierChangeLog();
+  let nextHeapSampleAt = LONG_HEAP_INTERVAL_MS;
+  let nextBucketLogAt = LONG_BUCKET_MS;
   let benchRunning = benchEnabled;
   let benchStartAt: number | null = null;
   let benchStartTier: QualityTier = initialTier;
@@ -357,16 +386,30 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
   let lastPanelUpdateAt = 0;
   let hudPaused = false;
 
+  function pushHeapSample(atMs: number): void {
+    const usedMB = readHeapMB();
+    if (usedMB === null) return;
+    benchHeapSamples.push({ atMs: Math.round(atMs), usedMB });
+  }
+
   function beginBench(timestamp: number): void {
+    // cycle 固定从 high 起跑：URL 里的 tier 只对 pose / long 生效
+    if (benchMode === 'cycle' && quality.tier !== 'high') quality.set('high');
     benchStartAt = timestamp;
     benchStartTier = quality.tier;
     tierLog.reset();
+    benchFrames.length = 0;
+    benchSwitches.length = 0;
+    benchHeapSamples.length = 0;
+    nextHeapSampleAt = LONG_HEAP_INTERVAL_MS;
+    nextBucketLogAt = LONG_BUCKET_MS;
     benchWarmupLeft = 0;
+    pushHeapSample(0);
     benchPanel = benchPanel ?? createBenchPanel();
-    benchPanel.setRunning(0, quality.tier);
+    benchPanel.setRunning(0, quality.tier, benchMode);
     hudPaused = true;
     labels.setPaused(true);
-    hud.setStatus(`基准模式采集中 · ${benchSeconds}s · ${quality.tier}`);
+    hud.setStatus(`基准模式采集中 · ${benchMode} · ${benchSeconds}s · ${quality.tier}`);
   }
 
   function readViewport(): BenchViewport {
@@ -379,19 +422,28 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
     };
   }
 
-  function finishBench(): void {
+  function finishBench(elapsedMs: number): void {
     benchRunning = false;
     hudPaused = false;
     labels.setPaused(false);
 
+    if (benchHeapSamples.length === 0 || benchHeapSamples[benchHeapSamples.length - 1].atMs < elapsedMs) {
+      pushHeapSample(elapsedMs);
+    }
+
     const result = buildBenchResult({
-      startedAt: new Date(Date.now() - benchSeconds * 1000).toISOString(),
+      startedAt: new Date(Date.now() - elapsedMs).toISOString(),
+      mode: benchMode,
       tier: initialTier,
       tierAtStart: benchStartTier,
       tierAtEnd: quality.tier,
       durationSeconds: benchSeconds,
       frames: benchFrames,
       warmupFrames: benchWarmupFrames,
+      startAtMs: benchStartAt ?? 0,
+      cyclePlan: benchMode === 'cycle' ? cyclePlan : undefined,
+      switches: benchMode === 'cycle' ? benchSwitches : undefined,
+      bucketMs: LONG_BUCKET_MS,
       viewport: readViewport(),
       devicePixelRatio: globalThis.devicePixelRatio || 1,
       gpu: readGpuInfo(sceneBundle.renderer),
@@ -399,15 +451,26 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
       hardwareConcurrency: navigator.hardwareConcurrency ?? null,
       firstInteractiveMs: getSnapshot().firstInteractiveMs,
       prewarmMs: prewarm.elapsedMs,
-      downgrades: tierLog.list(),
+      tierEvents: tierLog.list(),
+      watchdogEnabled: benchMode !== 'cycle',
       assetsBytes: assetSummary.totalBytes,
       heapUsedMB: readHeapMB(),
-      poses: BENCH_POSES.length,
+      heapSeries: benchHeapSamples,
+      poses: benchMode === 'long' ? 1 : BENCH_POSES.length,
     });
     benchResult = result;
     benchPanel?.setResult(result);
+
+    const summary =
+      benchMode === 'cycle'
+        ? result.segments
+            .map((segment) => `${segment.tier} P95 ${segment.stats.steady.p95}ms`)
+            .join(' / ')
+        : benchMode === 'long'
+          ? `${result.buckets.length} 个 P95 桶 · heap ${result.heapSummary?.deltaMB ?? '—'}MB`
+          : `P95 ${result.stats.steady.p95}ms（steady）`;
     hud.setStatus(
-      `基准完成 · P95 ${result.stats.steady.p95}ms（steady） · draw call ${result.rendererStats.avgDrawCalls} · ${result.tierAtEnd}`,
+      `基准完成 · ${summary} · draw call ${result.rendererStats.avgDrawCalls} · ${result.tierAtEnd}`,
     );
     hud.update(getSnapshot());
     console.info('[bench] result', result);
@@ -419,26 +482,71 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
     info: { calls: number; triangles: number },
   ): void {
     if (benchStartAt === null || deltaMs <= 0) return;
+    const elapsed = timestamp - benchStartAt;
+    const cycleSettling =
+      benchMode === 'cycle' && cycleSegmentAt(cyclePlan, elapsed).settling;
     benchFrames.push({
       timestampMs: timestamp,
       frameMs: deltaMs,
       drawCalls: info.calls,
       triangles: info.triangles,
       tier: quality.tier,
-      warmup: benchWarmupLeft > 0,
+      // 启动预热帧 / cycle 段首稳定窗口 / 切档后首帧都不进 steady
+      warmup:
+        benchWarmupLeft > 0 ||
+        benchFrames.length < benchWarmupFrames ||
+        cycleSettling,
     });
     if (benchWarmupLeft > 0) benchWarmupLeft -= 1;
-    const elapsed = timestamp - benchStartAt;
+
+    if (elapsed >= nextHeapSampleAt) {
+      pushHeapSample(elapsed);
+      while (nextHeapSampleAt <= elapsed) nextHeapSampleAt += LONG_HEAP_INTERVAL_MS;
+    }
+
+    // long：每 60s 打一个桶到控制台，跑完 JSON 里是完整 buckets
+    if (benchMode === 'long' && elapsed >= nextBucketLogAt) {
+      const buckets = buildBuckets(benchFrames, LONG_BUCKET_MS, nextBucketLogAt, benchStartAt);
+      const latest = buckets[buckets.length - 1];
+      if (latest) {
+        console.info('[bench] bucket', {
+          index: latest.index,
+          startMs: latest.startMs,
+          endMs: latest.endMs,
+          ...latest.stats,
+          ...latest.rendererStats,
+        });
+      }
+      nextBucketLogAt += LONG_BUCKET_MS;
+    }
+
     if (benchPanel && timestamp - lastPanelUpdateAt > 500) {
       lastPanelUpdateAt = timestamp;
-      benchPanel.setRunning(benchTimeline.progress(elapsed), quality.tier);
+      const progress =
+        benchMode === 'pose'
+          ? benchTimeline.progress(elapsed)
+          : Math.min(1, elapsed / (benchSeconds * 1000));
+      benchPanel.setRunning(progress, quality.tier, benchMode);
     }
-    if (elapsed >= benchSeconds * 1000) finishBench();
+    if (elapsed >= benchSeconds * 1000) finishBench(elapsed);
   }
 
   /** 切档后的第一帧要重建索引 / 上传缓冲，单独算预热，不污染 steady */
   function markTierChangeWarmup(): void {
     if (benchRunning && benchStartAt !== null) benchWarmupLeft = 1;
+  }
+
+  /** cycle 自动切档：记录 quality.set 的同步耗时，首帧按 warmup 处理 */
+  function switchBenchTier(tier: QualityTier, timestamp: number): void {
+    const from = quality.tier;
+    if (from === tier) return;
+    const startedAt = performance.now();
+    quality.set(tier);
+    const applyMs = Math.round((performance.now() - startedAt) * 100) / 100;
+    tierLog.recordBench({ from, to: tier, atMs: timestamp });
+    benchSwitches.push({ atMs: timestamp, from, to: tier, applyMs });
+    markTierChangeWarmup();
+    hud.setStatus(`基准切档 ${from} → ${tier} · apply ${applyMs}ms`);
   }
 
   function handleDowngrade(event: DowngradeEvent): void {
@@ -592,11 +700,21 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
     lastFrameTimestamp = timestamp;
     monitor.recordFrame(timestamp);
 
-    // 基准模式：就绪后按时间线驱动固定机位（近 → 中 → 远，静止 + 平滑移动）
+    // 基准模式：pose 走三机位巡航，cycle 每段重跑一遍，long 固定中距离机位
     if (benchRunning && benchStartAt === null && ready) beginBench(timestamp);
     if (benchRunning && benchStartAt !== null) {
-      const pose = benchTimeline.poseAt(timestamp - benchStartAt);
-      sceneBundle.setView(pose.east, pose.north, pose.distance);
+      const elapsed = timestamp - benchStartAt;
+      if (benchMode === 'cycle' && cyclePlan.length > 0) {
+        const { segment } = cycleSegmentAt(cyclePlan, elapsed);
+        if (quality.tier !== segment.tier) switchBenchTier(segment.tier, timestamp);
+        const pose = cyclePoseTimeline.poseAt(elapsed - segment.startMs);
+        sceneBundle.setView(pose.east, pose.north, pose.distance);
+      } else if (benchMode === 'long') {
+        sceneBundle.setView(LONG_BENCH_POSE.east, LONG_BENCH_POSE.north, LONG_BENCH_POSE.distance);
+      } else {
+        const pose = benchTimeline.poseAt(elapsed);
+        sceneBundle.setView(pose.east, pose.north, pose.distance);
+      }
     }
 
     sceneBundle.render();
@@ -617,8 +735,10 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
     monitor.updateRendererInfo({ calls: info.calls, triangles: info.triangles });
     if (benchRunning) collectBenchFrame(timestamp, deltaMs, info);
 
-    // 自适应看门狗：滚动窗口 P95 连续超预算才降一档，只降不升
-    const downgrade = watchdog.observe(deltaMs, timestamp);
+    // 自适应看门狗：滚动窗口 P95 连续超预算才降一档，只降不升。
+    // cycle 模式下档位由分段计划控制，跳过看门狗避免污染分段统计。
+    const downgrade =
+      benchRunning && benchMode === 'cycle' ? null : watchdog.observe(deltaMs, timestamp);
     if (downgrade) handleDowngrade(downgrade);
 
     if (!ready) {
