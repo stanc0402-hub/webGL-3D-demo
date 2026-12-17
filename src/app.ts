@@ -48,6 +48,7 @@ import {
   type QualityTier,
 } from './quality/quality';
 import { createScene, type SceneBundle } from './scene/createScene';
+import { displayDetail, displayLabelFade } from './scene/displayCamera';
 import { createBenchPanel, type BenchPanel } from './ui/benchPanel';
 import { createDetailCard } from './ui/detailCard';
 import { buildDisplayLabels, DisplayLabelLayer } from './ui/displayLabels';
@@ -997,7 +998,12 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
         cameraNorth: -cameraState.z,
       });
       if (displayActive) {
-        displayLabels.update({ width: cameraState.width, height: cameraState.height });
+        // 标签按缩放相位淡出：近景让位给建筑体块 / 窗格，不作为前景遮挡
+        displayLabels.setZoomFade(displayLabelFade(displayDetail(cameraState.distance)));
+        displayLabels.update({
+          width: cameraState.width,
+          height: cameraState.height,
+        });
       }
     }
 
@@ -1131,6 +1137,9 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
     },
     setDisplayMode(active: boolean): boolean {
       return setDisplayMode(active);
+    },
+    setDisplayDistance(distance: number): number {
+      return sceneBundle.setDisplayDistance(distance);
     },
     isDisplayMode(): boolean {
       return displayActive;

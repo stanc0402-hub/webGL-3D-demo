@@ -73,6 +73,17 @@ describe('建筑 LOD 瓦片分档', () => {
     expect(quantizeBuildingAlpha(0.001)).toBe(0);
     expect(quantizeBuildingAlpha(0.999)).toBe(1);
   });
+
+  it('展示近景放大近档半径：500m 视距下整片近档，阈值同步平移', () => {
+    // 750m 半径：进入 750m、退出 840m、过渡带 690–840m
+    expect(resolveBuildingLevel(700, 'far', 750)).toBe('near');
+    expect(resolveBuildingLevel(750, 'far', 750)).toBe('far');
+    expect(resolveBuildingLevel(830, 'near', 750)).toBe('near');
+    expect(resolveBuildingLevel(845, 'near', 750)).toBe('far');
+    expect(buildingNearAlpha(600, 750)).toBe(1);
+    expect(buildingNearAlpha(765, 750)).toBeCloseTo(0.5, 6);
+    expect(buildingNearAlpha(840, 750)).toBeCloseTo(0, 6);
+  });
 });
 
 describe('建筑 LOD 调度器', () => {
@@ -102,6 +113,16 @@ describe('建筑 LOD 调度器', () => {
     expect(union.size).toBe(64);
     // 切档预算内：估算字节不超过 1.5MB
     expect(tick.bytes).toBeLessThanOrEqual(BUILDING_LOD.maxBytesPerFrame);
+  });
+
+  it('近档半径可在运行时放大（展示近景），alpha 与成员集合一致', () => {
+    const lod = new BuildingLod(createBuildingLodTiles(), costs);
+    lod.setNearDistanceMeters(750);
+    expect(lod.nearDistance).toBe(750);
+    const camera = cameraAtTile(27, 600, 0);
+    lod.tick(camera.east, camera.north, { now: () => 0 });
+    expect(lod.alphas[27]).toBe(1);
+    expect(lod.getActiveNear()).toContain(27);
   });
 
   it('滞回：近档在 550m 仍是 near，570m 才退出', () => {

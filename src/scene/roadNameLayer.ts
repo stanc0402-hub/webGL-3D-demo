@@ -118,8 +118,9 @@ export class RoadNameLayer {
     };
   }
 
-  update(viewport: RoadNameViewport): void {
-    const alpha = roadNameAlpha(viewport.pixelsPerMeter);
+  update(viewport: RoadNameViewport, fadeScale = 1): void {
+    const scale = Number.isFinite(fadeScale) ? Math.min(1, Math.max(0, fadeScale)) : 1;
+    const alpha = roadNameAlpha(viewport.pixelsPerMeter) * scale;
     if (alpha <= 0) {
       this.setAllAlpha(0);
       this.visibleCount = 0;

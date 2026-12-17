@@ -134,19 +134,19 @@ void main() {
 
   vec3 viewDir = normalize( cameraPosition - vWaterWorld );
   vec3 normal = waveNormal( vWaterWorld.xz, uTime );
-  if ( uSimplify > 0.5 ) {
-    normal = vec3( 0.0, 1.0, 0.0 );
-  }
+  // uSimplify 是连续系数（全景 1 / 近景 0），避免缩放时水面高光突然跳变
+  float simplify = clamp( uSimplify, 0.0, 1.0 );
+  normal = normalize( mix( normal, vec3( 0.0, 1.0, 0.0 ), simplify ) );
 
   float fresnel = pow( 1.0 - max( dot( normal, viewDir ), 0.0 ), 3.0 );
   vec3 color = mix( uDeepColor, uShallowColor, clamp( fresnel * 0.8 + 0.12, 0.0, 1.0 ) );
 
   vec3 halfDir = normalize( uSunDir + viewDir );
   float specular = pow( max( dot( normal, halfDir ), 0.0 ), 96.0 );
-  float specularStrength = uSimplify > 0.5 ? 0.25 : 0.85;
+  float specularStrength = mix( 0.85, 0.25, simplify );
   color += vec3( 1.0, 0.97, 0.9 ) * specular * specularStrength;
 
-  float foam = ( 1.0 - smoothstep( 0.0, 1.2, depth ) ) * ( uSimplify > 0.5 ? 0.45 : 0.85 );
+  float foam = ( 1.0 - smoothstep( 0.0, 1.2, depth ) ) * mix( 0.85, 0.45, simplify );
   color = mix( color, uFoamColor, foam );
 
   gl_FragColor = vec4( color, 1.0 );

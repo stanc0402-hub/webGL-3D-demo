@@ -24,6 +24,7 @@ import {
 } from './bakedAO';
 import { applyCameraConstraints, clampHorizontal } from './cameraBounds';
 import {
+  BUILDING_LOD,
   BuildingLod,
   buildingTileSlotAt,
   createBuildingLodTiles,
@@ -34,7 +35,18 @@ import { clipSegmentToBox } from './clip';
 import { CloudField } from './clouds';
 import { createDioramaBase, type DioramaBase } from './dioramaBase';
 import { createContactShadow, type ContactShadow } from './dioramaShadow';
-import { DISPLAY_VIEW, displayPose, type DisplayPoseInput } from './displayCamera';
+import {
+  DISPLAY_VIEW,
+  DISPLAY_ZOOM,
+  displayBuildingNearRadius,
+  displayCloudFade,
+  displayDetail,
+  displayDistanceLimits,
+  displayLabelFade,
+  displayPose,
+  displayTargetLift,
+  type DisplayPoseInput,
+} from './displayCamera';
 import { createFacadeMaterials } from './facadeMaterial';
 import { FLY_DURATION_MS, flightError, flightProgress, flightSample, type FlightPlan } from './flight';
 import {
@@ -105,12 +117,20 @@ export interface DisplaySceneState {
   active: boolean;
   /** 云朵组数（仅展示模式） */
   clouds: number;
+  /** 云层当前不透明度（近景淡出到 0） */
+  cloudOpacity: number;
   contactShadow: boolean;
   fov: number;
   /** 默认机位到目标的距离（展示模式） */
   distance: number;
   minDistance: number;
   maxDistance: number;
+  /** 近景细节相位：全景 0 → 1000m 内 1 */
+  detail: number;
+  /** 近景窗格是否启用（low 档始终关闭） */
+  windows: boolean;
+  /** 方向光阴影是否开启（近景按距离开启，全景仅接触阴影） */
+  shadows: boolean;
   /** 展示模式道路带三角形数（描边 + 核心合并 1 个 draw call） */
   roadTriangles: number;
 }
@@ -352,6 +372,8 @@ export interface SceneBundle {
   setView(east: number, north: number, distance: number): void;
   /** 进入 / 退出展示模式：切换机位、配色、光照、云与板下阴影，返回切换后的状态 */
   setDisplayMode(active: boolean): DisplaySceneState;
+  /** 展示模式沿当前视线推拉到指定距离（QA / 录屏用），返回夹紧后的距离 */
+  setDisplayDistance(distance: number): number;
   getDisplayState(): DisplaySceneState;
   getCameraState(): CameraState;
   /** 世界坐标投影到屏幕像素（标签层用） */
@@ -467,6 +489,12 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
 
   let displayActive = false;
   let displayDistance = 0;
+  /** 近景细节相位（0 全景 → 1 近景），由相机距离驱动 */
+  let displayDetailValue = 0;
+  /** 展示模式默认机位 / 构图目标 / 地表目标，用于缩放时抬升目标点 */
+  let displayBase: { distance: number; panoramaTargetY: number; surfaceY: number } | null = null;
+  let displayShadowOn = false;
+  let displayWindowsOn = true;
   let displayClouds: CloudField | null = null;
   let displayShadow: ContactShadow | null = null;
   let displayRoadMesh: THREE.Mesh | null = null;
@@ -809,9 +837,13 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
       roadsData.filter((road) => !isBridgeRoad(road)).map((road) => road.path),
       heightAt,
       [
-        { width: 26, yOffset: 0.9, color: [casing.r, casing.g, casing.b] },
-        { width: 14, yOffset: 1.15, color: [core.r, core.g, core.b] },
+        // 奶油描边做成空心轮廓：核心下方不再压着整条描边，坡地 / 路口不会被奶油色穿透
+        { width: 26, innerWidth: 14.2, yOffset: 1.5, color: [casing.r, casing.g, casing.b] },
+        // 核心比内空宽 0.4m，盖住描边内缘；道路网格不写深度，核心最后绘制必定盖住描边
+        { width: 14.6, yOffset: 2.1, color: [core.r, core.g, core.b] },
       ],
+      // 起伏路段自适应细分，贴合地形三角面；平路保持整段，控制三角形预算
+      { maxSubdivisions: 3, heightToleranceMeters: 0.4 },
     );
     if (data.triangles === 0) return;
 
@@ -828,6 +860,11 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
         polygonOffset: true,
         polygonOffsetFactor: -2,
         polygonOffsetUnits: -2,
+        // 与地形一样进透明队列（renderOrder 1 在地形 / 公园之后）：
+        // 先画所有描边、再画所有核心，路口处核心稳定盖住描边；
+        // 不写深度，建筑仍能正常遮挡道路（建筑先绘制并写入深度）
+        transparent: true,
+        depthWrite: false,
       });
       // 道路带同样吃地面 AO：楼脚 / 树荫下的路面轻微压暗，避免路比地面更亮
       displayRoadMaterial.onBeforeCompile = (shader) => {
@@ -971,14 +1008,15 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
       waterMaterial.uniforms.uFoamColor.value.set(displayActive ? DISPLAY.foam : PALETTE.foam);
     }
     parkMaterial.color.set(displayActive ? DISPLAY.park : PALETTE.park);
+    // 标准模式的红环是交互标记，不属于展示插画的一部分；推近后会变成巨大的红色圆环
+    if (poiRing) poiRing.visible = !displayActive;
 
-    // 展示模式：压低方向光、抬高环境光、关闭方向光阴影，避免硬投影
+    // 展示模式：压低方向光、抬高环境光；方向光阴影只在推近后按距离接回
     sun.intensity = displayActive ? DISPLAY.sunIntensity : LIGHTING.sunIntensity;
     hemi.intensity = displayActive ? DISPLAY.hemiIntensity : LIGHTING.hemiIntensity;
     hemi.color.set(displayActive ? DISPLAY.hemiSky : LIGHTING.hemiSky);
     hemi.groundColor.set(displayActive ? DISPLAY.hemiGround : LIGHTING.hemiGround);
-    if (displayActive) sun.castShadow = false;
-    else if (currentProfile) sun.castShadow = currentProfile.shadowEnabled;
+    applyDisplayShadowState();
 
     updateAOStrength();
   }
@@ -1821,20 +1859,22 @@ ${FACADE_AO_GLSL}`,
     currentProfile = profile;
     renderer.setPixelRatio(resolveDpr(profile.tier, globalThis.devicePixelRatio));
 
-    sun.castShadow = profile.shadowEnabled && !displayActive;
+    // 阴影按距离开关：全景保持展示模式的「无方向光阴影」，近景自动接回 PCFSoft
+    applyDisplayShadowState();
     setShadowMapSize(profile.shadowMapSize);
     sun.shadow.radius = profile.shadowRadius;
 
-    // 窗格：high/mid 用程序化窗格，low 退化成顶点色 + 单层暗窗带（不重编译 shader）；
-    // 展示模式统一关窗格，让建筑回到低对比的米白体块
-    const windowsEnabled = profile.tier !== 'low' && !displayActive;
+    // 窗格：high/mid 用程序化窗格，low 退化成顶点色 + 单层暗窗带（不重编译 shader）。
+    // 展示模式也保留窗格：shader 内按相机距离 700–1700m 淡出，全景看不出差别，推近自动出现。
+    const windowsEnabled = profile.tier !== 'low';
+    displayWindowsOn = windowsEnabled;
     for (const uniforms of facadeUniforms) {
       uniforms.uWindowsEnabled.value = windowsEnabled ? 1 : 0;
     }
     if (waterMaterial) {
-      // 展示模式按全览距离简化水面：关掉高频法线扰动，避免远距离摩尔纹
+      // 展示模式按 zoom 相位连续简化水面：全景关闭高频法线扰动，近景恢复细节
       waterMaterial.uniforms.uSimplify.value =
-        profile.tier === 'low' || displayActive ? 1 : 0;
+        profile.tier === 'low' ? 1 : displayActive ? 1 - displayDetailValue : 0;
     }
 
     applyInstanceLimit();
@@ -2021,6 +2061,73 @@ ${FACADE_AO_GLSL}`,
     };
   }
 
+  /** 方向光阴影开关：全景只保留板下接触阴影，近景按距离接回方向光阴影 */
+  function applyDisplayShadowState(): void {
+    const shadowEnabled = currentProfile?.shadowEnabled === true;
+    const wanted = shadowEnabled && (!displayActive || displayShadowOn);
+    if (sun.castShadow === wanted) return;
+    sun.castShadow = wanted;
+    renderer.shadowMap.needsUpdate = true;
+  }
+
+  /**
+   * 缩放时抬升构图目标：全景目标在板下 600m（为了让 4.5km 沙盘垂直居中），
+   * 推近后必须把目标抬到地表，否则 500m 机位会看向地下。
+   */
+  function displayTargetYAt(distance: number): number {
+    if (!displayBase) return controls.target.y;
+    const lift = displayTargetLift(displayBase.distance, distance);
+    return displayBase.panoramaTargetY + (displayBase.surfaceY - displayBase.panoramaTargetY) * lift;
+  }
+
+  /** 相机与目标同时平移，保持视线方向不变，只改变构图中心 */
+  function syncDisplayTarget(distance: number): void {
+    if (!displayBase) return;
+    const dy = displayTargetYAt(distance) - controls.target.y;
+    if (Math.abs(dy) < 1e-4) return;
+    controls.target.y += dy;
+    camera.position.y += dy;
+  }
+
+  /**
+   * 每帧推进展示缩放：目标点抬升 → 近景相位 → 云淡出 / 阴影 / 水面 / 建筑 LOD 半径。
+   * 全部按连续相位驱动，缩放过程没有离散跳变。
+   */
+  function updateDisplayZoom(): void {
+    if (!displayActive) return;
+    const distance = camera.position.distanceTo(controls.target);
+    displayDistance = distance;
+    syncDisplayTarget(distance);
+    const detail = displayDetail(distance);
+    displayDetailValue = detail;
+
+    // 近景微调光照：方向光增强、环境光降低，阴影 / 体块在特写下可读；全景 detail=0 完全不变
+    sun.intensity =
+      DISPLAY.sunIntensity +
+      (DISPLAY_ZOOM.sunIntensityCloseup - DISPLAY.sunIntensity) * detail;
+    hemi.intensity =
+      DISPLAY.hemiIntensity +
+      (DISPLAY_ZOOM.hemiIntensityCloseup - DISPLAY.hemiIntensity) * detail;
+
+    displayClouds?.setZoomFade(displayCloudFade(detail));
+
+    // 阴影带 15% 滞回，避免停在阈值上反复开关
+    const wantShadow = displayShadowOn
+      ? distance < DISPLAY_ZOOM.shadowStartMeters * 1.15
+      : distance < DISPLAY_ZOOM.shadowStartMeters;
+    if (wantShadow !== displayShadowOn) {
+      displayShadowOn = wantShadow;
+      applyDisplayShadowState();
+    }
+
+    if (waterMaterial) {
+      waterMaterial.uniforms.uSimplify.value = 1 - detail;
+    }
+    // 近景把阴影相机放大到 900m：1600m 处开始投影时，画面四角仍在阴影覆盖内
+    applyShadowRadius(distance < 2000 ? 900 : WORLD_RADIUS_METERS);
+    buildingLod?.setNearDistanceMeters(displayBuildingNearRadius(distance));
+  }
+
   /** 清掉 OrbitControls 的阻尼残量：切模式时避免相机继续漂移几帧 */
   function clearOrbitDamping(): void {
     const damping = controls.enableDamping;
@@ -2033,15 +2140,25 @@ ${FACADE_AO_GLSL}`,
   function applyDisplayPose(): void {
     const pose = displayPose(displayFitInput());
     displayDistance = pose.distance;
+    displayBase = {
+      distance: pose.distance,
+      panoramaTargetY: pose.targetY,
+      // 近景目标点落在地表（略高于地面，让建筑体块更居中）
+      surfaceY: heightAt(0, 0) + 20,
+    };
+    displayDetailValue = displayDetail(pose.distance);
+    displayShadowOn = false;
+    applyShadowRadius(WORLD_RADIUS_METERS);
     camera.fov = pose.fovDeg;
     camera.near = 1;
     camera.far = Math.max(DISPLAY_VIEW.farPlane, pose.distance * 2.5);
     camera.updateProjectionMatrix();
 
+    const limits = displayDistanceLimits(pose.distance);
     controls.target.set(pose.targetX, pose.targetY, pose.targetZ);
     camera.position.set(pose.x, pose.y, pose.z);
-    controls.minDistance = pose.distance * DISPLAY_VIEW.minDistanceFactor;
-    controls.maxDistance = pose.distance * DISPLAY_VIEW.maxDistanceFactor;
+    controls.minDistance = limits.min;
+    controls.maxDistance = limits.max;
     // 俯角 32–52° 对应极角 38–58°：既能小幅旋转，也不会转到板下
     controls.minPolarAngle = ((90 - DISPLAY_VIEW.maxDepressionDeg) * Math.PI) / 180;
     controls.maxPolarAngle = ((90 - DISPLAY_VIEW.minDepressionDeg) * Math.PI) / 180;
@@ -2052,6 +2169,39 @@ ${FACADE_AO_GLSL}`,
       maxDistance: controls.maxDistance,
       clearance: 40,
     });
+    applyDisplayShadowState();
+    displayClouds?.setZoomFade(displayCloudFade(displayDetailValue));
+    buildingLod?.setNearDistanceMeters(displayBuildingNearRadius(pose.distance));
+    if (waterMaterial && currentProfile) {
+      waterMaterial.uniforms.uSimplify.value =
+        currentProfile.tier === 'low' ? 1 : 1 - displayDetailValue;
+    }
+  }
+
+  /**
+   * 展示模式沿当前视线推拉到指定距离（QA / 录屏 / 截图用）。
+   * 距离夹在 [500m, 默认机位×1.24]，目标点按距离抬升，构图与滚轮缩放完全一致。
+   */
+  function setDisplayDistance(distance: number): number {
+    if (!displayActive) return camera.position.distanceTo(controls.target);
+    const limits = displayDistanceLimits(displayBase?.distance ?? displayDistance);
+    const target = Number.isFinite(distance) ? distance : displayDistance;
+    const clamped = Math.min(limits.max, Math.max(limits.min, target));
+    const direction = camera.position.clone().sub(controls.target).normalize();
+    const targetY = displayTargetYAt(clamped);
+    controls.target.set(0, targetY, 0);
+    camera.position.copy(controls.target).addScaledVector(direction, clamped);
+    controls.minDistance = limits.min;
+    controls.maxDistance = limits.max;
+    clearOrbitDamping();
+    lastClamp = applyCameraConstraints(camera.position, controls.target, heightAt, {
+      skipHorizontal: true,
+      minDistance: limits.min,
+      maxDistance: limits.max,
+      clearance: 40,
+    });
+    updateDisplayZoom();
+    return camera.position.distanceTo(controls.target);
   }
 
   function disposeDisplayExtras(): void {
@@ -2084,6 +2234,10 @@ ${FACADE_AO_GLSL}`,
       };
       displayActive = true;
       controls.enablePan = false;
+      // 每次进入都从全景相位开始，避免沿用上次近景的云 / 阴影状态
+      displayDetailValue = 0;
+      displayShadowOn = false;
+      displayBase = null;
       applyDisplayLook();
       if (currentProfile) applyQuality(currentProfile);
       rebuildAllLayers();
@@ -2094,6 +2248,7 @@ ${FACADE_AO_GLSL}`,
         scene.add(displayClouds.mesh);
         displayClouds.update(performance.now() * 0.001, camera);
       }
+      displayClouds.setZoomFade(displayCloudFade(displayDetailValue));
       if (!displayShadow) {
         displayShadow = createContactShadow({
           size: DIORAMA.outerHalfExtent * 3.4,
@@ -2105,9 +2260,15 @@ ${FACADE_AO_GLSL}`,
       markShadowDirty();
     } else {
       displayActive = false;
+      displayDetailValue = 0;
+      displayShadowOn = false;
+      displayBase = null;
+      applyShadowRadius(WORLD_RADIUS_METERS);
+      if (currentProfile) applyQuality(currentProfile);
+      // 退出展示后建筑 LOD 回到标准模式的 500m 近档半径
+      buildingLod?.setNearDistanceMeters(BUILDING_LOD.nearDistanceMeters);
       disposeDisplayExtras();
       applyDisplayLook();
-      if (currentProfile) applyQuality(currentProfile);
       rebuildAllLayers();
 
       const saved = displaySaved;
@@ -2137,11 +2298,15 @@ ${FACADE_AO_GLSL}`,
     return {
       active: displayActive,
       clouds: displayClouds?.count ?? 0,
+      cloudOpacity: displayClouds?.opacity ?? 0,
       contactShadow: displayShadow !== null,
       fov: camera.fov,
       distance: displayDistance,
       minDistance: controls.minDistance,
       maxDistance: controls.maxDistance,
+      detail: displayDetailValue,
+      windows: displayWindowsOn,
+      shadows: sun.castShadow,
       roadTriangles: displayRoadTriangles,
     };
   }
@@ -2219,6 +2384,21 @@ ${FACADE_AO_GLSL}`,
   );
   const sunOffset = SUN_DIRECTION.clone().multiplyScalar(SUN_DISTANCE);
 
+  /** 近景阴影覆盖半径：展示模式推近后放大到 900m，避免画面边缘出现无阴影分界 */
+  let shadowRadius = WORLD_RADIUS_METERS;
+
+  function applyShadowRadius(radius: number): void {
+    if (Math.abs(shadowRadius - radius) < 1e-3) return;
+    shadowRadius = radius;
+    const shadowCamera = sun.shadow.camera;
+    shadowCamera.left = -radius;
+    shadowCamera.right = radius;
+    shadowCamera.top = radius;
+    shadowCamera.bottom = -radius;
+    shadowCamera.updateProjectionMatrix();
+    renderer.shadowMap.needsUpdate = true;
+  }
+
   /** 几何 / 档位变化时手动标脏（阴影不再每帧重绘） */
   function markShadowDirty(): void {
     renderer.shadowMap.needsUpdate = true;
@@ -2229,7 +2409,7 @@ ${FACADE_AO_GLSL}`,
    * 避免每帧亚 texel 漂移导致的阴影边缘蠕动（shimmer）。
    */
   function updateShadowCamera(): void {
-    const texel = (2 * WORLD_RADIUS_METERS) / Math.max(1, sun.shadow.mapSize.x);
+    const texel = (2 * shadowRadius) / Math.max(1, sun.shadow.mapSize.x);
     const snapped = snapShadowCenter(controls.target, SUN_DIRECTION, texel);
     shadowCenter.set(snapped.x, snapped.y, snapped.z);
     sun.target.position.copy(shadowCenter);
@@ -2252,6 +2432,7 @@ ${FACADE_AO_GLSL}`,
       controls.update();
       stepFocus();
     }
+    if (displayActive) updateDisplayZoom();
     lastClamp = displayActive
       ? applyCameraConstraints(camera.position, controls.target, heightAt, {
           skipHorizontal: true,
@@ -2263,13 +2444,17 @@ ${FACADE_AO_GLSL}`,
     updateBuildingLod();
     if (roadNameLayer) {
       const cameraState = getCameraState();
-      roadNameLayer.update({
-        width: cameraState.width,
-        height: cameraState.height,
-        pixelsPerMeter: cameraState.pixelsPerMeter,
-        cameraEast: cameraState.x,
-        cameraNorth: -cameraState.z,
-      });
+      roadNameLayer.update(
+        {
+          width: cameraState.width,
+          height: cameraState.height,
+          pixelsPerMeter: cameraState.pixelsPerMeter,
+          cameraEast: cameraState.x,
+          cameraNorth: -cameraState.z,
+        },
+        // 展示模式推近时贴地路名同步淡出，避免 30m 字高在近景糊满屏幕
+        displayActive ? displayLabelFade(displayDetailValue) : 1,
+      );
     }
     updateShadowCamera();
     if (terrainLod) terrainStats = terrainLod.update(camera.position);
@@ -2388,6 +2573,7 @@ ${FACADE_AO_GLSL}`,
     resetView,
     setView,
     setDisplayMode,
+    setDisplayDistance,
     getDisplayState,
     getCameraState,
     projectToScreen,

@@ -246,6 +246,8 @@ export class DisplayLabelLayer {
   private specs: readonly DisplayLabelSpec[] = [];
   private visibleCount = 0;
   private hidden = false;
+  /** 展示缩放的全局淡出系数（1 = 全景，0 = 近景完全让位给建筑） */
+  private zoomFade = 1;
 
   constructor(options: DisplayLabelLayerOptions) {
     this.root = options.root;
@@ -298,6 +300,19 @@ export class DisplayLabelLayer {
     return !this.hidden;
   }
 
+  /**
+   * 展示缩放淡出：全景为 1，推近时按距离收敛到 0。
+   * 量化到 1/64，避免每帧都写 DOM 样式。
+   */
+  setZoomFade(fade: number): void {
+    const clamped = Number.isFinite(fade) ? Math.min(1, Math.max(0, fade)) : 0;
+    this.zoomFade = Math.round(clamped * 64) / 64;
+  }
+
+  getZoomFade(): number {
+    return this.zoomFade;
+  }
+
   getSpecs(): readonly DisplayLabelSpec[] {
     return this.specs;
   }
@@ -311,6 +326,11 @@ export class DisplayLabelLayer {
 
   update(viewport: DisplayLabelViewport): void {
     if (this.hidden) return;
+    if (this.zoomFade <= 0) {
+      for (const spec of this.specs) this.setOpacity(spec.id, 0);
+      this.visibleCount = 0;
+      return;
+    }
     const placed: { x: number; y: number; width: number; height: number }[] = [];
     const margin = 120;
     let visible = 0;
@@ -367,7 +387,7 @@ export class DisplayLabelLayer {
       }
       placed.push(rect);
       el.style.transform = `translate3d(${point.x.toFixed(1)}px, ${point.y.toFixed(1)}px, 0)`;
-      this.setOpacity(spec.id, 1);
+      this.setOpacity(spec.id, this.zoomFade);
       visible += 1;
     }
 

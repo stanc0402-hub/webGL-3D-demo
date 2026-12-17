@@ -163,7 +163,7 @@ export class CloudField {
       map: this.texture,
       transparent: true,
       depthWrite: false,
-      opacity: 0.95,
+      opacity: CLOUD_OPACITY,
       side: THREE.DoubleSide,
       toneMapped: false,
       color: 0xffffff,
@@ -187,8 +187,24 @@ export class CloudField {
     return this.placements.length;
   }
 
+  /** 当前云层不透明度（0 = 已完全淡出，便于 HUD / 冒烟断言） */
+  get opacity(): number {
+    return this.material.opacity;
+  }
+
+  /**
+   * 按展示缩放相位淡出：全景 1 → 近景 0。
+   * 云层在板外缘 2.6–3.9km 处，推近后仍可能飘进画面，淡出后不再遮挡建筑。
+   */
+  setZoomFade(fade: number): void {
+    const clamped = Number.isFinite(fade) ? Math.min(1, Math.max(0, fade)) : 0;
+    this.material.opacity = CLOUD_OPACITY * clamped;
+    this.mesh.visible = clamped > 0.01;
+  }
+
   /** 每帧：位置漂移 + 朝向相机（billboard） */
   update(timeSec: number, camera: THREE.Camera): void {
+    if (!this.mesh.visible) return;
     this.placements.forEach((placement, index) => {
       const position = cloudPositionAt(placement, timeSec);
       this.dummy.position.set(position.x, position.y, position.z);
@@ -210,3 +226,6 @@ export class CloudField {
 
 /** 展示模式云朵色（供材质 / 测试引用） */
 export const CLOUD_COLOR = DISPLAY.cloud;
+
+/** 全景时云层基础不透明度 */
+export const CLOUD_OPACITY = 0.95;

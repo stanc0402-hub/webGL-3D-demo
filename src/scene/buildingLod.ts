@@ -119,22 +119,30 @@ export function createBuildingLodTiles(): BuildingLodTile[] {
  * 带滞回的层级判定。
  * - 当前是近档：只有距离超过 560m 才退回远档；
  * - 当前是远档：只有距离小于 500m 才升级到近档。
+ * `nearDistanceMeters` 可由展示模式按视距放大（近景需要更大范围走近档）。
  */
 export function resolveBuildingLevel(
   distance: number,
   current: BuildingLevel,
+  nearDistanceMeters: number = BUILDING_LOD.nearDistanceMeters,
 ): BuildingLevel {
   if (!Number.isFinite(distance)) return 'far';
+  const near = Math.max(1, nearDistanceMeters);
+  const exit = near * (1 + BUILDING_LOD.hysteresisRatio);
   if (current === 'near') {
-    return distance > BUILDING_NEAR_EXIT_M ? 'far' : 'near';
+    return distance > exit ? 'far' : 'near';
   }
-  return distance < BUILDING_LOD.nearDistanceMeters ? 'near' : 'far';
+  return distance < near ? 'near' : 'far';
 }
 
-/** 近档不透明度：≤410m 为 1，≥560m 为 0，中间线性过渡 */
-export function buildingNearAlpha(distance: number): number {
+/** 近档不透明度：≤410m 为 1，≥560m 为 0，中间线性过渡；随近档半径同步平移 */
+export function buildingNearAlpha(
+  distance: number,
+  nearDistanceMeters: number = BUILDING_LOD.nearDistanceMeters,
+): number {
   if (!Number.isFinite(distance)) return 0;
-  return clamp01((BUILDING_NEAR_EXIT_M - distance) / BUILDING_LOD.fadeMeters);
+  const exit = Math.max(1, nearDistanceMeters) * (1 + BUILDING_LOD.hysteresisRatio);
+  return clamp01((exit - distance) / BUILDING_LOD.fadeMeters);
 }
 
 /** alpha 量化（默认 64 档），让逐帧顶点上传只发生在跨越档位时 */
@@ -226,6 +234,8 @@ export class BuildingLod {
   private readonly alphaSlots: number[] = [];
   private nearTileCount = 0;
   private farTileCount = 0;
+  /** 近档半径（米），展示模式近景会按视距放大 */
+  private nearDistanceMeters: number = BUILDING_LOD.nearDistanceMeters;
 
   constructor(tiles: readonly BuildingLodTile[], costs: BuildingLodCosts = {}) {
     const slotCount = BUILDING_LOD.tilesPerSide * BUILDING_LOD.tilesPerSide;
@@ -258,6 +268,19 @@ export class BuildingLod {
   /** 关闭建筑 LOD：全部瓦片锁近档（?lod=0 对照用） */
   setEnabled(enabled: boolean): void {
     this.enabledFlag = enabled;
+  }
+
+  /**
+   * 调整近档半径（默认 500m）。展示模式推近时按 1.5× 视距放大，
+   * 让画面内（近景约 370m 宽）全部落在近档，避免近 / 远档叠影。
+   */
+  setNearDistanceMeters(meters: number): void {
+    if (!Number.isFinite(meters)) return;
+    this.nearDistanceMeters = Math.max(1, meters);
+  }
+
+  get nearDistance(): number {
+    return this.nearDistanceMeters;
   }
 
   getActiveNear(): readonly number[] {
@@ -305,9 +328,11 @@ export class BuildingLod {
       );
       state.distance = distance;
       state.level = this.enabledFlag
-        ? resolveBuildingLevel(distance, state.level)
+        ? resolveBuildingLevel(distance, state.level, this.nearDistanceMeters)
         : 'near';
-      const target = this.enabledFlag ? quantizeBuildingAlpha(buildingNearAlpha(distance)) : 1;
+      const target = this.enabledFlag
+        ? quantizeBuildingAlpha(buildingNearAlpha(distance, this.nearDistanceMeters))
+        : 1;
       state.targetAlpha = target;
 
       const wantNear = target > BUILDING_LOD.minAlpha;
