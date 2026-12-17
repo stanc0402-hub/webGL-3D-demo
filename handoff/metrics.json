@@ -1,0 +1,71 @@
+{
+  "task": "m3 烘焙 AO（展示模式）",
+  "baseCommit": "08ce7a9",
+  "commit": "2e4d0d8",
+  "patch": "handoff/m3-ao.patch",
+  "ao": {
+    "format": "AOB1（32B 头 + 逐栋立面 u8 + 256² 地面天空可见度 u8）",
+    "gridSize": 256,
+    "cellMeters": 15.625,
+    "bakeCommand": "node scripts/bake-ao.mjs --city all",
+    "bake": {
+      "zhuzhou": {
+        "bytes": 67368,
+        "totalMs": 129.8,
+        "rasterMs": 10.9,
+        "scanMs": 84.8,
+        "buildingMs": 4.6,
+        "buildingCells": 5699,
+        "parkCells": 5647
+      },
+      "changsha": {
+        "bytes": 71132,
+        "totalMs": 81.1,
+        "rasterMs": 9.8,
+        "scanMs": 57.8,
+        "buildingMs": 1.9,
+        "buildingCells": 16082,
+        "parkCells": 1239
+      }
+    }
+  },
+  "assets": {
+    "zhuzhou": { "beforeBytes": 289052, "afterBytes": 356420, "deltaBytes": 67368 },
+    "changsha": { "beforeBytes": 938557, "afterBytes": 1009689, "deltaBytes": 71132 }
+  },
+  "displayMode": {
+    "viewport": "1440x900",
+    "tier": "high",
+    "renderer": "SwiftShader / Chromium",
+    "url": "?view=display&city=<city>&quality=high",
+    "zhuzhou": {
+      "before": { "drawCalls": 21, "triangles": 61623 },
+      "after": { "drawCalls": 21, "triangles": 61623 },
+      "aoStrength": 0.8,
+      "cameraDistance": 12068.17
+    },
+    "changsha": {
+      "before": { "drawCalls": 20, "triangles": 110839 },
+      "after": { "drawCalls": 20, "triangles": 110839 },
+      "aoStrength": 0.8,
+      "cameraDistance": 12083.67
+    },
+    "pixelDiffBeforeAfter": {
+      "zhuzhou": { "psnrDb": 41.52, "meanAbsDiffY": 0.7008 },
+      "changsha": { "psnrDb": 39.26, "meanAbsDiffY": 0.7179 },
+      "zhuzhouAODisabledControl": { "psnrDb": 48.49, "meanAbsDiffY": 0.0773 }
+    }
+  },
+  "screenshots": [
+    "handoff/screenshots/zhuzhou-before.png",
+    "handoff/screenshots/zhuzhou-after.png",
+    "handoff/screenshots/changsha-before.png",
+    "handoff/screenshots/changsha-after.png",
+    "handoff/screenshots/zhuzhou-after-ao0.png"
+  ],
+  "tests": {
+    "vitest": 289,
+    "playwright": 12,
+    "typecheck": "pass"
+  }
+}

@@ -1,0 +1,51 @@
+{
+  "url": "http://127.0.0.1:5175/?view=display&city=zhuzhou&quality=high",
+  "errors": [],
+  "report": {
+    "drawCalls": 21,
+    "triangles": 61623,
+    "camera": {
+      "x": -4484.200740549827,
+      "y": 7480.418137766861,
+      "z": 7766.863513970289,
+      "targetX": 0,
+      "targetY": -594.7668267020102,
+      "targetZ": 0,
+      "distance": 12068.174565218,
+      "pixelsPerMeter": 0.161512756788057,
+      "clamped": false,
+      "raisedFromTerrain": false
+    },
+    "display": {
+      "active": true,
+      "clouds": 10,
+      "contactShadow": true,
+      "fov": 26,
+      "distance": 12068.174565218,
+      "minDistance": 9171.81266956568,
+      "maxDistance": 14964.53646087032,
+      "roadTriangles": 5600,
+      "labels": {
+        "total": 14,
+        "visible": 13,
+        "landmark": 1,
+        "park": 9,
+        "bridge": 2,
+        "plaza": 0,
+        "water": 1
+      },
+      "lastSwitchMs": 11
+    },
+    "ao": {
+      "enabled": true,
+      "available": true,
+      "strength": 0.8,
+      "buildings": 1800,
+      "gridSize": 256,
+      "bytes": 67368,
+      "applied": true
+    },
+    "city": "zhuzhou",
+    "renderedBuildings": 1800
+  }
+}

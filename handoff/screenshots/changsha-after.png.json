@@ -1,0 +1,51 @@
+{
+  "url": "http://127.0.0.1:5175/?view=display&city=changsha&quality=high",
+  "errors": [],
+  "report": {
+    "drawCalls": 20,
+    "triangles": 110839,
+    "camera": {
+      "x": -4489.95990443558,
+      "y": 7497.118501196007,
+      "z": 7776.838678429529,
+      "targetX": 0,
+      "targetY": -588.4376121818771,
+      "targetZ": 0,
+      "distance": 12083.674004057673,
+      "pixelsPerMeter": 0.16130558824851982,
+      "clamped": false,
+      "raisedFromTerrain": false
+    },
+    "display": {
+      "active": true,
+      "clouds": 10,
+      "contactShadow": true,
+      "fov": 26,
+      "distance": 12083.674004057673,
+      "minDistance": 9183.59224308383,
+      "maxDistance": 14983.755765031516,
+      "roadTriangles": 19276,
+      "labels": {
+        "total": 14,
+        "visible": 13,
+        "landmark": 5,
+        "park": 0,
+        "bridge": 3,
+        "plaza": 2,
+        "water": 3
+      },
+      "lastSwitchMs": 15
+    },
+    "ao": {
+      "enabled": true,
+      "available": true,
+      "strength": 0.8,
+      "buildings": 5564,
+      "gridSize": 256,
+      "bytes": 71132,
+      "applied": true
+    },
+    "city": "changsha",
+    "renderedBuildings": 5564
+  }
+}
