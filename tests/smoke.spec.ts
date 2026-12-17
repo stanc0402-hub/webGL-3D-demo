@@ -1065,3 +1065,333 @@ test('M2 多城市：切到长沙再切回株洲，≤1s 且无残留', async ({
   expect(search).toContain('city=zhuzhou');
   expect(consoleErrors).toEqual([]);
 });
+
+test('M2 展示模式：两城进出、切城保持、云 / 标签 / 相机恢复', async ({ page }) => {
+  const consoleErrors: string[] = [];
+  page.on('console', (message) => {
+    if (message.type() === 'error') consoleErrors.push(message.text());
+  });
+  page.on('pageerror', (error) => consoleErrors.push(`pageerror: ${error.message}`));
+
+  // 1) URL 进入展示模式（与 ?city= 兼容）
+  await page.goto('/?view=display&city=zhuzhou&quality=high');
+  await page.waitForFunction(() => window.__PERF_API__?.ready === true, undefined, {
+    timeout: 120_000,
+  });
+  await page.waitForTimeout(900);
+
+  const zh = await page.evaluate(() => window.__PERF_API__!.getReport());
+  console.log('[smoke] 展示模式 株洲', {
+    display: zh.display,
+    drawCalls: zh.drawCalls,
+    triangles: zh.triangles,
+    camera: zh.camera,
+  });
+
+  expect(zh.display.active).toBe(true);
+  expect(zh.display.clouds).toBeGreaterThanOrEqual(8);
+  expect(zh.display.clouds).toBeLessThanOrEqual(12);
+  expect(zh.display.contactShadow).toBe(true);
+  expect(zh.display.fov).toBeGreaterThanOrEqual(22);
+  expect(zh.display.fov).toBeLessThanOrEqual(28);
+  // 近正交机位：距离远大于标准模式，且被夹在展示缩放区间内
+  expect(zh.camera.distance).toBeGreaterThan(3000);
+  expect(zh.camera.distance).toBeGreaterThanOrEqual(zh.display.minDistance);
+  expect(zh.camera.distance).toBeLessThanOrEqual(zh.display.maxDistance);
+  expect(zh.camera.y).toBeGreaterThan(0);
+  expect(zh.drawCalls).toBeLessThanOrEqual(30);
+  expect(zh.city.id).toBe('zhuzhou');
+
+  // 展示标签：10–14 个，圆形图标都是内联 SVG，不出现道路 kind
+  expect(zh.display.labels.total).toBeGreaterThanOrEqual(10);
+  expect(zh.display.labels.total).toBeLessThanOrEqual(14);
+  expect(zh.display.labels.visible).toBeGreaterThanOrEqual(10);
+  const zhLabelKinds = await page.evaluate(() =>
+    [...document.querySelectorAll('#display-labels .display-label')].map((el) => ({
+      kind: (el as HTMLElement).dataset.kind,
+      hasIcon: Boolean(el.querySelector('.display-label__icon svg')),
+    })),
+  );
+  expect(zhLabelKinds.length).toBe(zh.display.labels.total);
+  expect(zhLabelKinds.every((item) => item.hasIcon)).toBe(true);
+  expect(zhLabelKinds.every((item) => item.kind !== 'road')).toBe(true);
+  expect(zhLabelKinds.map((item) => item.kind)).toContain('water');
+
+  // 常驻性能 HUD / 档位 / 城市切换全部隐藏，只留标题、退出与不显眼的城市切换
+  await expect(page.locator('#hud')).toBeHidden();
+  await expect(page.locator('#display-ui')).toBeVisible();
+  expect(await page.locator('#display-title-zh').textContent()).toBe('株洲');
+  expect(await page.locator('#display-title-en').textContent()).toBe('Zhuzhou');
+  await expect(page.locator('#display-exit')).toBeVisible();
+  await expect(page.locator('#display-city-select')).toBeVisible();
+  expect(new URL(page.url()).searchParams.get('view')).toBe('display');
+  await page.screenshot({ path: resolve(OUT_DIR, 'm2-display-zhuzhou.png') });
+
+  // 小幅旋转 / 缩放夹紧：滚轮到极限也不越界，拖拽不会转到板下
+  await page.mouse.move(720, 450);
+  for (let i = 0; i < 10; i += 1) await page.mouse.wheel(0, 400);
+  await page.waitForTimeout(300);
+  const zoomOut = await page.evaluate(() => window.__PERF_API__!.getReport());
+  expect(zoomOut.camera.distance).toBeLessThanOrEqual(zh.display.maxDistance + 2);
+  for (let i = 0; i < 14; i += 1) await page.mouse.wheel(0, -400);
+  await page.waitForTimeout(300);
+  const zoomIn = await page.evaluate(() => window.__PERF_API__!.getReport());
+  expect(zoomIn.camera.distance).toBeGreaterThanOrEqual(zh.display.minDistance - 2);
+
+  await page.mouse.move(720, 450);
+  await page.mouse.down();
+  await page.mouse.move(720, 80, { steps: 12 });
+  await page.mouse.up();
+  await page.waitForTimeout(400);
+  const rotated = await page.evaluate(() => window.__PERF_API__!.getReport());
+  expect(rotated.camera.y).toBeGreaterThan(0);
+  expect(rotated.display.active).toBe(true);
+
+  // 复位到展示机位，便于后续切城截图
+  await page.evaluate(() => window.__PERF_API__!.resetView());
+  await page.waitForTimeout(400);
+
+  // 2) 切城后仍保持展示模式，云数量不变、旧城标签不残留
+  const displaySwitchMs = await page.evaluate(() => window.__PERF_API__!.setCity('changsha'));
+  console.log('[smoke] 展示模式切城耗时', displaySwitchMs);
+  expect(displaySwitchMs).toBeLessThanOrEqual(1_000);
+  expect(zh.display.lastSwitchMs ?? 9999).toBeLessThanOrEqual(1_000);
+  await page.waitForFunction(
+    () => window.__PERF_API__!.getReport().city.id === 'changsha',
+    undefined,
+    { timeout: 60_000 },
+  );
+  await page.waitForTimeout(900);
+
+  const cs = await page.evaluate(() => window.__PERF_API__!.getReport());
+  console.log('[smoke] 展示模式 长沙', {
+    display: cs.display,
+    drawCalls: cs.drawCalls,
+    triangles: cs.triangles,
+    camera: cs.camera,
+  });
+
+  expect(cs.display.active).toBe(true);
+  expect(cs.display.clouds).toBe(zh.display.clouds);
+  expect(cs.display.contactShadow).toBe(true);
+  expect(cs.drawCalls).toBeLessThanOrEqual(30);
+  expect(cs.display.labels.total).toBeGreaterThanOrEqual(10);
+  expect(cs.display.labels.total).toBeLessThanOrEqual(14);
+  expect(cs.display.labels.visible).toBeGreaterThanOrEqual(10);
+  const kinds = cs.display.labels;
+  expect(kinds.plaza + kinds.water + kinds.park + kinds.bridge + kinds.landmark).toBeGreaterThan(0);
+  expect(await page.locator('#display-title-zh').textContent()).toBe('长沙');
+  expect(await page.locator('#display-title-en').textContent()).toBe('Changsha');
+  expect(await page.locator('#display-city-select').inputValue()).toBe('changsha');
+  expect(await page.locator('#display-labels [data-label-id="park-1"]').count()).toBe(0);
+  expect(await page.locator('#display-labels .display-label').count()).toBe(cs.display.labels.total);
+  // 切城后镜头仍装满整块 4.5km 沙盘
+  expect(cs.camera.distance).toBeGreaterThan(3000);
+  expect(cs.camera.distance).toBeLessThanOrEqual(cs.display.maxDistance);
+  await page.screenshot({ path: resolve(OUT_DIR, 'm2-display-changsha.png') });
+
+  // 3) 退出：HUD / 标签 / FOV / URL 全部恢复
+  await page.locator('#display-exit').click();
+  await page.waitForTimeout(700);
+  const exited = await page.evaluate(() => window.__PERF_API__!.getReport());
+  expect(exited.display.active).toBe(false);
+  expect(exited.display.clouds).toBe(0);
+  expect(exited.display.contactShadow).toBe(false);
+  expect(exited.display.fov).toBe(55);
+  expect(exited.labels.enabled).toBe(true);
+  await expect(page.locator('#hud')).toBeVisible();
+  await expect(page.locator('#display-ui')).toBeHidden();
+  expect(new URL(page.url()).searchParams.has('view')).toBe(false);
+  // 相机回到标准初始机位
+  expect(exited.camera.x).toBeCloseTo(620, 0);
+  expect(exited.camera.y).toBeCloseTo(515, 0);
+  expect(exited.camera.z).toBeCloseTo(760, 0);
+
+  // 4) HUD 按钮进入 / Esc 退出，来回切换无残留
+  await page.locator('#display-toggle').click();
+  await expect
+    .poll(() => page.evaluate(() => window.__PERF_API__!.isDisplayMode()), { timeout: 10_000 })
+    .toBe(true);
+  expect(new URL(page.url()).searchParams.get('view')).toBe('display');
+  await page.keyboard.press('Escape');
+  await expect
+    .poll(() => page.evaluate(() => window.__PERF_API__!.isDisplayMode()), { timeout: 10_000 })
+    .toBe(false);
+  const final = await page.evaluate(() => window.__PERF_API__!.getReport());
+  expect(final.display.clouds).toBe(0);
+  expect(final.display.fov).toBe(55);
+  await expect(page.locator('#hud')).toBeVisible();
+
+  expect(consoleErrors).toEqual([]);
+});
+
+test('M2 建筑 LOD：两城缩放切档、预算与过渡、展示模式远档', async ({ page }) => {
+  const consoleErrors: string[] = [];
+  page.on('console', (message) => {
+    if (message.type() === 'error') consoleErrors.push(message.text());
+  });
+  page.on('pageerror', (error) => consoleErrors.push(`pageerror: ${error.message}`));
+
+  await page.goto('/?quality=high');
+  await page.waitForFunction(() => window.__PERF_API__?.ready === true, undefined, {
+    timeout: 120000,
+  });
+  await page.waitForTimeout(1000);
+
+  const initial = await page.evaluate(() => window.__PERF_API__!.getReport());
+  console.log('[smoke] 建筑 LOD 初始', initial.lod.building, {
+    drawCalls: initial.drawCalls,
+    footprints: initial.footprints.triangles,
+  });
+  expect(initial.lod.building.enabled).toBe(true);
+  expect(initial.lod.building.activeNear).toBeGreaterThan(0);
+  expect(initial.lod.building.activeFar).toBeGreaterThan(0);
+  expect(initial.lod.building.nearTriangles).toBeGreaterThan(0);
+  expect(initial.lod.building.farTriangles).toBeGreaterThan(0);
+  expect(initial.lod.building.rebuildBytes).toBeLessThanOrEqual(1.5 * 1024 * 1024);
+  expect(initial.drawCalls).toBeLessThanOrEqual(30);
+
+  // 远档全览：OSM 全量 AABB（1000 三角形）明显少于近档 footprint（1789）
+  await page.evaluate(() => window.__PERF_API__!.setView(0, 0, 3000));
+  await page.waitForFunction(
+    () => window.__PERF_API__!.getReport().lod.building.activeFar >= 60,
+    undefined,
+    { timeout: 30000 },
+  );
+  await page.waitForTimeout(600);
+  const farZh = await page.evaluate(() => window.__PERF_API__!.getReport());
+  console.log('[smoke] 株洲远档', farZh.lod.building, {
+    drawCalls: farZh.drawCalls,
+    triangles: farZh.triangles,
+  });
+  expect(farZh.lod.building.level).toMatch(/far|mixed/);
+  expect(farZh.lod.building.farTriangles).toBeGreaterThan(0);
+  expect(farZh.lod.building.farTriangles).toBeLessThan(farZh.footprints.triangles);
+  expect(farZh.footprints.triangles).toBe(1789);
+  expect(farZh.drawCalls).toBeLessThanOrEqual(30);
+  await page.screenshot({ path: resolve(OUT_DIR, 'm0-lod-zhuzhou-far.png') });
+
+  // 同一视角关闭建筑 LOD（近档对照）：全部近档、远档网格不参与绘制
+  expect(await page.evaluate(() => window.__PERF_API__!.setBuildingLodEnabled(false))).toBe(false);
+  await page.waitForFunction(
+    () =>
+      window.__PERF_API__!.getReport().lod.building.activeNear === 64 &&
+      window.__PERF_API__!.getReport().lod.building.activeFar === 0,
+    undefined,
+    { timeout: 30000 },
+  );
+  const noLodZh = await page.evaluate(() => window.__PERF_API__!.getReport());
+  console.log('[smoke] 株洲关闭 LOD', noLodZh.lod.building, { drawCalls: noLodZh.drawCalls });
+  expect(noLodZh.lod.building.level).toBe('off');
+  expect(noLodZh.lod.building.farDrawCalls).toBe(0);
+  expect(noLodZh.lod.building.nearTriangles).toBe(noLodZh.footprints.triangles);
+  expect(noLodZh.drawCalls).toBeLessThanOrEqual(30);
+  await page.screenshot({ path: resolve(OUT_DIR, 'm0-lod-zhuzhou-far-nolod.png') });
+
+  // 恢复 LOD + 近档特写 + 连续缩放：切档帧 ≤33.3ms、单帧索引写入 ≤1.5MB
+  await page.evaluate(() => window.__PERF_API__!.setBuildingLodEnabled(true));
+  await page.evaluate(() => window.__PERF_API__!.setView(0, 0, 240));
+  await page.waitForTimeout(1200);
+  const nearZh = await page.evaluate(() => window.__PERF_API__!.getReport());
+  expect(nearZh.lod.building.activeNear).toBeGreaterThan(0);
+  expect(nearZh.lod.building.nearTriangles).toBeGreaterThan(0);
+  await page.screenshot({ path: resolve(OUT_DIR, 'm0-lod-zhuzhou-near.png') });
+
+  const sweep = await page.evaluate(async () => {
+    const api = window.__PERF_API__!;
+    const canvas = document.getElementById('scene-canvas')!;
+    let maxSwitch = 0;
+    let maxBytes = 0;
+    for (let i = 0; i < 10; i += 1) {
+      canvas.dispatchEvent(
+        new WheelEvent('wheel', {
+          deltaY: i < 5 ? -360 : 360,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+      const building = api.getReport().lod.building;
+      if (building.lastSwitchFrameMs !== null) maxSwitch = Math.max(maxSwitch, building.lastSwitchFrameMs);
+      maxBytes = Math.max(maxBytes, building.rebuildBytes);
+    }
+    return { maxSwitch, maxBytes };
+  });
+  console.log('[smoke] 株洲连续缩放切档', sweep);
+  expect(sweep.maxSwitch).toBeLessThanOrEqual(33.3);
+  expect(sweep.maxBytes).toBeLessThanOrEqual(1.5 * 1024 * 1024);
+
+  // 切长沙：远档 OSM 三角形显著低于近档（53870 vs 103895）
+  const switchMs = await page.evaluate(() => window.__PERF_API__!.setCity('changsha'));
+  expect(switchMs).toBeLessThanOrEqual(1000);
+  await page.waitForFunction(
+    () =>
+      window.__PERF_API__!.getReport().city.id === 'changsha' &&
+      window.__PERF_API__!.getReport().footprints.count === 5387,
+    undefined,
+    { timeout: 60000 },
+  );
+  await page.evaluate(() => window.__PERF_API__!.setView(0, 0, 3000));
+  await page.waitForFunction(
+    () => window.__PERF_API__!.getReport().lod.building.activeFar >= 60,
+    undefined,
+    { timeout: 30000 },
+  );
+  await page.waitForTimeout(900);
+  const farCs = await page.evaluate(() => window.__PERF_API__!.getReport());
+  console.log('[smoke] 长沙远档', farCs.lod.building, {
+    drawCalls: farCs.drawCalls,
+    footprints: farCs.footprints.triangles,
+  });
+  expect(farCs.lod.building.farTriangles).toBeGreaterThan(0);
+  expect(farCs.lod.building.farTriangles).toBeLessThan(farCs.footprints.triangles * 0.6);
+  expect(farCs.drawCalls).toBeLessThanOrEqual(30);
+  await page.screenshot({ path: resolve(OUT_DIR, 'm0-lod-changsha-far.png') });
+
+  // 展示模式：整城远档 + draw call ≤30，退出后恢复
+  const displayState = await page.evaluate(() => window.__PERF_API__!.setDisplayMode(true));
+  expect(displayState).toBe(true);
+  await page.waitForTimeout(1200);
+  const display = await page.evaluate(() => window.__PERF_API__!.getReport());
+  console.log('[smoke] 展示模式远档', display.lod.building, { drawCalls: display.drawCalls });
+  expect(display.display.active).toBe(true);
+  // 展示模式机位在城外，绝大多数瓦片走远档；贴近机位的个别瓦片按距离正常分档
+  expect(display.lod.building.activeFar).toBeGreaterThanOrEqual(60);
+  expect(display.lod.building.farTriangles).toBeGreaterThan(0);
+  expect(display.drawCalls).toBeLessThanOrEqual(30);
+  await page.screenshot({ path: resolve(OUT_DIR, 'm0-lod-display-changsha.png') });
+  await page.evaluate(() => window.__PERF_API__!.setDisplayMode(false));
+  await page.waitForTimeout(600);
+  const exited = await page.evaluate(() => window.__PERF_API__!.getReport());
+  expect(exited.display.active).toBe(false);
+  expect(exited.lod.building.enabled).toBe(true);
+
+  expect(consoleErrors).toEqual([]);
+});
+
+test('M2 建筑 LOD 关闭对照：?lod=0 全部近档', async ({ page }) => {
+  const consoleErrors: string[] = [];
+  page.on('console', (message) => {
+    if (message.type() === 'error') consoleErrors.push(message.text());
+  });
+  page.on('pageerror', (error) => consoleErrors.push(`pageerror: ${error.message}`));
+
+  await page.goto('/?quality=high&lod=0');
+  await page.waitForFunction(() => window.__PERF_API__?.ready === true, undefined, {
+    timeout: 120000,
+  });
+  await page.waitForFunction(
+    () => window.__PERF_API__!.getReport().lod.building.activeNear === 64,
+    undefined,
+    { timeout: 30000 },
+  );
+  const report = await page.evaluate(() => window.__PERF_API__!.getReport());
+  console.log('[smoke] ?lod=0', report.lod.building);
+  expect(await page.evaluate(() => window.__PERF_API__!.isBuildingLodEnabled())).toBe(false);
+  expect(report.lod.building.level).toBe('off');
+  expect(report.lod.building.activeFar).toBe(0);
+  expect(report.lod.building.farDrawCalls).toBe(0);
+  expect(report.lod.building.nearTriangles).toBe(report.footprints.triangles);
+  expect(report.drawCalls).toBeLessThanOrEqual(30);
+  expect(consoleErrors).toEqual([]);
+});

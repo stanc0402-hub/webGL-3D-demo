@@ -29,23 +29,27 @@ export function roundedRectPath(
   };
 
   for (let i = 0; i <= sideSegments; i += 1) push(half, -h + (2 * h * i) / sideSegments);
+  // 东南角：0 → 90°，与东边终点 (half, h) 连续
   for (let i = 1; i <= cornerSegments; i += 1) {
-    const a = -Math.PI / 2 + (Math.PI / 2) * (i / cornerSegments);
+    const a = (Math.PI / 2) * (i / cornerSegments);
     push(h + radius * Math.cos(a), h + radius * Math.sin(a));
   }
   for (let i = 1; i <= sideSegments; i += 1) push(h - (2 * h * i) / sideSegments, half);
+  // 西南角：90 → 180°
   for (let i = 1; i <= cornerSegments; i += 1) {
-    const a = (Math.PI / 2) * (i / cornerSegments);
+    const a = Math.PI / 2 + (Math.PI / 2) * (i / cornerSegments);
     push(-h + radius * Math.cos(a), h + radius * Math.sin(a));
   }
   for (let i = 1; i <= sideSegments; i += 1) push(-half, h - (2 * h * i) / sideSegments);
+  // 西北角：180 → 270°
   for (let i = 1; i <= cornerSegments; i += 1) {
-    const a = Math.PI / 2 + (Math.PI / 2) * (i / cornerSegments);
+    const a = Math.PI + (Math.PI / 2) * (i / cornerSegments);
     push(-h + radius * Math.cos(a), -h + radius * Math.sin(a));
   }
   for (let i = 1; i <= sideSegments; i += 1) push(-h + (2 * h * i) / sideSegments, -half);
+  // 东北角：270 → 360°
   for (let i = 1; i <= cornerSegments; i += 1) {
-    const a = Math.PI + (Math.PI / 2) * (i / cornerSegments);
+    const a = Math.PI * 1.5 + (Math.PI / 2) * (i / cornerSegments);
     push(h + radius * Math.cos(a), -h + radius * Math.sin(a));
   }
 
@@ -158,20 +162,24 @@ function buildWall(
   return geometry;
 }
 
-/** 侧壁材质：水平地质层条纹 + 顶部向地形绿过渡 */
-function createWallMaterial(): THREE.MeshStandardMaterial {
+/** 侧壁材质：草皮 / 棕色土层 / 深色岩层三层水平条纹，顶部向地形绿过渡 */
+function createWallMaterial(): THREE.MeshBasicMaterial {
   const uniforms: Record<string, THREE.IUniform> = {
-    uRockA: { value: new THREE.Color(PALETTE.rockA) },
-    uRockB: { value: new THREE.Color(PALETTE.rockB) },
+    uStrataGrass: { value: new THREE.Color(PALETTE.strataGrass) },
+    uStrataSoil: { value: new THREE.Color(PALETTE.strataSoil) },
+    uStrataSoilDeep: { value: new THREE.Color(PALETTE.strataSoilDeep) },
+    uStrataRock: { value: new THREE.Color(PALETTE.strataRock) },
+    uStrataRockDeep: { value: new THREE.Color(PALETTE.strataRockDeep) },
     uWallTop: { value: new THREE.Color(PALETTE.wallTop) },
-    uStrataSpacing: { value: DIORAMA.strataSpacing },
+    /** 草皮 / 土层 / 岩层分界（侧壁深度归一化，0 = 顶边） */
+    uGrassBottom: { value: 0.05 },
+    uSoilBottom: { value: 0.34 },
     uTopBlendMeters: { value: DIORAMA.topBlendMeters },
   };
 
-  const material = new THREE.MeshStandardMaterial({
+  // 侧壁用无光照材质：三层地质色按调色板原样呈现，插画感更强（不吃方向光 / 阴影）
+  const material = new THREE.MeshBasicMaterial({
     color: 0xffffff,
-    roughness: 0.95,
-    metalness: 0,
     side: THREE.DoubleSide,
   });
 
@@ -201,31 +209,41 @@ varying float vWallDepth;`,
         `#include <common>
 varying vec3 vWallWorld;
 varying float vWallDepth;
-uniform vec3 uRockA;
-uniform vec3 uRockB;
+uniform vec3 uStrataGrass;
+uniform vec3 uStrataSoil;
+uniform vec3 uStrataSoilDeep;
+uniform vec3 uStrataRock;
+uniform vec3 uStrataRockDeep;
 uniform vec3 uWallTop;
-uniform float uStrataSpacing;
+uniform float uGrassBottom;
+uniform float uSoilBottom;
 uniform float uTopBlendMeters;`,
       )
       .replace(
         '#include <color_fragment>',
         `#include <color_fragment>
 {
-  // 水平地质层：世界高度驱动，横向轻微起伏，避免机械直线
-  float wobble = sin( vWallWorld.x * 0.012 ) * 0.8 + cos( vWallWorld.z * 0.009 ) * 0.8;
-  float layer = sin( ( vWallWorld.y / uStrataSpacing + wobble ) * 3.14159 );
-  vec3 rock = mix( uRockA, uRockB, smoothstep( -1.0, 1.0, layer ) );
-  // 细纹理
-  float grain = sin( vWallWorld.y * 0.9 + vWallWorld.x * 0.05 ) * 0.5 + 0.5;
-  rock *= 0.93 + 0.07 * grain;
-  // 顶部过渡到地形绿，接缝不硬切
-  float topBlend = 1.0 - smoothstep( 0.0, 0.035, vWallDepth );
-  rock = mix( rock, uWallTop, topBlend );
-  diffuseColor.rgb *= rock;
+  // 三层层理沿侧壁深度方向，横向轻微起伏，避免机械直线
+  float wobble = sin( vWallWorld.x * 0.016 ) * 0.006 + cos( vWallWorld.z * 0.012 ) * 0.005;
+  float d = clamp( vWallDepth + wobble, 0.0, 1.0 );
+  // 越深越暗的岩层
+  vec3 rock = mix( uStrataRock, uStrataRockDeep, smoothstep( uSoilBottom, 0.92, d ) );
+  // 棕色土层（越往下略深）
+  vec3 soil = mix( uStrataSoil, uStrataSoilDeep, smoothstep( uGrassBottom, uSoilBottom, d ) );
+  vec3 strata = mix( rock, soil, 1.0 - smoothstep( uSoilBottom - 0.05, uSoilBottom + 0.02, d ) );
+  // 顶部草皮：约 5% 板厚，跟着板沿轮廓走
+  strata = mix( strata, uStrataGrass, 1.0 - smoothstep( uGrassBottom - 0.012, uGrassBottom + 0.006, d ) );
+  // 细粒纹理
+  float grain = sin( vWallWorld.y * 1.7 + vWallWorld.x * 0.03 ) * 0.5 + 0.5;
+  strata *= 0.94 + 0.06 * grain;
+  // 与顶面相接处过渡到地形绿，接缝不硬切
+  float topBlend = 1.0 - smoothstep( 0.0, 0.03, vWallDepth );
+  strata = mix( strata, uWallTop, topBlend );
+  diffuseColor.rgb *= strata;
 }`,
       );
   };
-  material.customProgramCacheKey = () => 'wall-strata-v1';
+  material.customProgramCacheKey = () => 'wall-strata-v2';
 
   return material;
 }

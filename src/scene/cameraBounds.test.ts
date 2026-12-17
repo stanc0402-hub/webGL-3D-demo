@@ -96,4 +96,36 @@ describe('applyCameraConstraints', () => {
     expect(report.distance).toBeCloseTo(3200, 6);
     expect(camera.y).toBeCloseTo(55 + 3200, 6);
   });
+
+  it('展示模式：跳过 ±1900m 水平夹取，使用自定义缩放范围', () => {
+    // 展示机位在板外约 6–9km，相机水平坐标远超 1900m，不能被夹回板内
+    const camera = { x: -4200, y: 5600, z: 6800 };
+    const target = { x: 0, y: -45, z: 0 };
+    const report = applyCameraConstraints(camera, target, () => 60, {
+      skipHorizontal: true,
+      minDistance: 6000,
+      maxDistance: 10000,
+      clearance: 40,
+    });
+
+    expect(report.clampedHorizontal).toBe(false);
+    expect(camera.x).toBeCloseTo(-4200, 6);
+    expect(camera.z).toBeCloseTo(6800, 6);
+    expect(report.distance).toBeGreaterThan(6000);
+    expect(report.distance).toBeLessThanOrEqual(10000);
+  });
+
+  it('展示模式：距离超出上限时沿视线拉回，水平坐标不成比例夹取', () => {
+    const camera = { x: -4200, y: 5600, z: 6800 };
+    const target = { x: 0, y: -45, z: 0 };
+    const report = applyCameraConstraints(camera, target, () => 60, {
+      skipHorizontal: true,
+      minDistance: 6000,
+      maxDistance: 9000,
+    });
+
+    expect(report.distance).toBeCloseTo(9000, 4);
+    expect(camera.x).toBeLessThan(0);
+    expect(camera.z).toBeGreaterThan(0);
+  });
 });

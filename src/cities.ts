@@ -13,13 +13,15 @@ export const DEFAULT_CITY_ID: CityId = 'zhuzhou';
 export interface CityOption {
   id: CityId;
   nameZh: string;
+  /** 英文名（展示模式标题卡用） */
+  nameEn: string;
   /** public/assets 下的子目录 */
   assetDir: string;
 }
 
 export const CITY_OPTIONS: readonly CityOption[] = [
-  { id: 'zhuzhou', nameZh: '株洲', assetDir: 'zhuzhou' },
-  { id: 'changsha', nameZh: '长沙', assetDir: 'changsha' },
+  { id: 'zhuzhou', nameZh: '株洲', nameEn: 'Zhuzhou', assetDir: 'zhuzhou' },
+  { id: 'changsha', nameZh: '长沙', nameEn: 'Changsha', assetDir: 'changsha' },
 ];
 
 export function isCityId(value: string | null | undefined): value is CityId {

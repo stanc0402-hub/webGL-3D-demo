@@ -21,6 +21,24 @@
 
       <div id="label-layer" class="label-layer" aria-hidden="true"></div>
 
+      <!-- 展示模式：标题卡 + 城市切换 + 退出 + 圆形图标标签 -->
+      <div id="display-ui" class="display" hidden>
+        <header class="display__title">
+          <p class="display__eyebrow">悬浮插画沙盘 · 4 km</p>
+          <h2 id="display-title-zh" class="display__zh">株洲</h2>
+          <p id="display-title-en" class="display__en">Zhuzhou</p>
+        </header>
+
+        <div class="display__city">
+          <label class="display__city-label" for="display-city-select">城市</label>
+          <select id="display-city-select" class="display__city-select" aria-label="切换城市"></select>
+        </div>
+
+        <button type="button" id="display-exit" class="display__exit">退出展示</button>
+
+        <div id="display-labels" class="display-labels" aria-hidden="true"></div>
+      </div>
+
       <aside id="detail-card" class="card" hidden></aside>
 
       <section id="bench-panel" class="bench" hidden aria-label="基准模式"></section>
@@ -58,6 +76,9 @@
         </button>
         <button type="button" id="label-toggle" class="hud__reset" aria-pressed="true">
           标签层：开
+        </button>
+        <button type="button" id="display-toggle" class="hud__reset hud__display">
+          展示模式
         </button>
 
         <p id="hud-status" class="hud__status">初始化中…</p>

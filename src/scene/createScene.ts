@@ -14,16 +14,29 @@ import {
 import type { TerrainField } from '../assets/terrain';
 import { resolveDpr, type QualityProfile, type QualityTier } from '../quality/quality';
 import { applyCameraConstraints, clampHorizontal } from './cameraBounds';
+import {
+  BuildingLod,
+  buildingTileSlotAt,
+  createBuildingLodTiles,
+  sortBuildingRecordIds,
+} from './buildingLod';
+import { buildTileBlocks, packTileBlocks } from './buildingLodMesh';
+import { clipSegmentToBox } from './clip';
+import { CloudField } from './clouds';
 import { createDioramaBase, type DioramaBase } from './dioramaBase';
+import { createContactShadow, type ContactShadow } from './dioramaShadow';
+import { DISPLAY_VIEW, displayPose, type DisplayPoseInput } from './displayCamera';
 import { createFacadeMaterials } from './facadeMaterial';
 import { FLY_DURATION_MS, flightError, flightProgress, flightSample, type FlightPlan } from './flight';
 import {
+  buildBuildingFarGeometry,
   buildOsmGeometry,
   DSM_URBAN_OFFSET_M,
   fitRectangle,
+  type BuildingFarGeometry,
   type OsmGeometry,
 } from './footprints';
-import { BUILDING_STYLES, LIGHTING, PALETTE, WATER_LEVEL_M } from './palette';
+import { BUILDING_STYLES, DIORAMA, DISPLAY, LIGHTING, PALETTE, WATER_LEVEL_M } from './palette';
 import {
   brightenColor,
   buildPickTiles,
@@ -34,6 +47,7 @@ import {
 } from './picking';
 import { loadOrBuildRoadNameAtlas } from './roadNameAtlas';
 import { RoadNameLayer, type RoadNameLayerStats } from './roadNameLayer';
+import { buildRoadRibbonGeometry } from './roadRibbon';
 import { selectRoadNameLabels } from './roadNames';
 import { snapShadowCenter } from './shadowSnap';
 import { createTerrainMaterial, type TerrainMaterial } from './terrainMaterial';
@@ -65,6 +79,8 @@ export interface CameraState {
   targetY: number;
   targetZ: number;
   distance: number;
+  /** 当前透视相机 FOV（展示模式 26°，标准模式 55°） */
+  fov: number;
   /** 屏幕像素 / 米（目标平面），标签分层依据 */
   pixelsPerMeter: number;
   width: number;
@@ -73,6 +89,21 @@ export interface CameraState {
   clamped: boolean;
   /** 本帧是否被地形顶起 */
   raisedFromTerrain: boolean;
+}
+
+/** 展示模式场景状态（HUD 隐藏时给脚本 / 冒烟读取） */
+export interface DisplaySceneState {
+  active: boolean;
+  /** 云朵组数（仅展示模式） */
+  clouds: number;
+  contactShadow: boolean;
+  fov: number;
+  /** 默认机位到目标的距离（展示模式） */
+  distance: number;
+  minDistance: number;
+  maxDistance: number;
+  /** 展示模式道路带三角形数（描边 + 核心合并 1 个 draw call） */
+  roadTriangles: number;
 }
 
 export interface ScreenPoint {
@@ -162,6 +193,61 @@ const EMPTY_FOOTPRINT_STATS: FootprintStats = {
   dsmOffsetM: DSM_URBAN_OFFSET_M,
 };
 
+/** 建筑 LOD 实时统计（HUD / 冒烟 / 性能报告用） */
+export interface BuildingLodStats {
+  enabled: boolean;
+  /** near = 全部近档；far = 全部远档；mixed = 过渡；off = ?lod=0 */
+  level: 'near' | 'far' | 'mixed' | 'off';
+  nearTiles: number;
+  farTiles: number;
+  /** 本帧实际参与绘制的近 / 远瓦片数 */
+  activeNear: number;
+  activeFar: number;
+  /** 近 / 远合并几何本帧的三角形数（实际提交量） */
+  nearTriangles: number;
+  farTriangles: number;
+  /** 近 / 远合并网格的 draw call（各 1） */
+  nearDrawCalls: number;
+  farDrawCalls: number;
+  /** 本帧可见的程序化 InstancedMesh 批次数（远档全隐藏时为 0） */
+  instancedBatches: number;
+  /** 本帧提交的瓦片切换数与因预算推迟数 */
+  toggled: number;
+  deferred: number;
+  /** tick 估算的索引 / alpha 写入字节 */
+  bytes: number;
+  alphaBytes: number;
+  /** 实际索引缓冲写入字节（应 ≤1.5MB） */
+  rebuildBytes: number;
+  /** LOD 更新耗时（毫秒） */
+  elapsedMs: number;
+  /** 最近一次切档帧的 LOD 更新耗时 / 整帧 render 耗时（毫秒） */
+  lastSwitchMs: number | null;
+  lastSwitchFrameMs: number | null;
+}
+
+const EMPTY_BUILDING_LOD_STATS: BuildingLodStats = {
+  enabled: true,
+  level: 'near',
+  nearTiles: 64,
+  farTiles: 0,
+  activeNear: 0,
+  activeFar: 0,
+  nearTriangles: 0,
+  farTriangles: 0,
+  nearDrawCalls: 0,
+  farDrawCalls: 0,
+  instancedBatches: 0,
+  toggled: 0,
+  deferred: 0,
+  bytes: 0,
+  alphaBytes: 0,
+  rebuildBytes: 0,
+  elapsedMs: 0,
+  lastSwitchMs: null,
+  lastSwitchFrameMs: null,
+};
+
 export interface SceneBundle {
   renderer: THREE.WebGLRenderer;
   scene: THREE.Scene;
@@ -218,10 +304,13 @@ export interface SceneBundle {
   /** 镜头平移聚焦到指定 ENU 坐标，缩放层级不变 */
   focusOn(east: number, north: number): void;
   cancelFocus(): void;
-  /** 复位到初始机位 */
+  /** 复位到初始机位（展示模式下复位到展示机位） */
   resetView(): void;
   /** 直接设置视点（QA / 评审截图用）：目标 ENU 坐标 + 缩放距离 */
   setView(east: number, north: number, distance: number): void;
+  /** 进入 / 退出展示模式：切换机位、配色、光照、云与板下阴影，返回切换后的状态 */
+  setDisplayMode(active: boolean): DisplaySceneState;
+  getDisplayState(): DisplaySceneState;
   getCameraState(): CameraState;
   /** 世界坐标投影到屏幕像素（标签层用） */
   projectToScreen(east: number, north: number, height?: number): ScreenPoint;
@@ -230,15 +319,13 @@ export interface SceneBundle {
   dispose(): void;
   getRenderedBuildingCount(): number;
   /**
-   * 建筑 LOD 预留接口（本轮不实现，仅占位）。
-   *
-   * 不做建筑 LOD 的原因：当前只有 1800 栋、约 2.1 万三角形，已按 materialId 合批成
-   * 4 个 InstancedMesh，每帧 4 个 draw call；按距离拆 LOD 的收益不足 0.2ms，
-   * 远低于维护成本。触发条件（建筑上万栋 / 三角形 > 20 万）出现时，在这里按 chunk
-   * 拆 InstancedMesh 或换 BatchedMesh，本接口保持不变。
+   * 建筑级远近两档 LOD（500m 瓦片 / 560m 滞回 / 150m alpha 过渡）。
+   * `?lod=0` 通过 setBuildingLodEnabled(false) 关闭，作为近档对照。
    */
-  setBuildingLod(level: DemLevel): void;
-  getBuildingLod(): DemLevel;
+  setBuildingLodEnabled(enabled: boolean): void;
+  isBuildingLodEnabled(): boolean;
+  /** 建筑 LOD 实时统计（瓦片 / 三角形 / draw call / 切换耗时） */
+  getBuildingLodStats(): BuildingLodStats;
 }
 
 function toPoints(flat: number[]): THREE.Vector2[] {
@@ -250,6 +337,11 @@ function toPoints(flat: number[]): THREE.Vector2[] {
     points.pop();
   }
   return points;
+}
+
+/** 道路名含「桥」的折线走拱桥色，其余是普通道路 */
+function isBridgeRoad(road: RoadFeature): boolean {
+  return road.name?.includes('桥') ?? false;
 }
 
 export function createScene(canvas: HTMLCanvasElement): SceneBundle {
@@ -328,6 +420,29 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
   let terrainMaterial: TerrainMaterial | null = null;
   let diorama: DioramaBase | null = null;
   let poiRing: THREE.Mesh | null = null;
+
+  /* --------------------------- 展示模式 --------------------------- */
+
+  let displayActive = false;
+  let displayDistance = 0;
+  let displayClouds: CloudField | null = null;
+  let displayShadow: ContactShadow | null = null;
+  let displayRoadMesh: THREE.Mesh | null = null;
+  let displayRoadMaterial: THREE.MeshBasicMaterial | null = null;
+  let displayRoadTriangles = 0;
+  /** 进入展示模式前的标准机位 / 控制参数，退出时逐项还原 */
+  let displaySaved: {
+    position: THREE.Vector3;
+    target: THREE.Vector3;
+    fov: number;
+    near: number;
+    far: number;
+    minDistance: number;
+    maxDistance: number;
+    minPolarAngle: number;
+    maxPolarAngle: number;
+    enablePan: boolean;
+  } | null = null;
 
   /* --------------------------- 图层 --------------------------- */
 
@@ -542,31 +657,40 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
 
     const positions: number[] = [];
     const colors: number[] = [];
-    const roadColor = new THREE.Color(PALETTE.road);
-    const bridgeColor = new THREE.Color(PALETTE.roadBridge);
-    const waterColor = new THREE.Color(PALETTE.waterLine);
+    const roadColor = new THREE.Color(displayActive ? DISPLAY.roadCore : PALETTE.road);
+    const bridgeColor = new THREE.Color(displayActive ? DISPLAY.roadBridge : PALETTE.roadBridge);
+    const waterColor = new THREE.Color(displayActive ? DISPLAY.waterLine : PALETTE.waterLine);
 
     const push = (paths: readonly number[][], yOffset: number, color: THREE.Color): void => {
       for (const path of paths) {
         const points = toPoints(path);
         for (let i = 0; i + 1 < points.length; i += 1) {
-          const a = points[i];
-          const b = points[i + 1];
-          positions.push(a.x, heightAt(a.x, a.y) + yOffset, -a.y);
-          positions.push(b.x, heightAt(b.x, b.y) + yOffset, -b.y);
+          // 水系（湘江 / 咸嘉湖）会超出 4km 方框：线段先裁到地形范围，避免岸线飘出沙盘
+          const clipped = clipSegmentToBox(
+            points[i].x,
+            points[i].y,
+            points[i + 1].x,
+            points[i + 1].y,
+            DIORAMA.halfExtent,
+          );
+          if (!clipped) continue;
+          positions.push(clipped.ax, heightAt(clipped.ax, clipped.az) + yOffset, -clipped.az);
+          positions.push(clipped.bx, heightAt(clipped.bx, clipped.bz) + yOffset, -clipped.bz);
           colors.push(color.r, color.g, color.b, color.r, color.g, color.b);
         }
       }
     };
 
-    const isBridge = (road: RoadFeature): boolean => road.name?.includes('桥') ?? false;
+    // 展示模式的普通道路改由带宽几何绘制（暖橙 + 奶油描边），线段层只留桥与水岸线
+    if (!displayActive) {
+      push(
+        roadsData.filter((road) => !isBridgeRoad(road)).map((road) => road.path),
+        0.7,
+        roadColor,
+      );
+    }
     push(
-      roadsData.filter((road) => !isBridge(road)).map((road) => road.path),
-      0.7,
-      roadColor,
-    );
-    push(
-      roadsData.filter((road) => isBridge(road)).map((road) => road.path),
+      roadsData.filter((road) => isBridgeRoad(road)).map((road) => road.path),
       0.75,
       bridgeColor,
     );
@@ -589,11 +713,90 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
     scene.add(staticLines);
   }
 
+  /**
+   * 展示模式道路带：奶油描边 + 暖橙核心合并在 1 个几何 / 1 个 draw call。
+   * 标准模式不创建，退出时直接释放。
+   */
+  function rebuildDisplayRoads(): void {
+    if (displayRoadMesh) {
+      scene.remove(displayRoadMesh);
+      displayRoadMesh.geometry.dispose();
+      displayRoadMesh = null;
+    }
+    displayRoadTriangles = 0;
+    if (!displayActive || roadsData.length === 0) return;
+
+    const casing = new THREE.Color(DISPLAY.roadCasing);
+    const core = new THREE.Color(DISPLAY.roadCore);
+    const data = buildRoadRibbonGeometry(
+      roadsData.filter((road) => !isBridgeRoad(road)).map((road) => road.path),
+      heightAt,
+      [
+        { width: 26, yOffset: 0.9, color: [casing.r, casing.g, casing.b] },
+        { width: 14, yOffset: 1.15, color: [core.r, core.g, core.b] },
+      ],
+    );
+    if (data.triangles === 0) return;
+
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.BufferAttribute(data.positions, 3));
+    geometry.setAttribute('color', new THREE.BufferAttribute(data.colors, 3));
+    geometry.setIndex(new THREE.BufferAttribute(data.indices, 1));
+    geometry.computeBoundingSphere();
+
+    if (!displayRoadMaterial) {
+      displayRoadMaterial = new THREE.MeshBasicMaterial({
+        vertexColors: true,
+        side: THREE.DoubleSide,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
+      });
+    }
+    displayRoadMesh = new THREE.Mesh(geometry, displayRoadMaterial);
+    displayRoadMesh.name = 'display-road-ribbons';
+    displayRoadMesh.matrixAutoUpdate = false;
+    displayRoadMesh.renderOrder = 1;
+    scene.add(displayRoadMesh);
+    displayRoadTriangles = data.triangles;
+  }
+
   function rebuildAllLayers(): void {
     rebuildParks();
     rebuildWater();
     rebuildStaticLines();
+    rebuildDisplayRoads();
     markShadowDirty();
+  }
+
+  /** 展示模式配色：地形 / 公园 / 水系 / 灯光整体切到插画调色板 */
+  function applyDisplayLook(): void {
+    if (terrainMaterial) {
+      const low = displayActive ? DISPLAY.terrainLow : PALETTE.terrainLow;
+      const mid = displayActive ? DISPLAY.terrainMid : PALETTE.terrainMid;
+      const high = displayActive ? DISPLAY.terrainHigh : PALETTE.terrainHigh;
+      terrainMaterial.uniforms.uTerrainLow.value.set(low);
+      terrainMaterial.uniforms.uTerrainMid.value.set(mid);
+      terrainMaterial.uniforms.uTerrainHigh.value.set(high);
+    }
+    if (waterMaterial) {
+      waterMaterial.uniforms.uDeepColor.value.set(
+        displayActive ? DISPLAY.waterDeep : PALETTE.waterDeep,
+      );
+      waterMaterial.uniforms.uShallowColor.value.set(
+        displayActive ? DISPLAY.water : PALETTE.water,
+      );
+      waterMaterial.uniforms.uFoamColor.value.set(displayActive ? DISPLAY.foam : PALETTE.foam);
+    }
+    parkMaterial.color.set(displayActive ? DISPLAY.park : PALETTE.park);
+
+    // 展示模式：压低方向光、抬高环境光、关闭方向光阴影，避免硬投影
+    sun.intensity = displayActive ? DISPLAY.sunIntensity : LIGHTING.sunIntensity;
+    hemi.intensity = displayActive ? DISPLAY.hemiIntensity : LIGHTING.hemiIntensity;
+    hemi.color.set(displayActive ? DISPLAY.hemiSky : LIGHTING.hemiSky);
+    hemi.groundColor.set(displayActive ? DISPLAY.hemiGround : LIGHTING.hemiGround);
+    if (displayActive) sun.castShadow = false;
+    else if (currentProfile) sun.castShadow = currentProfile.shadowEnabled;
   }
 
   function setTerrain(fields: Record<DemLevel, TerrainField>): void {
@@ -652,6 +855,7 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
     poiRing.position.set(0, heightAt(0, 0) + 0.9, 0);
 
     // 新材质需要立刻套用当前档位（窗格开关 / 水面简化 / 阴影）
+    applyDisplayLook();
     if (currentProfile) applyQuality(currentProfile);
 
     rebuildAllLayers();
@@ -704,9 +908,42 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
   let currentProfile: QualityProfile | null = null;
   let highlightEnabled = true;
   let highlightedBuildingId: number | null = null;
-  /** OSM 真实 footprint：全部锚点合并成 1 个 Mesh / 1 个 draw call */
+
+  /* ----------------------- OSM 近 / 远两档合并几何 ----------------------- */
+
+  /** OSM 真实 footprint：近档合并成 1 个 Mesh / 1 个 draw call */
   let osmMesh: THREE.Mesh | null = null;
   let osmData: OsmGeometry | null = null;
+  /** 近档逐顶点 alpha（aFade），按瓦片批量写入 */
+  let osmFade: Float32Array | null = null;
+  let osmFadeAttr: THREE.BufferAttribute | null = null;
+  let osmIndexAttr: THREE.BufferAttribute | null = null;
+  let osmIndexArray: Uint32Array | null = null;
+  let osmDrawnIds: Uint32Array | null = null;
+  let osmBlocks: ReturnType<typeof buildTileBlocks> = [];
+  let osmTriangles = 0;
+
+  /** 远档简化体块：程序化矩形 + OSM AABB，合并成 1 个 Mesh / 1 个 draw call */
+  let farMesh: THREE.Mesh | null = null;
+  let farData: BuildingFarGeometry | null = null;
+  let farMaterial: THREE.MeshStandardMaterial | null = null;
+  let farColorAttr: THREE.BufferAttribute | null = null;
+  let farIndexAttr: THREE.BufferAttribute | null = null;
+  let farIndexArray: Uint32Array | null = null;
+  let farDrawnIds: Uint32Array | null = null;
+  let farBlocks: ReturnType<typeof buildTileBlocks> = [];
+  let farTriangles = 0;
+
+  let buildingLod: BuildingLod | null = null;
+  let buildingLodEnabled = true;
+  let buildingLodStats: BuildingLodStats = { ...EMPTY_BUILDING_LOD_STATS };
+  /** 每瓦片顶点区间与字节成本（用于 alpha 批量写入 / 每帧预算） */
+  let osmTileVertices: ({ start: number; count: number } | null)[] = [];
+  let farTileVertices: ({ start: number; count: number } | null)[] = [];
+  let tileIndexBytes = new Float64Array(64);
+  let tileAlphaBytes = new Float64Array(64);
+  let lodSwitchedThisFrame = false;
+
   let osmCount = 0;
   let footprintStats: FootprintStats = { ...EMPTY_FOOTPRINT_STATS };
 
@@ -716,9 +953,36 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
       osmMesh.geometry.dispose();
       osmMesh = null;
     }
+    if (farMesh) {
+      scene.remove(farMesh);
+      farMesh.geometry.dispose();
+      farMesh = null;
+    }
+    farMaterial?.dispose();
+    farMaterial = null;
     osmData = null;
+    farData = null;
+    osmFade = null;
+    osmFadeAttr = null;
+    osmIndexAttr = null;
+    osmIndexArray = null;
+    osmDrawnIds = null;
+    osmBlocks = [];
+    farColorAttr = null;
+    farIndexAttr = null;
+    farIndexArray = null;
+    farDrawnIds = null;
+    farBlocks = [];
+    buildingLod = null;
+    osmTileVertices = [];
+    farTileVertices = [];
+    tileIndexBytes = new Float64Array(64);
+    tileAlphaBytes = new Float64Array(64);
+    osmTriangles = 0;
+    farTriangles = 0;
     osmCount = 0;
     footprintStats = { ...EMPTY_FOOTPRINT_STATS };
+    buildingLodStats = { ...EMPTY_BUILDING_LOD_STATS, enabled: buildingLodEnabled };
   }
 
   function disposeBuildings(): void {
@@ -797,6 +1061,9 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
       const geometry = boxGeometry.clone();
       const baseYs = new Float32Array(entries.length);
       geometry.setAttribute('aBaseY', new THREE.InstancedBufferAttribute(baseYs, 1));
+      // 逐实例 alpha：程序化盒体近 / 远档同尺寸，恒为 1；保留属性供 shader 统一裁切
+      const fades = new Float32Array(entries.length).fill(1);
+      geometry.setAttribute('aFade', new THREE.InstancedBufferAttribute(fades, 1));
       const mesh = new THREE.InstancedMesh(geometry, buildingMaterials[materialIndex], entries.length);
       mesh.instanceMatrix.setUsage(THREE.StaticDrawUsage);
       mesh.castShadow = true;
@@ -833,29 +1100,73 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
       if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
       (geometry.getAttribute('aBaseY') as THREE.InstancedBufferAttribute).needsUpdate = true;
       scene.add(mesh);
-      buildingGroups.push({ mesh, total: entries.length, ids, baseColors });
+      buildingGroups.push({
+        mesh,
+        total: entries.length,
+        ids,
+        baseColors,
+      });
     });
 
-    // OSM 锚点：真实多边形 + 裙边合并成 1 个 Mesh，复用立面窗格材质
+    // OSM 锚点 + 程序化盒体：近 / 远两套合并几何，按 500m 瓦片切档
     if (footprints && footprints.records.length > 0) {
-      const data = buildOsmGeometry(footprints.records, chunk.records, heightAt);
+      const footprintMap = new Map(
+        footprints.records.map((item) => [item.buildingId, item] as const),
+      );
+      // 按瓦片排序：同瓦片的建筑在顶点 / 索引数组里连续，切档可以整段拷贝
+      const orderedIds = sortBuildingRecordIds(chunk.records);
+      const orderedFootprints = orderedIds.flatMap((id) => {
+        const item = footprintMap.get(id);
+        return item ? [item] : [];
+      });
+
+      /* ------------------------- 近档：真实 footprint ------------------------- */
+      const data = buildOsmGeometry(orderedFootprints, chunk.records, heightAt);
       const geometry = new THREE.BufferGeometry();
       geometry.setAttribute('position', new THREE.BufferAttribute(data.positions, 3));
       geometry.setAttribute('normal', new THREE.BufferAttribute(data.normals, 3));
       geometry.setAttribute('color', new THREE.BufferAttribute(data.colors, 3));
       geometry.setAttribute('aBaseY', new THREE.BufferAttribute(data.baseYs, 1));
-      geometry.setIndex(new THREE.BufferAttribute(data.indices, 1));
+
+      osmFade = new Float32Array(data.positions.length / 3).fill(1);
+      osmFadeAttr = new THREE.BufferAttribute(osmFade, 1);
+      osmFadeAttr.setUsage(THREE.DynamicDrawUsage);
+      geometry.setAttribute('aFade', osmFadeAttr);
+
+      osmIndexArray = new Uint32Array(data.indices.length);
+      osmDrawnIds = new Uint32Array(data.triangleBuildingIds.length);
+      osmIndexAttr = new THREE.BufferAttribute(osmIndexArray, 1);
+      osmIndexAttr.setUsage(THREE.DynamicDrawUsage);
+      geometry.setIndex(osmIndexAttr);
+      geometry.setDrawRange(0, 0);
       geometry.computeBoundingSphere();
 
-      const mesh = new THREE.Mesh(geometry, buildingMaterials[0]);
-      mesh.castShadow = true;
-      mesh.receiveShadow = true;
-      mesh.matrixAutoUpdate = false;
-      mesh.name = 'osm-footprints';
-      scene.add(mesh);
+      osmMesh = new THREE.Mesh(geometry, buildingMaterials[0]);
+      osmMesh.castShadow = true;
+      osmMesh.receiveShadow = true;
+      osmMesh.matrixAutoUpdate = false;
+      osmMesh.name = 'osm-footprints';
+      osmMesh.visible = false;
+      scene.add(osmMesh);
 
-      osmMesh = mesh;
       osmData = data;
+      osmBlocks = buildTileBlocks(
+        data.entries.map((entry) => ({
+          ...entry,
+          slot: buildingTileSlotAt(
+            chunk.records[entry.buildingId].x,
+            chunk.records[entry.buildingId].z,
+          ),
+        })),
+        data.indices,
+        data.triangleBuildingIds,
+        64,
+      );
+      osmTileVertices = new Array(64).fill(null);
+      for (const block of osmBlocks) {
+        if (block) osmTileVertices[block.slot] = { start: block.vertexStart, count: block.vertexCount };
+      }
+
       footprintStats = {
         count: data.stats.buildings,
         sourceVertices: footprints.vertexCount,
@@ -871,6 +1182,79 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
         maxGapM: data.stats.maxGapM,
         dsmOffsetM: DSM_URBAN_OFFSET_M,
       };
+
+      /* --------------------- 远档：AABB 简化体块 --------------------- */
+      // 只简化 OSM footprint：程序化建筑按需求「保留矩形尺寸」，近 / 远同体量，
+      // 仍由 InstancedMesh 绘制（避免远档重复一套盒体、也避免档位裁剪时内容跳变）。
+      const osmOrderedIds = orderedIds.filter((id) => footprintMap.has(id));
+      const far = buildBuildingFarGeometry(chunk.records, footprintMap, heightAt, osmOrderedIds);
+      const farGeo = new THREE.BufferGeometry();
+      farGeo.setAttribute('position', new THREE.BufferAttribute(far.positions, 3));
+      farGeo.setAttribute('normal', new THREE.BufferAttribute(far.normals, 3));
+      farColorAttr = new THREE.BufferAttribute(far.colors, 4);
+      farColorAttr.setUsage(THREE.DynamicDrawUsage);
+      farGeo.setAttribute('color', farColorAttr);
+
+      farIndexArray = new Uint32Array(far.indices.length);
+      farDrawnIds = new Uint32Array(far.triangleBuildingIds.length);
+      farIndexAttr = new THREE.BufferAttribute(farIndexArray, 1);
+      farIndexAttr.setUsage(THREE.DynamicDrawUsage);
+      farGeo.setIndex(farIndexAttr);
+      farGeo.setDrawRange(0, 0);
+      farGeo.computeBoundingSphere();
+
+      farMaterial = new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        vertexColors: true,
+        transparent: true,
+        // alpha 1 时等价不透明；过渡带里写深度，保证远档体块之间前后遮挡正确
+        depthWrite: true,
+        roughness: 0.88,
+        metalness: 0.03,
+      });
+      farMaterial.name = 'building-far';
+
+      farMesh = new THREE.Mesh(farGeo, farMaterial);
+      farMesh.castShadow = true;
+      farMesh.receiveShadow = true;
+      farMesh.matrixAutoUpdate = false;
+      farMesh.name = 'buildings-far';
+      farMesh.renderOrder = 1;
+      farMesh.visible = false;
+      scene.add(farMesh);
+
+      farData = far;
+      farBlocks = buildTileBlocks(
+        far.entries.map((entry) => ({
+          ...entry,
+          slot: buildingTileSlotAt(
+            chunk.records[entry.buildingId].x,
+            chunk.records[entry.buildingId].z,
+          ),
+        })),
+        far.indices,
+        far.triangleBuildingIds,
+        64,
+      );
+      farTileVertices = new Array(64).fill(null);
+      for (const block of farBlocks) {
+        if (block) farTileVertices[block.slot] = { start: block.vertexStart, count: block.vertexCount };
+      }
+
+      // 每瓦片的切换 / alpha 成本：切档预算与 alpha 预算都按它估算
+      for (let slot = 0; slot < 64; slot += 1) {
+        tileIndexBytes[slot] =
+          (osmBlocks[slot]?.indexCount ?? 0) * 4 + (farBlocks[slot]?.indexCount ?? 0) * 4;
+        tileAlphaBytes[slot] =
+          (osmTileVertices[slot]?.count ?? 0) * 4 + (farTileVertices[slot]?.count ?? 0) * 16;
+      }
+
+      buildingLod = new BuildingLod(createBuildingLodTiles(), {
+        indexBytes: (slot) => tileIndexBytes[slot] ?? 0,
+        alphaBytes: (slot) => tileAlphaBytes[slot] ?? 0,
+      });
+      buildingLod.setEnabled(buildingLodEnabled);
+      updateBuildingLod();
     }
 
     // 500m 瓦片 AABB 粗筛索引（与地形 LOD 瓦片同尺寸）
@@ -889,6 +1273,140 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
 
     applyInstanceLimit();
     markShadowDirty();
+  }
+
+  /* ------------------------- 建筑 LOD（500m 瓦片） ------------------------- */
+
+  /**
+   * 把活跃瓦片的索引块压紧进动态索引缓冲：只有参与绘制的瓦片占三角形，
+   * 同时同步 faceIndex → buildingId 映射（拾取用）。
+   */
+  function packLayer(
+    blocks: ReturnType<typeof buildTileBlocks>,
+    activeSlots: readonly number[],
+    indexArray: Uint32Array,
+    drawnIds: Uint32Array,
+    geometry: THREE.BufferGeometry,
+    mesh: THREE.Mesh,
+    indexAttr: THREE.BufferAttribute,
+  ): { bytes: number; triangles: number } {
+    const packed = packTileBlocks(blocks, activeSlots, indexArray, drawnIds);
+    indexAttr.clearUpdateRanges();
+    if (packed.bytes > 0) {
+      indexAttr.addUpdateRange(0, packed.bytes / 4);
+      indexAttr.needsUpdate = true;
+    }
+    geometry.setDrawRange(0, packed.bytes / 4);
+    mesh.visible = packed.triangles > 0;
+    return packed;
+  }
+
+  /**
+   * 每帧推进建筑 LOD：带滞回的瓦片层级 + 410–560m 的 alpha 过渡。
+   * 成员切换受 ≤1.5MB / ≤6ms 预算约束；alpha 按瓦片批量写顶点属性。
+   */
+  function updateBuildingLod(): void {
+    const started = performance.now();
+    if (
+      !buildingLod ||
+      !osmMesh ||
+      !farMesh ||
+      !osmIndexArray ||
+      !osmDrawnIds ||
+      !farIndexArray ||
+      !farDrawnIds ||
+      !osmIndexAttr ||
+      !farIndexAttr ||
+      !osmFadeAttr
+    ) {
+      return;
+    }
+
+    const tick = buildingLod.tick(camera.position.x, -camera.position.z);
+    let rebuildBytes = 0;
+    if (tick.membershipChanged) {
+      const near = packLayer(
+        osmBlocks,
+        tick.activeNear,
+        osmIndexArray,
+        osmDrawnIds,
+        osmMesh.geometry,
+        osmMesh,
+        osmIndexAttr,
+      );
+      const far = packLayer(
+        farBlocks,
+        tick.activeFar,
+        farIndexArray,
+        farDrawnIds,
+        farMesh.geometry,
+        farMesh,
+        farIndexAttr,
+      );
+      osmTriangles = near.triangles;
+      farTriangles = far.triangles;
+      rebuildBytes = near.bytes + far.bytes;
+      lodSwitchedThisFrame = true;
+      markShadowDirty();
+    }
+
+    if (tick.alphaSlots.length > 0 && osmFade && farData && farColorAttr) {
+      osmFadeAttr.clearUpdateRanges();
+      farColorAttr.clearUpdateRanges();
+      for (const slot of tick.alphaSlots) {
+        const alpha = buildingLod.alphas[slot];
+        const nearRange = osmTileVertices[slot];
+        if (nearRange && nearRange.count > 0) {
+          osmFade.fill(alpha, nearRange.start, nearRange.start + nearRange.count);
+          osmFadeAttr.addUpdateRange(nearRange.start, nearRange.count);
+        }
+        const farRange = farTileVertices[slot];
+        if (farRange && farRange.count > 0) {
+          const colors = farData.colors;
+          for (let i = farRange.start; i < farRange.start + farRange.count; i += 1) {
+            colors[i * 4 + 3] = 1 - alpha;
+          }
+          farColorAttr.addUpdateRange(farRange.start * 4, farRange.count * 4);
+        }
+      }
+      osmFadeAttr.needsUpdate = true;
+      farColorAttr.needsUpdate = true;
+    }
+
+    // 程序化建筑近 / 远同体量，批次常驻；这里只统计可见批次数（HUD / 报告）
+    const visibleBatches = buildingGroups.filter(
+      (group) => group.mesh.visible && group.mesh.count > 0,
+    ).length;
+
+    const elapsed = performance.now() - started;
+    const previous = buildingLodStats;
+    buildingLodStats = {
+      enabled: buildingLod.enabled,
+      level: !buildingLod.enabled
+        ? 'off'
+        : tick.nearTiles === 64
+          ? 'near'
+          : tick.nearTiles === 0
+            ? 'far'
+            : 'mixed',
+      nearTiles: tick.nearTiles,
+      farTiles: tick.farTiles,
+      activeNear: tick.activeNear.length,
+      activeFar: tick.activeFar.length,
+      nearTriangles: osmTriangles,
+      farTriangles,
+      nearDrawCalls: osmMesh.visible ? 1 : 0,
+      farDrawCalls: farMesh.visible ? 1 : 0,
+      instancedBatches: visibleBatches,
+      toggled: tick.toggled,
+      deferred: tick.deferred,
+      bytes: tick.bytes,
+      alphaBytes: tick.alphaBytes,
+      rebuildBytes,
+      elapsedMs: elapsed,
+      lastSwitchMs: tick.membershipChanged ? elapsed : previous.lastSwitchMs,
+      lastSwitchFrameMs: previous.lastSwitchFrameMs,
+    };
   }
 
   /* --------------------------- 拾取 / 高亮 --------------------------- */
@@ -928,6 +1446,26 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
     attribute.needsUpdate = true;
   }
 
+  /** 远档合并网格的高亮：只改该栋对应的 rgba 顶点色，不动 alpha 通道 */
+  function writeFarColor(buildingId: number, boosted: boolean): void {
+    if (!farMesh || !farData) return;
+    const range = farData.vertexRanges.get(buildingId);
+    if (!range) return;
+    const attribute = farMesh.geometry.getAttribute('color') as THREE.BufferAttribute;
+    const array = attribute.array as Float32Array;
+    const base = farData.baseColors;
+    for (let i = range.start; i < range.start + range.count; i += 1) {
+      const offset = i * 4;
+      const color = boosted
+        ? brightenColor({ r: base[offset], g: base[offset + 1], b: base[offset + 2] })
+        : { r: base[offset], g: base[offset + 1], b: base[offset + 2] };
+      array[offset] = color.r;
+      array[offset + 1] = color.g;
+      array[offset + 2] = color.b;
+    }
+    attribute.needsUpdate = true;
+  }
+
   function applyHighlightColor(buildingId: number | null, boosted: boolean): void {
     if (buildingId === null) return;
     const location = instanceLookup.get(buildingId);
@@ -938,6 +1476,7 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
       return;
     }
     writeOsmColor(buildingId, boosted);
+    writeFarColor(buildingId, boosted);
   }
 
   function setHighlight(buildingId: number | null): void {
@@ -975,14 +1514,21 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
 
     if (pickCandidates.size > 0) {
       const meshes: THREE.Object3D[] = buildingGroups
-        .filter((group) => group.mesh.count > 0)
+        .filter((group) => group.mesh.count > 0 && group.mesh.visible)
         .map((group) => group.mesh);
-      if (osmMesh) meshes.push(osmMesh);
+      // 近 / 远档各 1 个合并网格；faceIndex 映射到「当前绘制顺序」的 buildingId
+      if (osmMesh && osmMesh.visible) meshes.push(osmMesh);
+      if (farMesh && farMesh.visible) meshes.push(farMesh);
       const hits = pickRaycaster.intersectObjects(meshes, false);
       for (const hit of hits) {
         if (hit.object === osmMesh) {
-          const id = osmData?.triangleBuildingIds[hit.faceIndex ?? -1];
-          // 合并网格的三角形按建筑顺序排列，映射不到时视为未命中
+          const id = osmDrawnIds?.[hit.faceIndex ?? -1];
+          if (id === undefined || !pickCandidates.has(id)) continue;
+          result = id;
+          break;
+        }
+        if (hit.object === farMesh) {
+          const id = farDrawnIds?.[hit.faceIndex ?? -1];
           if (id === undefined || !pickCandidates.has(id)) continue;
           result = id;
           break;
@@ -1043,17 +1589,20 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
     currentProfile = profile;
     renderer.setPixelRatio(resolveDpr(profile.tier, globalThis.devicePixelRatio));
 
-    sun.castShadow = profile.shadowEnabled;
+    sun.castShadow = profile.shadowEnabled && !displayActive;
     setShadowMapSize(profile.shadowMapSize);
     sun.shadow.radius = profile.shadowRadius;
 
-    // 窗格：high/mid 用程序化窗格，low 退化成顶点色 + 单层暗窗带（不重编译 shader）
-    const windowsEnabled = profile.tier !== 'low';
+    // 窗格：high/mid 用程序化窗格，low 退化成顶点色 + 单层暗窗带（不重编译 shader）；
+    // 展示模式统一关窗格，让建筑回到低对比的米白体块
+    const windowsEnabled = profile.tier !== 'low' && !displayActive;
     for (const uniforms of facadeUniforms) {
       uniforms.uWindowsEnabled.value = windowsEnabled ? 1 : 0;
     }
     if (waterMaterial) {
-      waterMaterial.uniforms.uSimplify.value = profile.tier === 'low' ? 1 : 0;
+      // 展示模式按全览距离简化水面：关掉高频法线扰动，避免远距离摩尔纹
+      waterMaterial.uniforms.uSimplify.value =
+        profile.tier === 'low' || displayActive ? 1 : 0;
     }
 
     applyInstanceLimit();
@@ -1206,6 +1755,10 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
   function resetView(): void {
     cancelFlight();
     focusPoint = null;
+    if (displayActive) {
+      applyDisplayPose();
+      return;
+    }
     camera.position.copy(initialCameraPosition);
     controls.target.copy(initialTarget);
     controls.update();
@@ -1223,6 +1776,144 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
     applyCameraConstraints(camera.position, controls.target, heightAt);
   }
 
+  /* ----------------------- 展示模式 ----------------------- */
+
+  /** 展示模式入画参数：板顶取当前 DEM 最高点，板底取 DIORAMA.baseY */
+  function displayFitInput(): DisplayPoseInput {
+    return {
+      aspect: viewport.width / Math.max(1, viewport.height),
+      halfExtent: DIORAMA.outerHalfExtent,
+      topY: terrainField?.maxHeight ?? 110,
+      bottomY: DIORAMA.baseY,
+      fovDeg: DISPLAY_VIEW.fovDeg,
+    };
+  }
+
+  /** 清掉 OrbitControls 的阻尼残量：切模式时避免相机继续漂移几帧 */
+  function clearOrbitDamping(): void {
+    const damping = controls.enableDamping;
+    controls.enableDamping = false;
+    controls.update();
+    controls.enableDamping = damping;
+  }
+
+  /** 默认展示机位：整块 4.5km 入画，FOV 26°、俯角 42°、方位 -30° */
+  function applyDisplayPose(): void {
+    const pose = displayPose(displayFitInput());
+    displayDistance = pose.distance;
+    camera.fov = pose.fovDeg;
+    camera.near = 1;
+    camera.far = Math.max(DISPLAY_VIEW.farPlane, pose.distance * 2.5);
+    camera.updateProjectionMatrix();
+
+    controls.target.set(pose.targetX, pose.targetY, pose.targetZ);
+    camera.position.set(pose.x, pose.y, pose.z);
+    controls.minDistance = pose.distance * DISPLAY_VIEW.minDistanceFactor;
+    controls.maxDistance = pose.distance * DISPLAY_VIEW.maxDistanceFactor;
+    // 俯角 32–52° 对应极角 38–58°：既能小幅旋转，也不会转到板下
+    controls.minPolarAngle = ((90 - DISPLAY_VIEW.maxDepressionDeg) * Math.PI) / 180;
+    controls.maxPolarAngle = ((90 - DISPLAY_VIEW.minDepressionDeg) * Math.PI) / 180;
+    clearOrbitDamping();
+    lastClamp = applyCameraConstraints(camera.position, controls.target, heightAt, {
+      skipHorizontal: true,
+      minDistance: controls.minDistance,
+      maxDistance: controls.maxDistance,
+      clearance: 40,
+    });
+  }
+
+  function disposeDisplayExtras(): void {
+    if (displayClouds) {
+      scene.remove(displayClouds.mesh);
+      displayClouds.dispose();
+      displayClouds = null;
+    }
+    if (displayShadow) {
+      scene.remove(displayShadow.mesh);
+      displayShadow.dispose();
+      displayShadow = null;
+    }
+  }
+
+  function setDisplayMode(active: boolean): DisplaySceneState {
+    if (active === displayActive) return getDisplayState();
+    if (active) {
+      displaySaved = {
+        position: camera.position.clone(),
+        target: controls.target.clone(),
+        fov: camera.fov,
+        near: camera.near,
+        far: camera.far,
+        minDistance: controls.minDistance,
+        maxDistance: controls.maxDistance,
+        minPolarAngle: controls.minPolarAngle,
+        maxPolarAngle: controls.maxPolarAngle,
+        enablePan: controls.enablePan,
+      };
+      displayActive = true;
+      controls.enablePan = false;
+      applyDisplayLook();
+      if (currentProfile) applyQuality(currentProfile);
+      rebuildAllLayers();
+      applyDisplayPose();
+
+      if (!displayClouds) {
+        displayClouds = new CloudField();
+        scene.add(displayClouds.mesh);
+        displayClouds.update(performance.now() * 0.001, camera);
+      }
+      if (!displayShadow) {
+        displayShadow = createContactShadow({
+          size: DIORAMA.outerHalfExtent * 3.4,
+          y: DIORAMA.baseY - 26,
+          opacity: 0.9,
+        });
+        scene.add(displayShadow.mesh);
+      }
+      markShadowDirty();
+    } else {
+      displayActive = false;
+      disposeDisplayExtras();
+      applyDisplayLook();
+      if (currentProfile) applyQuality(currentProfile);
+      rebuildAllLayers();
+
+      const saved = displaySaved;
+      if (saved) {
+        camera.position.copy(saved.position);
+        controls.target.copy(saved.target);
+        camera.fov = saved.fov;
+        camera.near = saved.near;
+        camera.far = saved.far;
+        camera.updateProjectionMatrix();
+        controls.minDistance = saved.minDistance;
+        controls.maxDistance = saved.maxDistance;
+        controls.minPolarAngle = saved.minPolarAngle;
+        controls.maxPolarAngle = saved.maxPolarAngle;
+        controls.enablePan = saved.enablePan;
+        clearOrbitDamping();
+        lastClamp = applyCameraConstraints(camera.position, controls.target, heightAt);
+        displaySaved = null;
+      }
+      displayDistance = 0;
+      markShadowDirty();
+    }
+    return getDisplayState();
+  }
+
+  function getDisplayState(): DisplaySceneState {
+    return {
+      active: displayActive,
+      clouds: displayClouds?.count ?? 0,
+      contactShadow: displayShadow !== null,
+      fov: camera.fov,
+      distance: displayDistance,
+      minDistance: controls.minDistance,
+      maxDistance: controls.maxDistance,
+      roadTriangles: displayRoadTriangles,
+    };
+  }
+
   function getCameraState(): CameraState {
     const distance = camera.position.distanceTo(controls.target);
     const fovRad = (camera.fov * Math.PI) / 180;
@@ -1237,6 +1928,7 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
       targetY: controls.target.y,
       targetZ: controls.target.z,
       distance,
+      fov: camera.fov,
       pixelsPerMeter,
       width: viewport.width,
       height: viewport.height,
@@ -1256,13 +1948,14 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
     };
   }
 
-  /* ----------------------- 建筑 LOD 预留（本轮不做） ----------------------- */
+  /* ----------------------- 建筑 LOD 开关（?lod=0 对照） ----------------------- */
 
-  let buildingLod: DemLevel = 'near';
-
-  function setBuildingLod(level: DemLevel): void {
-    // 见 SceneBundle.setBuildingLod 的注释：1800 栋 / 2.1 万三角形，暂不拆 LOD
-    buildingLod = level;
+  function setBuildingLodEnabled(enabled: boolean): void {
+    if (buildingLodEnabled === enabled) return;
+    buildingLodEnabled = enabled;
+    buildingLod?.setEnabled(enabled);
+    buildingLodStats = { ...buildingLodStats, enabled };
+    markShadowDirty();
   }
 
   function resize(): void {
@@ -1280,6 +1973,8 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
 
     camera.aspect = width / height;
     camera.updateProjectionMatrix();
+    // 画幅变化后重新计算展示机位距离，保证整块沙盘仍在画面内
+    if (displayActive) applyDisplayPose();
   }
 
   /* ----------------------- 阴影 texel snapping ----------------------- */
@@ -1317,13 +2012,23 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
   }
 
   function render(): void {
+    const renderStartedAt = performance.now();
+    lodSwitchedThisFrame = false;
     if (flightPlan) {
       stepFlight(performance.now());
     } else {
       controls.update();
       stepFocus();
     }
-    lastClamp = applyCameraConstraints(camera.position, controls.target, heightAt);
+    lastClamp = displayActive
+      ? applyCameraConstraints(camera.position, controls.target, heightAt, {
+          skipHorizontal: true,
+          minDistance: controls.minDistance,
+          maxDistance: controls.maxDistance,
+          clearance: 40,
+        })
+      : applyCameraConstraints(camera.position, controls.target, heightAt);
+    updateBuildingLod();
     if (roadNameLayer) {
       const cameraState = getCameraState();
       roadNameLayer.update({
@@ -1337,12 +2042,28 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
     updateShadowCamera();
     if (terrainLod) terrainStats = terrainLod.update(camera.position);
     if (waterMaterial) waterMaterial.uniforms.uTime.value = performance.now() * 0.001;
+    if (displayClouds) displayClouds.update(performance.now() * 0.001, camera);
     renderer.render(scene, camera);
+
+    if (lodSwitchedThisFrame) {
+      buildingLodStats = {
+        ...buildingLodStats,
+        lastSwitchFrameMs: performance.now() - renderStartedAt,
+      };
+    }
   }
 
   function dispose(): void {
     controls.dispose();
     disposeBuildings();
+    disposeDisplayExtras();
+    if (displayRoadMesh) {
+      scene.remove(displayRoadMesh);
+      displayRoadMesh.geometry.dispose();
+      displayRoadMesh = null;
+    }
+    displayRoadMaterial?.dispose();
+    displayRoadMaterial = null;
     if (roadNameLayer) {
       scene.remove(roadNameLayer.mesh);
       roadNameLayer.dispose();
@@ -1413,6 +2134,7 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
     setRoads(items) {
       roadsData = items;
       rebuildStaticLines();
+      rebuildDisplayRoads();
     },
     setWater(water) {
       waterData = water;
@@ -1425,6 +2147,8 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
     cancelFocus,
     resetView,
     setView,
+    setDisplayMode,
+    getDisplayState,
     getCameraState,
     projectToScreen,
     resize,
@@ -1433,7 +2157,8 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
     getFootprintStats: () => footprintStats,
     getRenderedBuildingCount: () =>
       osmCount + buildingGroups.reduce((sum, group) => sum + group.mesh.count, 0),
-    setBuildingLod,
-    getBuildingLod: () => buildingLod,
+    setBuildingLodEnabled,
+    isBuildingLodEnabled: () => buildingLodEnabled,
+    getBuildingLodStats: () => buildingLodStats,
   };
 }

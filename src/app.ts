@@ -50,6 +50,8 @@ import {
 import { createScene, type SceneBundle } from './scene/createScene';
 import { createBenchPanel, type BenchPanel } from './ui/benchPanel';
 import { createDetailCard } from './ui/detailCard';
+import { buildDisplayLabels, DisplayLabelLayer } from './ui/displayLabels';
+import { displayTitle, parseDisplayView, withDisplayView } from './ui/displayMode';
 import { createHud, type Hud } from './ui/hud';
 import { buildLabelSpecs, LABEL_CAP, LabelLayer, type LabelSpec } from './ui/labels';
 
@@ -138,6 +140,8 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
   const storage = safeStorage();
   const search = new URLSearchParams(window.location.search);
   const benchEnabled = search.get('bench') === '1';
+  // 展示模式入口：?view=display；基准采集优先，二者同时出现时忽略展示
+  const initialDisplay = !benchEnabled && parseDisplayView(window.location.search);
   const benchMode: BenchMode = parseBenchMode(search.get('mode'));
   // cycle 默认 180s（4×45s），long 默认 600s（10 个 60s 桶），pose 保持 60s
   const benchDefaultSeconds =
@@ -160,6 +164,8 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
 
   let cityId: CityId = resolveCityId(search.get('city'));
   const sceneBundle: SceneBundle = createScene(canvas);
+  // ?lod=0 关闭建筑 LOD（全部近档），作为远档对照
+  sceneBundle.setBuildingLodEnabled(search.get('lod') !== '0');
   const monitor = new PerfMonitor({ windowMs: WINDOW_MS });
   const watchdog = new AdaptiveTierWatchdog(quality.tier);
 
@@ -220,6 +226,16 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
   labels.setSpecs(buildLabelSpecs(loaded, pois));
   labels.setCap(quality.tier === 'low' ? LABEL_CAP.low : LABEL_CAP.default);
 
+  // 展示模式标签层：圆形图标 + 胶囊 + 引线，每城 10–14 个，与标准标签互不复用 DOM
+  const displayLabelRoot = document.querySelector<HTMLElement>('#display-labels');
+  if (!displayLabelRoot) throw new Error('缺少展示模式标签容器');
+  const displayLabels = new DisplayLabelLayer({
+    root: displayLabelRoot,
+    projector: (east, north) => sceneBundle.projectToScreen(east, north),
+  });
+  displayLabels.setVisible(false);
+  displayLabels.setSpecs(buildDisplayLabels(pois, loaded.water));
+
   const card = createDetailCard(cardRoot);
   let activeLabelId: string | null = null;
 
@@ -245,6 +261,7 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
     labels.setSpecs(buildLabelSpecs(assets, pois));
     labels.setCap(quality.tier === 'low' ? LABEL_CAP.low : LABEL_CAP.default);
     labels.setFocus(null);
+    displayLabels.setSpecs(buildDisplayLabels(pois, assets.water));
     activeLabelId = null;
 
     assetSummary = summarize(assets, quality.tier);
@@ -298,6 +315,7 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
       sceneBundle.cancelFocus();
       sceneBundle.setHighlight(null);
       labels.setSpecs([]);
+      displayLabels.setSpecs([]);
 
       await applyCityAssets(assets);
       sceneBundle.applyQuality(quality.profile);
@@ -311,6 +329,7 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
         history.replaceState(null, '', url);
       }
       hud.setCity(nextCity);
+      refreshDisplayChrome();
       hud.setStatus(
         `${describeStatus(quality.profile, assetSummary, cityOption(nextCity).nameZh)} · 切城 ${lastCitySwitchMs}ms`,
       );
@@ -721,6 +740,92 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
       labels.setVisible(!labels.isVisible());
       hud.update(getSnapshot());
     },
+    onToggleDisplay: () => {
+      setDisplayMode(!displayActive);
+    },
+  });
+
+  /* --------------------------- 展示模式 --------------------------- */
+
+  const displayRoot = document.querySelector<HTMLElement>('#display-ui');
+  const displayTitleZh = document.querySelector<HTMLElement>('#display-title-zh');
+  const displayTitleEn = document.querySelector<HTMLElement>('#display-title-en');
+  const displayCitySelect = document.querySelector<HTMLSelectElement>('#display-city-select');
+  const displayExitButton = document.querySelector<HTMLButtonElement>('#display-exit');
+
+  if (displayCitySelect) {
+    displayCitySelect.textContent = '';
+    for (const city of CITY_OPTIONS) {
+      const optionEl = document.createElement('option');
+      optionEl.value = city.id;
+      optionEl.textContent = city.nameZh;
+      displayCitySelect.append(optionEl);
+    }
+    displayCitySelect.value = cityId;
+  }
+
+  let displayActive = false;
+  let standardLabelsVisible = labels.isVisible();
+  let cityAtDisplayEntry: CityId | null = null;
+  let displaySwitchMs: number | null = null;
+
+  function refreshDisplayChrome(): void {
+    const title = displayTitle(cityId);
+    if (displayTitleZh) displayTitleZh.textContent = title.zh;
+    if (displayTitleEn) displayTitleEn.textContent = title.en;
+    if (displayCitySelect) displayCitySelect.value = cityId;
+  }
+
+  /**
+   * 进入 / 退出展示模式。
+   * - 进入：藏标准 HUD 与 DOM 标签，切展示机位 / 配色 / 云，写 URL `?view=display`；
+   * - 退出：完整恢复原 HUD、标签可见性与相机参数；展示期间切过城则回到当前城市初始视角。
+   */
+  function setDisplayMode(
+    active: boolean,
+    options: { updateUrl?: boolean } = {},
+  ): boolean {
+    if (active === displayActive) return displayActive;
+    const startedAt = performance.now();
+    displayActive = active;
+
+    if (active) {
+      closeAll();
+      standardLabelsVisible = labels.isVisible();
+      labels.setVisible(false);
+      cityAtDisplayEntry = cityId;
+      sceneBundle.setDisplayMode(true);
+      displayLabels.setVisible(true);
+      refreshDisplayChrome();
+      displayRoot?.removeAttribute('hidden');
+      document.documentElement.dataset.display = '1';
+    } else {
+      sceneBundle.setDisplayMode(false);
+      displayLabels.setVisible(false);
+      labels.setVisible(standardLabelsVisible);
+      displayRoot?.setAttribute('hidden', '');
+      document.documentElement.dataset.display = '0';
+      if (cityAtDisplayEntry !== null && cityAtDisplayEntry !== cityId) {
+        sceneBundle.resetView();
+      }
+      cityAtDisplayEntry = null;
+    }
+    displaySwitchMs = Math.round(performance.now() - startedAt);
+
+    if (options.updateUrl !== false) {
+      history.replaceState(null, '', withDisplayView(window.location.href, active));
+    }
+    hud.update(getSnapshot());
+    return displayActive;
+  }
+
+  displayExitButton?.addEventListener('click', () => setDisplayMode(false));
+  displayCitySelect?.addEventListener('change', () => {
+    const next = displayCitySelect.value;
+    if (!next || next === cityId) return;
+    void switchCity(next as CityId).catch((error: unknown) => {
+      console.error('[city-switch]', error);
+    });
   });
 
   // 单一入口：按钮 / URL / 存储 / 脚本 API 都从这里重新应用档位
@@ -737,6 +842,9 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
   sceneBundle.applyQuality(quality.profile);
   hud.setTier(quality.tier);
   hud.setStatus('加载真实资产…');
+
+  // 冷启动 URL 进入展示模式：在预热前切换，让材质 / 着色器按展示配色完成编译
+  if (initialDisplay) setDisplayMode(true, { updateUrl: false });
 
   // 冷启动预热：三档各编译一遍 + 静默渲染一帧，加载遮罩（data-app-ready）等这里结束才撤
   const prewarm = await sceneBundle.prewarm([
@@ -758,6 +866,8 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
     const start = pointerStart;
     pointerStart = null;
     if (!start) return;
+    // 展示模式下画布不响应拾取，避免误开详情卡破坏画面
+    if (displayActive) return;
     if (Math.hypot(event.clientX - start.x, event.clientY - start.y) > 6) return;
     // 飞行中拾取暂停：点击直接忽略，不误清当前卡片
     if (sceneBundle.isFlying()) return;
@@ -770,7 +880,12 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
     selectBuilding(buildingId);
   };
   const onKeyDown = (event: KeyboardEvent): void => {
-    if (event.key === 'Escape') closeAll();
+    if (event.key !== 'Escape') return;
+    if (displayActive) {
+      setDisplayMode(false);
+      return;
+    }
+    closeAll();
   };
 
   canvas.addEventListener('pointerdown', onPointerDown);
@@ -799,7 +914,7 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
       footprints: sceneBundle.getFootprintStats(),
       labels: labels.getStats(),
       roadNames: sceneBundle.getRoadNameStats(),
-      lod: { ...sceneBundle.getTerrainStats(), buildingLevel: sceneBundle.getBuildingLod() },
+      lod: { ...sceneBundle.getTerrainStats(), building: sceneBundle.getBuildingLodStats() },
       camera: {
         x: cameraState.x,
         y: cameraState.y,
@@ -829,6 +944,11 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
         total: pois.length,
         mapped: poiByBuildingId.size,
         selectedId: currentPoiId(),
+      },
+      display: {
+        ...sceneBundle.getDisplayState(),
+        labels: displayLabels.getStats(),
+        lastSwitchMs: displaySwitchMs,
       },
       focus: activeLabelId,
       ready,
@@ -870,6 +990,9 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
         cameraEast: cameraState.x,
         cameraNorth: -cameraState.z,
       });
+      if (displayActive) {
+        displayLabels.update({ width: cameraState.width, height: cameraState.height });
+      }
     }
 
     const info = sceneBundle.renderer.info.render;
@@ -904,7 +1027,7 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
   }, HUD_INTERVAL_MS);
 
   const api: PerfApi = {
-    version: '0.4.0',
+    version: '0.5.0',
     get ready() {
       return ready;
     },
@@ -1000,6 +1123,29 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
     getCityId(): string {
       return cityId;
     },
+    setDisplayMode(active: boolean): boolean {
+      return setDisplayMode(active);
+    },
+    isDisplayMode(): boolean {
+      return displayActive;
+    },
+    getDisplayLabels() {
+      return displayLabels.getSpecs().map((spec) => ({
+        id: spec.id,
+        kind: spec.kind,
+        name: spec.name,
+        east: spec.east,
+        north: spec.north,
+      }));
+    },
+    setBuildingLodEnabled(enabled: boolean): boolean {
+      sceneBundle.setBuildingLodEnabled(enabled);
+      hud.update(getSnapshot());
+      return sceneBundle.isBuildingLodEnabled();
+    },
+    isBuildingLodEnabled(): boolean {
+      return sceneBundle.isBuildingLodEnabled();
+    },
   };
   installPerfApi(api);
 
@@ -1014,6 +1160,7 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
       window.removeEventListener('keydown', onKeyDown);
       unsubscribeQuality();
       labels.dispose();
+      displayLabels.dispose();
       card.dispose();
       benchPanel?.dispose();
       hud.dispose();

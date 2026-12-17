@@ -1,7 +1,13 @@
-import type { AssetSummary, BuildingRecord, DemLevel } from '../assets/schema';
+import type { AssetSummary, BuildingRecord } from '../assets/schema';
 import type { QualityProfile, QualityTier } from '../quality/quality';
-import type { FootprintStats, RoadNameStats } from '../scene/createScene';
+import type {
+  BuildingLodStats,
+  DisplaySceneState,
+  FootprintStats,
+  RoadNameStats,
+} from '../scene/createScene';
 import type { TerrainLodStats } from '../scene/terrainLodMesh';
+import type { DisplayLabelStats } from '../ui/displayLabels';
 import type { LabelStats } from '../ui/labels';
 import type { BenchResult } from './bench';
 import type { PerfReport } from './perfMonitor';
@@ -81,7 +87,7 @@ export interface PerfSnapshot extends PerfReport {
   roadNames: RoadNameStats;
   /** OSM 真实 footprint 合并网格与地形贴合统计 */
   footprints: FootprintStats;
-  lod: TerrainLodStats & { buildingLevel: DemLevel };
+  lod: TerrainLodStats & { building: BuildingLodStats };
   camera: CameraSnapshot;
   card: {
     open: boolean;
@@ -92,6 +98,11 @@ export interface PerfSnapshot extends PerfReport {
   pick: PickSnapshot;
   flight: FlightSnapshot;
   poi: PoiSnapshot;
+  /** 展示模式：机位 / 云 / 标签 / 模式切换耗时 */
+  display: DisplaySceneState & {
+    labels: DisplayLabelStats;
+    lastSwitchMs: number | null;
+  };
   /** 当前聚焦/开卡的标签 id */
   focus: string | null;
   ready: boolean;
@@ -152,6 +163,20 @@ export interface PerfApi {
   getBenchResult(): BenchResult | null;
   /** 基准是否还在采集 */
   readonly isBenchRunning: boolean;
+  /** 进入 / 退出展示模式，返回切换后的状态 */
+  setDisplayMode(active: boolean): boolean;
+  isDisplayMode(): boolean;
+  /** 展示模式标签清单（图标类别 + 名称 + ENU），供冒烟断言 */
+  getDisplayLabels(): {
+    id: string;
+    kind: 'landmark' | 'park' | 'bridge' | 'plaza' | 'water';
+    name: string;
+    east: number;
+    north: number;
+  }[];
+  /** 建筑 LOD 开关（?lod=0 对照用），返回切换后的状态 */
+  setBuildingLodEnabled(enabled: boolean): boolean;
+  isBuildingLodEnabled(): boolean;
 }
 
 declare global {
