@@ -90,7 +90,7 @@ npm run assets:build -- --city all --data-root /path/to/shared
 
 ### 展示模式（HUD 按钮 / `?view=display`）
 
-把 4km 真实沙盘临时切成「悬浮插画沙盘」视图，**不改数据管线、不新增资产**：
+把 4km 真实沙盘临时切成「悬浮插画沙盘」视图，**不改数据管线**（AO 为构建期预烘焙资产）：
 
 - 入口：HUD「展示模式」按钮或 `?view=display`，与 `?city=zhuzhou|changsha` 兼容；切城后保持展示模式，退出后恢复完整 HUD / 标签 / 相机。`?bench=1` 优先，二者同时出现时忽略展示。
 - 镜头：FOV 26°、方位 -30°、俯角 42°；按画幅二分数值求出「整块 4.5km 外沿（含圆角）入画」的距离并垂直居中。旋转限制俯角 32–52°、缩放 ±24%，相机始终高于板底。
@@ -99,6 +99,7 @@ npm run assets:build -- --city all --data-root /path/to/shared
 - 配色：地形亮手绘绿、公园深一档、道路暖橙 + 奶油描边（描边与核心合并 1 draw call）、水系浅蓝 + 深色岸线、建筑米白并关闭窗格；方向光阴影关闭，半球光抬到 2.05。
 - 标签：圆形内联 SVG 图标（地标 / 公园 / 桥梁 / 广场 / 水系）+ 胶囊 + 引线 + 圆点，三层引线错层避让，每城 10–14 个、不显示路名；左上角中文 + 英文标题卡，右下角「退出展示」。
 - 水面越界：长沙 `water.json` 的湘江 / 咸嘉湖多边形超出 4km 方框，展示模式在 shader 里按高度图 UV 裁掉方框外的水面（标准视图同样生效）。
+- 烘焙 AO：构建期从仓库已有建筑 / DEM / 公园离线烘焙 `ao.bin`（AOB1：32B 头 + 逐栋立面 u8 + 256² 地面天空可见度 u8），展示模式在地形 / 公园 / 展示道路 / 建筑材质里按世界坐标采样，逐栋立面再叠 0–16m 的垂直渐变；不新增 draw call、不做后处理。株洲 67,368B / 烘焙 130ms，长沙 71,132B / 81ms；`npm run assets:ao` 可单独重建。标准模式 `uAOStrength` 恒为 0（乘 1 不变），`?ao=0` 可关闭。实测两城加 AO 前后展示模式 draw call / 三角形完全一致（株洲 21 / 61,623，长沙 20 / 110,839）。
 - 实测（SwiftShader 1440×900，high）：株洲 **21 draw call / 62,412 三角形**，长沙 **20 / 160,864**；展示模式切换 9–14ms，两城切城仍 ≤1s。
 
 
@@ -279,14 +280,17 @@ python3 -m http.server 4174 --directory /tmp/pages
 ## 10. 测试
 
 ```bash
-npm test        # 256 个单测
-npm run smoke   # Chromium：10 个用例（拖拽/切档、标签/路名/卡片/边界、基准三机位短跑、基准 cycle 短跑、基准 long 短跑、手动切档事件、M2 坡地贴合、M1 拾取闭环、M2 双城切换、M2 展示模式）
+npm test        # 289 个单测
+npm run smoke   # Chromium：12 个用例（拖拽/切档、标签/路名/卡片/边界、基准三机位短跑、基准 cycle 短跑、基准 long 短跑、手动切档事件、M2 坡地贴合、M1 拾取闭环、M2 双城切换、M2 展示模式、M2 建筑 LOD、M2 建筑 LOD 关闭对照）
 ```
 
 - `src/geo/enu.test.ts`：ENU 正反算、往返 < 1cm、EPSG:3857 反例。
 - `src/assets/readers.test.ts`：32B 建筑记录、DEM2 uint16、魔数/版本/截断报错。
 - `src/assets/terrain.test.ts`：4 块拼合、共享边一致、双线性插值、索引数。
 - `scripts/build-assets.test.mjs`：同输入两次构建字节一致、manifest sha 校验、切瓦片共享边、脚本 ENU 与运行时 ENU 一致、footprints 资产 100 条。
+- `scripts/ao-bake.test.mjs`：烘焙确定性、建筑旁 vs 开阔地、公园树冠遮蔽、AOB1 编码偏移、提交的 `ao.bin` 与 manifest 的 sha / 体积 / 立面条数一致。
+- `src/assets/ao.test.ts`：AOB1 解析（魔数 / 版本 / 网格 / 长度）、归一化、地面双线性采样与越界夹取。
+- `src/scene/bakedAO.test.ts`：AO 强度只在展示模式生效（标准模式 / 无资产 / `?ao=0` 恒为 0）、白色兜底纹理、u8 映射。
 - `src/scene/buildingStyles.test.ts`：原型判定阈值、批次上限 8、确定性、逐栋色调范围。
 - `src/scene/terrainLodMesh.test.ts`：切档不重建几何（几何 / position 属性 / 索引对象引用不变，只改 drawRange 与可见性）。
 - `src/poi/pois.test.ts`：POI 派生（神农城 + 10 公园 + 2 桥）、桥名去重 / 步行街排除、120m 关联半径、来源字段、连续 20 次切换反查。

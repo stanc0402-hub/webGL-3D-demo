@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { FACADE_AO_GLSL } from './bakedAO';
 import { FACADE, FACADE_EXTRAS, PALETTE, type BuildingStyle } from './palette';
 
 /**
@@ -25,9 +26,11 @@ export interface FacadeMaterials {
 const VERTEX_DECL = /* glsl */ `
 attribute float aBaseY;
 attribute float aFade;
+attribute float aAO;
 varying vec3 vFacadeWorld;
 varying float vFacadeBaseY;
 varying float vFacadeFade;
+varying float vAOAO;
 `;
 
 const VERTEX_BODY = /* glsl */ `
@@ -38,12 +41,14 @@ const VERTEX_BODY = /* glsl */ `
   vFacadeWorld = ( modelMatrix * facadeWorld ).xyz;
   vFacadeBaseY = aBaseY;
   vFacadeFade = aFade;
+  vAOAO = aAO;
 `;
 
 const FRAGMENT_DECL = /* glsl */ `
 varying vec3 vFacadeWorld;
 varying float vFacadeBaseY;
 varying float vFacadeFade;
+varying float vAOAO;
 uniform float uFloorHeight;
 uniform float uWindowWidth;
 uniform float uPierWidth;
@@ -147,6 +152,9 @@ const FRAGMENT_BODY = /* glsl */ `
   diffuseColor.rgb = mix( diffuseColor.rgb, glass, windows );
   // low 档：不做逐窗，只用一条柔和的暗窗带保留楼层节奏（别压成黑白条纹）
   diffuseColor.rgb = mix( diffuseColor.rgb, uGlassColor * 0.9, bands * 0.5 );
+
+  // 烘焙 AO：逐栋立面系数 + 近地面渐变，屋顶（wallness≈0）不受影响
+  diffuseColor.rgb *= bakedFacadeAO( localH, wallness );
 }
 `;
 
@@ -190,6 +198,8 @@ export function createFacadeMaterials(options: {
     uWindowVariation: { value: style.windowVariation },
     uWindowDarkest: { value: FACADE_EXTRAS.windowDarkest },
     uWindowBrightest: { value: FACADE_EXTRAS.windowBrightest },
+    // 烘焙 AO 强度：标准模式为 0，材质乘 1 保持原观感
+    uAOStrength: { value: 0 },
   };
 
   const material = new THREE.MeshStandardMaterial({
@@ -206,10 +216,10 @@ export function createFacadeMaterials(options: {
       .replace('#include <common>', `#include <common>\n${VERTEX_DECL}`)
       .replace('#include <begin_vertex>', `#include <begin_vertex>\n${VERTEX_BODY}`);
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', `#include <common>\n${FRAGMENT_DECL}`)
+      .replace('#include <common>', `#include <common>\n${FRAGMENT_DECL}\n${FACADE_AO_GLSL}`)
       .replace('#include <color_fragment>', `#include <color_fragment>\n${FRAGMENT_BODY}`);
   };
-  material.customProgramCacheKey = () => 'facade-v3';
+  material.customProgramCacheKey = () => 'facade-v4';
 
   return { material, uniforms };
 }

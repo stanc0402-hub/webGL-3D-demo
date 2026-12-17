@@ -1,5 +1,7 @@
 import * as THREE from 'three';
+import type { BakedAO } from '../assets/ao';
 import type { TerrainField } from '../assets/terrain';
+import { createAOUniforms, GROUND_AO_GLSL, type AOUniforms } from './bakedAO';
 import { PALETTE, TERRAIN_SHADING } from './palette';
 
 /**
@@ -9,6 +11,7 @@ import { PALETTE, TERRAIN_SHADING } from './palette';
 export interface TerrainMaterial {
   material: THREE.MeshStandardMaterial;
   uniforms: Record<string, THREE.IUniform>;
+  ao: AOUniforms;
 }
 
 const VERTEX_DECL = /* glsl */ `
@@ -44,15 +47,20 @@ const FRAGMENT_BODY = /* glsl */ `
   ramp = mix( ramp, uTerrainHigh, smoothstep( uBandMidY, uBandHighY, h ) );
   float slopeShade = mix( uSlopeFloor, 1.0, clamp( vTerrainUp, 0.0, 1.0 ) );
   diffuseColor.rgb *= ramp * slopeShade;
+  // 烘焙 AO：建筑 / 地形 / 公园产生的天空可见度，只在展示模式生效
+  diffuseColor.rgb *= bakedGroundAO( vTerrainWorld.xz );
 }
 `;
 
-export function createTerrainMaterial(field: TerrainField): TerrainMaterial {
+export function createTerrainMaterial(field: TerrainField, ao: BakedAO | null = null): TerrainMaterial {
   const min = field.minHeight;
   const max = field.maxHeight;
   const span = Math.max(1, max - min);
 
+  const aoUniforms = createAOUniforms(ao);
+
   const uniforms: Record<string, THREE.IUniform> = {
+    ...aoUniforms,
     uTerrainLow: { value: new THREE.Color(PALETTE.terrainLow) },
     uTerrainMid: { value: new THREE.Color(PALETTE.terrainMid) },
     uTerrainHigh: { value: new THREE.Color(PALETTE.terrainHigh) },
@@ -76,10 +84,10 @@ export function createTerrainMaterial(field: TerrainField): TerrainMaterial {
       .replace('#include <common>', `#include <common>\n${VERTEX_DECL}`)
       .replace('#include <begin_vertex>', `#include <begin_vertex>\n${VERTEX_BODY}`);
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', `#include <common>\n${FRAGMENT_DECL}`)
+      .replace('#include <common>', `#include <common>\n${FRAGMENT_DECL}\n${GROUND_AO_GLSL}`)
       .replace('#include <color_fragment>', `#include <color_fragment>\n${FRAGMENT_BODY}`);
   };
-  material.customProgramCacheKey = () => 'terrain-ramp-v2';
+  material.customProgramCacheKey = () => 'terrain-ramp-v3';
 
-  return { material, uniforms };
+  return { material, uniforms, ao: aoUniforms };
 }

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import type { BakedAO } from '../assets/ao';
 import { buildingTint, styleIndexFor } from './buildingStyles';
 import {
   BUILDING_FLAGS,
@@ -13,6 +14,14 @@ import {
 } from '../assets/schema';
 import type { TerrainField } from '../assets/terrain';
 import { resolveDpr, type QualityProfile, type QualityTier } from '../quality/quality';
+import {
+  applyAOToUniforms,
+  aoStrengthFor,
+  createAOUniforms,
+  FACADE_AO_GLSL,
+  GROUND_AO_GLSL,
+  type AOUniforms,
+} from './bakedAO';
 import { applyCameraConstraints, clampHorizontal } from './cameraBounds';
 import {
   BuildingLod,
@@ -150,6 +159,34 @@ const EMPTY_ROAD_NAME_STATS: RoadNameStats = {
   atlasBytes: 0,
   atlasBuildMs: 0,
   atlasCached: false,
+};
+
+/** 烘焙 AO 统计（HUD / 冒烟 / 性能报告用） */
+export interface AOStats {
+  /** ?ao=0 关闭后为 false */
+  enabled: boolean;
+  /** 是否加载到 ao.bin */
+  available: boolean;
+  /** 当前生效强度（标准模式恒为 0） */
+  strength: number;
+  /** 立面 AO 条数（= buildings.bin 记录数） */
+  buildings: number;
+  /** 地面 AO 网格边长 */
+  gridSize: number;
+  /** ao.bin 字节数 */
+  bytes: number;
+  /** 已写入地形 / 公园 / 道路 / 建筑材质 */
+  applied: boolean;
+}
+
+const EMPTY_AO_STATS: AOStats = {
+  enabled: true,
+  available: false,
+  strength: 0,
+  buildings: 0,
+  gridSize: 0,
+  bytes: 0,
+  applied: false,
 };
 
 /** OSM footprint 贴合统计（HUD / 冒烟 / 性能报告用） */
@@ -294,6 +331,11 @@ export interface SceneBundle {
   getRoadNameLabels(): { id: string; name: string; east: number; north: number; angle: number; weight: number }[];
   setWater(water: WaterLayer): void;
   applyQuality(profile: QualityProfile): void;
+  /** 安装烘焙 AO 资产（null = 无 AO）；仅展示模式生效，标准模式强度恒为 0 */
+  setBakedAO(ao: BakedAO | null): void;
+  setAOEnabled(enabled: boolean): void;
+  isAOEnabled(): boolean;
+  getAOStats(): AOStats;
   /**
    * 冷启动预热：逐个档位 applyQuality → 编译着色器 → 静默渲染一帧，
    * 把首帧编译、阴影贴图分配、DPR 缓冲重建全部提前到采集之前。
@@ -444,6 +486,21 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
     enablePan: boolean;
   } | null = null;
 
+  /* --------------------------- 烘焙 AO --------------------------- */
+
+  /**
+   * 离线烘焙 AO（ao.bin）：地面天空可见度纹理 + 逐栋立面系数。
+   * 只在展示模式把 uAOStrength 设为 DISPLAY.aoStrength，标准模式恒为 0（乘 1 不变），
+   * 不增加 draw call、不引入后处理。
+   */
+  let aoData: BakedAO | null = null;
+  let aoEnabled = true;
+  /** 公园多边形与展示道路带的地面 AO uniform（与地形共用同一套采样） */
+  const parkAO = createAOUniforms(null);
+  const displayRoadAO = createAOUniforms(null);
+  /** 远档材质只有强度 uniform，没有地面纹理 */
+  const farAO: Record<string, THREE.IUniform> = { uAOStrength: { value: 0 } };
+
   /* --------------------------- 图层 --------------------------- */
 
   const parkMaterial = new THREE.MeshStandardMaterial({
@@ -452,6 +509,26 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
     metalness: 0,
     side: THREE.DoubleSide,
   });
+  // 公园顶面同样吃烘焙 AO：树荫 / 建筑背阴处的草地不会比周围亮一截
+  parkMaterial.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, parkAO);
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        '#include <common>\nvarying vec3 vParkAOWorld;',
+      )
+      .replace(
+        '#include <begin_vertex>',
+        '#include <begin_vertex>\nvParkAOWorld = ( modelMatrix * vec4( transformed, 1.0 ) ).xyz;',
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', `#include <common>\nvarying vec3 vParkAOWorld;\n${GROUND_AO_GLSL}`)
+      .replace(
+        '#include <color_fragment>',
+        '#include <color_fragment>\ndiffuseColor.rgb *= bakedGroundAO( vParkAOWorld.xz );',
+      );
+  };
+  parkMaterial.customProgramCacheKey = () => 'park-ao-v1';
   let waterMaterial: WaterMaterial | null = null;
   let heightTexture: HeightTexture | null = null;
   // 道路 / 桥 / 水岸线合并成一个带顶点色的线图层（3 → 1 个 draw call）
@@ -752,6 +829,26 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
         polygonOffsetFactor: -2,
         polygonOffsetUnits: -2,
       });
+      // 道路带同样吃地面 AO：楼脚 / 树荫下的路面轻微压暗，避免路比地面更亮
+      displayRoadMaterial.onBeforeCompile = (shader) => {
+        Object.assign(shader.uniforms, displayRoadAO);
+        shader.vertexShader = shader.vertexShader
+          .replace('#include <common>', '#include <common>\nvarying vec3 vRoadAOWorld;')
+          .replace(
+            '#include <begin_vertex>',
+            '#include <begin_vertex>\nvRoadAOWorld = ( modelMatrix * vec4( transformed, 1.0 ) ).xyz;',
+          );
+        shader.fragmentShader = shader.fragmentShader
+          .replace(
+            '#include <common>',
+            `#include <common>\nvarying vec3 vRoadAOWorld;\n${GROUND_AO_GLSL}`,
+          )
+          .replace(
+            '#include <color_fragment>',
+            '#include <color_fragment>\ndiffuseColor.rgb *= bakedGroundAO( vRoadAOWorld.xz );',
+          );
+      };
+      displayRoadMaterial.customProgramCacheKey = () => 'display-road-ao-v1';
     }
     displayRoadMesh = new THREE.Mesh(geometry, displayRoadMaterial);
     displayRoadMesh.name = 'display-road-ribbons';
@@ -767,6 +864,91 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
     rebuildStaticLines();
     rebuildDisplayRoads();
     markShadowDirty();
+  }
+
+  /**
+   * 所有吃地面 AO 的材质 uniform（地形 / 公园 / 展示道路带）。
+   * 每次调用现取，切城重建材质后依然指向新的 IUniform。
+   */
+  function aoTargets(): AOUniforms[] {
+    const targets = [parkAO, displayRoadAO];
+    if (terrainMaterial) targets.push(terrainMaterial.ao);
+    return targets;
+  }
+
+  /** 当前 AO 强度写回全部材质：标准模式 0，展示模式 DISPLAY.aoStrength */
+  function updateAOStrength(): void {
+    const strength = aoStrengthFor(displayActive, aoData, aoEnabled);
+    for (const uniforms of aoTargets()) uniforms.uAOStrength.value = strength;
+    for (const uniforms of facadeUniforms) uniforms.uAOStrength.value = strength;
+    farAO.uAOStrength.value = strength;
+  }
+
+  function aoFor(buildingId: number): number {
+    return aoData?.buildingAO[buildingId] ?? 1;
+  }
+
+  /** 合并几何按逐栋顶点区间回填 aAO（屋顶也填同一值，由 shader 的 wallness 屏蔽） */
+  function fillMergedAO(
+    array: Float32Array,
+    entries: readonly { buildingId: number; vertexStart: number; vertexCount: number }[],
+  ): void {
+    for (const entry of entries) {
+      array.fill(aoFor(entry.buildingId), entry.vertexStart, entry.vertexStart + entry.vertexCount);
+    }
+  }
+
+  /** 已存在的几何（切城 / AO 晚于建筑到达）统一回填 aAO，不重建 draw call */
+  function refreshBuildingAO(): void {
+    for (const group of buildingGroups) {
+      const attribute = group.mesh.geometry.getAttribute('aAO') as
+        | THREE.InstancedBufferAttribute
+        | undefined;
+      if (!attribute) continue;
+      const array = attribute.array as Float32Array;
+      for (let i = 0; i < group.ids.length; i += 1) array[i] = aoFor(group.ids[i]);
+      attribute.needsUpdate = true;
+    }
+    if (osmMesh && osmData) {
+      const attribute = osmMesh.geometry.getAttribute('aAO') as THREE.BufferAttribute | undefined;
+      if (attribute) {
+        fillMergedAO(attribute.array as Float32Array, osmData.entries);
+        attribute.needsUpdate = true;
+      }
+    }
+    if (farMesh && farData) {
+      const attribute = farMesh.geometry.getAttribute('aAO') as THREE.BufferAttribute | undefined;
+      if (attribute) {
+        fillMergedAO(attribute.array as Float32Array, farData.entries);
+        attribute.needsUpdate = true;
+      }
+    }
+  }
+
+  /** 安装 / 切换烘焙 AO（切城时随资产一起换） */
+  function setBakedAO(ao: BakedAO | null): void {
+    aoData = ao;
+    for (const uniforms of aoTargets()) applyAOToUniforms(uniforms, ao);
+    refreshBuildingAO();
+    updateAOStrength();
+  }
+
+  function setAOEnabled(enabled: boolean): void {
+    aoEnabled = enabled;
+    updateAOStrength();
+  }
+
+  function getAOStats(): AOStats {
+    if (!aoData) return { ...EMPTY_AO_STATS, enabled: aoEnabled };
+    return {
+      enabled: aoEnabled,
+      available: true,
+      strength: aoStrengthFor(displayActive, aoData, aoEnabled),
+      buildings: aoData.buildingAO.length,
+      gridSize: aoData.gridSize,
+      bytes: aoData.byteLength,
+      applied: true,
+    };
   }
 
   /** 展示模式配色：地形 / 公园 / 水系 / 灯光整体切到插画调色板 */
@@ -797,6 +979,8 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
     hemi.groundColor.set(displayActive ? DISPLAY.hemiGround : LIGHTING.hemiGround);
     if (displayActive) sun.castShadow = false;
     else if (currentProfile) sun.castShadow = currentProfile.shadowEnabled;
+
+    updateAOStrength();
   }
 
   function setTerrain(fields: Record<DemLevel, TerrainField>): void {
@@ -825,7 +1009,7 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
       terrainMaterial = null;
     }
 
-    terrainMaterial = createTerrainMaterial(fields.near);
+    terrainMaterial = createTerrainMaterial(fields.near, aoData);
     terrainLod = createTerrainLodMesh(fields.near, fields.far, terrainMaterial.material);
     scene.add(terrainLod.group);
     terrainStats = terrainLod.getStats();
@@ -1064,6 +1248,12 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
       // 逐实例 alpha：程序化盒体近 / 远档同尺寸，恒为 1；保留属性供 shader 统一裁切
       const fades = new Float32Array(entries.length).fill(1);
       geometry.setAttribute('aFade', new THREE.InstancedBufferAttribute(fades, 1));
+      // 逐实例立面 AO：楼栋越密集越暗，屋顶由 shader 的 wallness 自动跳过
+      const aoValues = new Float32Array(entries.length);
+      for (let index = 0; index < entries.length; index += 1) {
+        aoValues[index] = aoFor(entries[index].id);
+      }
+      geometry.setAttribute('aAO', new THREE.InstancedBufferAttribute(aoValues, 1));
       const mesh = new THREE.InstancedMesh(geometry, buildingMaterials[materialIndex], entries.length);
       mesh.instanceMatrix.setUsage(THREE.StaticDrawUsage);
       mesh.castShadow = true;
@@ -1127,6 +1317,9 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
       geometry.setAttribute('normal', new THREE.BufferAttribute(data.normals, 3));
       geometry.setAttribute('color', new THREE.BufferAttribute(data.colors, 3));
       geometry.setAttribute('aBaseY', new THREE.BufferAttribute(data.baseYs, 1));
+      const osmAO = new Float32Array(data.positions.length / 3).fill(1);
+      fillMergedAO(osmAO, data.entries);
+      geometry.setAttribute('aAO', new THREE.BufferAttribute(osmAO, 1));
 
       osmFade = new Float32Array(data.positions.length / 3).fill(1);
       osmFadeAttr = new THREE.BufferAttribute(osmFade, 1);
@@ -1191,6 +1384,10 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
       const farGeo = new THREE.BufferGeometry();
       farGeo.setAttribute('position', new THREE.BufferAttribute(far.positions, 3));
       farGeo.setAttribute('normal', new THREE.BufferAttribute(far.normals, 3));
+      farGeo.setAttribute('aBaseY', new THREE.BufferAttribute(far.baseYs, 1));
+      const farAOAttr = new Float32Array(far.positions.length / 3).fill(1);
+      fillMergedAO(farAOAttr, far.entries);
+      farGeo.setAttribute('aAO', new THREE.BufferAttribute(farAOAttr, 1));
       farColorAttr = new THREE.BufferAttribute(far.colors, 4);
       farColorAttr.setUsage(THREE.DynamicDrawUsage);
       farGeo.setAttribute('color', farColorAttr);
@@ -1213,6 +1410,41 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
         metalness: 0.03,
       });
       farMaterial.name = 'building-far';
+      // 远档体块也吃烘焙 AO：按面法线判墙面（屋顶跳过），近地面向上渐变
+      farMaterial.onBeforeCompile = (shader) => {
+        Object.assign(shader.uniforms, farAO);
+        shader.vertexShader = shader.vertexShader
+          .replace(
+            '#include <common>',
+            `#include <common>
+attribute float aAO;
+attribute float aBaseY;
+varying float vAOAO;
+varying float vFarLocalH;
+varying float vFarWallness;`,
+          )
+          .replace(
+            '#include <begin_vertex>',
+            `#include <begin_vertex>
+  vAOAO = aAO;
+  vFarLocalH = max( ( modelMatrix * vec4( transformed, 1.0 ) ).y - aBaseY, 0.0 );
+  vFarWallness = 1.0 - smoothstep( 0.35, 0.65, abs( normal.y ) );`,
+          );
+        shader.fragmentShader = shader.fragmentShader
+          .replace(
+            '#include <common>',
+            `#include <common>
+varying float vAOAO;
+varying float vFarLocalH;
+varying float vFarWallness;
+${FACADE_AO_GLSL}`,
+          )
+          .replace(
+            '#include <color_fragment>',
+            '#include <color_fragment>\ndiffuseColor.rgb *= bakedFacadeAO( vFarLocalH, vFarWallness );',
+          );
+      };
+      farMaterial.customProgramCacheKey = () => 'building-far-ao-v1';
 
       farMesh = new THREE.Mesh(farGeo, farMaterial);
       farMesh.castShadow = true;
@@ -2056,6 +2288,10 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
   function dispose(): void {
     controls.dispose();
     disposeBuildings();
+    // AO 纹理（地形 / 公园 / 展示道路带）统一释放
+    terrainMaterial?.ao.uAOTexture.value.dispose();
+    parkAO.uAOTexture.value.dispose();
+    displayRoadAO.uAOTexture.value.dispose();
     disposeDisplayExtras();
     if (displayRoadMesh) {
       scene.remove(displayRoadMesh);
@@ -2142,6 +2378,10 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
       rebuildStaticLines();
     },
     applyQuality,
+    setBakedAO,
+    setAOEnabled,
+    isAOEnabled: () => aoEnabled,
+    getAOStats,
     heightAt,
     focusOn,
     cancelFocus,
