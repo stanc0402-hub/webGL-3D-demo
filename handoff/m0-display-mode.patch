@@ -1,0 +1,3345 @@
+diff --git a/README.md b/README.md
+index d31d015..e2bca86 100644
+--- a/README.md
++++ b/README.md
+@@ -88,6 +88,20 @@ npm run assets:build -- --city all --data-root /path/to/shared
+ - 阴影：单张 500m 阴影贴图按需重绘（阴影中心移动 ≥ 1 texel 或几何/档位变化才更新），静止时整帧复用。
+ - 不做：水面反射、后处理、移动端适配。
+ 
++### 展示模式（HUD 按钮 / `?view=display`）
++
++把 4km 真实沙盘临时切成「悬浮插画沙盘」视图，**不改数据管线、不新增资产**：
++
++- 入口：HUD「展示模式」按钮或 `?view=display`，与 `?city=zhuzhou|changsha` 兼容；切城后保持展示模式，退出后恢复完整 HUD / 标签 / 相机。`?bench=1` 优先，二者同时出现时忽略展示。
++- 镜头：FOV 26°、方位 -30°、俯角 42°；按画幅二分数值求出「整块 4.5km 外沿（含圆角）入画」的距离并垂直居中。旋转限制俯角 32–52°、缩放 ±24%，相机始终高于板底。
++- 悬浮台：复用 `dioramaBase`，板深 -200m、四角 R=260m，侧壁改为无光照三层水平条纹（草皮 / 棕色土层 / 深色岩层）；板下 1 个 canvas 径向渐变接触阴影，页面背景换奶油色，不开天空。
++- 云：canvas 程序化生成云朵贴图，10 组 billboard 绕板缘缓慢漂移，合并成 1 个 `InstancedMesh`（1 draw call），仅展示模式创建。
++- 配色：地形亮手绘绿、公园深一档、道路暖橙 + 奶油描边（描边与核心合并 1 draw call）、水系浅蓝 + 深色岸线、建筑米白并关闭窗格；方向光阴影关闭，半球光抬到 2.05。
++- 标签：圆形内联 SVG 图标（地标 / 公园 / 桥梁 / 广场 / 水系）+ 胶囊 + 引线 + 圆点，三层引线错层避让，每城 10–14 个、不显示路名；左上角中文 + 英文标题卡，右下角「退出展示」。
++- 水面越界：长沙 `water.json` 的湘江 / 咸嘉湖多边形超出 4km 方框，展示模式在 shader 里按高度图 UV 裁掉方框外的水面（标准视图同样生效）。
++- 实测（SwiftShader 1440×900，high）：株洲 **21 draw call / 62,412 三角形**，长沙 **20 / 160,864**；展示模式切换 9–14ms，两城切城仍 ≤1s。
++
++
+ ## 5. 质量档位
+ 
+ | tier | DPR 上限 | 阴影贴图 | 阴影 | DOM 标签上限 | DEM | 建筑实例上限 |
+@@ -265,8 +279,8 @@ python3 -m http.server 4174 --directory /tmp/pages
+ ## 10. 测试
+ 
+ ```bash
+-npm test        # 222 个单测
+-npm run smoke   # Chromium：9 个用例（拖拽/切档、标签/路名/卡片/边界、基准三机位短跑、基准 cycle 短跑、基准 long 短跑、手动切档事件、M2 坡地贴合、M1 拾取闭环、M2 双城切换）
++npm test        # 256 个单测
++npm run smoke   # Chromium：10 个用例（拖拽/切档、标签/路名/卡片/边界、基准三机位短跑、基准 cycle 短跑、基准 long 短跑、手动切档事件、M2 坡地贴合、M1 拾取闭环、M2 双城切换、M2 展示模式）
+ ```
+ 
+ - `src/geo/enu.test.ts`：ENU 正反算、往返 < 1cm、EPSG:3857 反例。
+@@ -285,7 +299,13 @@ npm run smoke   # Chromium：9 个用例（拖拽/切档、标签/路名/卡片/
+ - `src/perf/budget.test.ts`：draw call ≤30、high/mid ≤500k、low ≤150k、资产 ≤1MB。
+ - `src/ui/labels.test.ts`：分层、权重分桶、AABB 剔除、POI 详情标签、桥梁与公园排序、DOM 标签不含道路名（road=0）、low 档上限 16。
+ - `src/scene/roadNames.test.ts`：道路方向角翻转、按长度取折线中点、同名取最长、总量截断 200、单屏 60 与 AABB 重叠剔除、缩放淡入淡出区间、图集货架打包确定性 / UV 翻转 / 超限报错、贴地几何顶点（lift=1.6m）与索引数。
+-- `tests/smoke.spec.ts`：真实资产加载、draw call < 30、1800 栋、两档 DEM 各 64 块、标签/开卡/相机边界、远层只聚焦、贴地路名 1 draw call / 单屏 ≤60 / 总量 ≤200 / 图集 ≤300KB、标签层开关不影响路名、切档后路名不变、远层路名淡出为 0、OSM footprint 100 锚点 / 663 源顶点 / 6936B / 1 draw call / 基座间隙 ≤0.2m、坡地贴合截图、切档后合并网格不丢、3D 点建筑高亮（拾取 ≤8ms）、点 POI 开卡、飞到 POI 终点误差 ≤5m、普通建筑卡字段、连续 20 次切换、基准 pose / cycle / long 短跑字段齐全（cycle 4 段顺序 + 切档耗时、long 桶 + heap 序列）、运行中手动切档写入 `tierEvents`、双城切换（长沙 5564 栋 / 10 公园 / 5387 footprint / 14 POI / low ≤150k / 切城 ≤1s，切回株洲 1800 栋且 DOM 标签数量与相机复位）、无 console error。
++- `src/scene/displayCamera.test.ts`：FOV / 俯角 / 方位边界、三种画幅 + 竖屏下 8 个角点入画、画幅越窄机位越远、相机高于板顶与板底、缩放与俯角夹紧（不出板下）。
++- `src/scene/clouds.test.ts`：8–12 组云、全部在板缘外侧、四象限分布、布置确定性、120s 漂移 ≤90° 且半径不变、上下浮动 ≤20m。
++- `src/ui/displayLabels.test.ts`：五类图标 SVG 与中文名、广场 / 水系按名称识别、水系面积、株洲 14 个（13 POI + 神农湖）与长沙 14 个（含 2 广场 / 2 水系）、上限 14 与同名去重、胶囊尺寸估算。
++- `src/ui/displayMode.test.ts`：`?view=display` 解析、切城保持 view、退出只删 view、两城中英文标题。
++- `src/scene/roadRibbon.test.ts`：描边 + 核心两次 pass 三角形数、顶点贴地抬高、颜色写入顺序、空折线。
++- `src/scene/dioramaBase.test.ts`：板深 -180～-220m、外沿 4.5km、四个拐角顶点落在 R=260m 圆弧上。
++- `tests/smoke.spec.ts`：真实资产加载、draw call < 30、1800 栋、两档 DEM 各 64 块、标签/开卡/相机边界、远层只聚焦、贴地路名 1 draw call / 单屏 ≤60 / 总量 ≤200 / 图集 ≤300KB、标签层开关不影响路名、切档后路名不变、远层路名淡出为 0、OSM footprint 100 锚点 / 663 源顶点 / 6936B / 1 draw call / 基座间隙 ≤0.2m、坡地贴合截图、切档后合并网格不丢、3D 点建筑高亮（拾取 ≤8ms）、点 POI 开卡、飞到 POI 终点误差 ≤5m、普通建筑卡字段、连续 20 次切换、基准 pose / cycle / long 短跑字段齐全（cycle 4 段顺序 + 切档耗时、long 桶 + heap 序列）、运行中手动切档写入 `tierEvents`、双城切换（长沙 5564 栋 / 10 公园 / 5387 footprint / 14 POI / low ≤150k / 切城 ≤1s，切回株洲 1800 栋且 DOM 标签数量与相机复位）、展示模式（两城 FOV 26 / 云 10 / 标签 10–14 / draw call ≤30 / 切城保持 / 退出恢复 HUD、相机与 URL）、无 console error。
+ 
+ ## 11. 下一步
+ 
+diff --git a/index.html b/index.html
+index b58a918..b339333 100644
+--- a/index.html
++++ b/index.html
+@@ -21,6 +21,24 @@
+ 
+       <div id="label-layer" class="label-layer" aria-hidden="true"></div>
+ 
++      <!-- 展示模式：标题卡 + 城市切换 + 退出 + 圆形图标标签 -->
++      <div id="display-ui" class="display" hidden>
++        <header class="display__title">
++          <p class="display__eyebrow">悬浮插画沙盘 · 4 km</p>
++          <h2 id="display-title-zh" class="display__zh">株洲</h2>
++          <p id="display-title-en" class="display__en">Zhuzhou</p>
++        </header>
++
++        <div class="display__city">
++          <label class="display__city-label" for="display-city-select">城市</label>
++          <select id="display-city-select" class="display__city-select" aria-label="切换城市"></select>
++        </div>
++
++        <button type="button" id="display-exit" class="display__exit">退出展示</button>
++
++        <div id="display-labels" class="display-labels" aria-hidden="true"></div>
++      </div>
++
+       <aside id="detail-card" class="card" hidden></aside>
+ 
+       <section id="bench-panel" class="bench" hidden aria-label="基准模式"></section>
+@@ -59,6 +77,9 @@
+         <button type="button" id="label-toggle" class="hud__reset" aria-pressed="true">
+           标签层：开
+         </button>
++        <button type="button" id="display-toggle" class="hud__reset hud__display">
++          展示模式
++        </button>
+ 
+         <p id="hud-status" class="hud__status">初始化中…</p>
+       </aside>
+diff --git a/src/app.ts b/src/app.ts
+index 3776170..151efb8 100644
+--- a/src/app.ts
++++ b/src/app.ts
+@@ -50,6 +50,8 @@ import {
+ import { createScene, type SceneBundle } from './scene/createScene';
+ import { createBenchPanel, type BenchPanel } from './ui/benchPanel';
+ import { createDetailCard } from './ui/detailCard';
++import { buildDisplayLabels, DisplayLabelLayer } from './ui/displayLabels';
++import { displayTitle, parseDisplayView, withDisplayView } from './ui/displayMode';
+ import { createHud, type Hud } from './ui/hud';
+ import { buildLabelSpecs, LABEL_CAP, LabelLayer, type LabelSpec } from './ui/labels';
+ 
+@@ -138,6 +140,8 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
+   const storage = safeStorage();
+   const search = new URLSearchParams(window.location.search);
+   const benchEnabled = search.get('bench') === '1';
++  // 展示模式入口：?view=display；基准采集优先，二者同时出现时忽略展示
++  const initialDisplay = !benchEnabled && parseDisplayView(window.location.search);
+   const benchMode: BenchMode = parseBenchMode(search.get('mode'));
+   // cycle 默认 180s（4×45s），long 默认 600s（10 个 60s 桶），pose 保持 60s
+   const benchDefaultSeconds =
+@@ -220,6 +224,16 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
+   labels.setSpecs(buildLabelSpecs(loaded, pois));
+   labels.setCap(quality.tier === 'low' ? LABEL_CAP.low : LABEL_CAP.default);
+ 
++  // 展示模式标签层：圆形图标 + 胶囊 + 引线，每城 10–14 个，与标准标签互不复用 DOM
++  const displayLabelRoot = document.querySelector<HTMLElement>('#display-labels');
++  if (!displayLabelRoot) throw new Error('缺少展示模式标签容器');
++  const displayLabels = new DisplayLabelLayer({
++    root: displayLabelRoot,
++    projector: (east, north) => sceneBundle.projectToScreen(east, north),
++  });
++  displayLabels.setVisible(false);
++  displayLabels.setSpecs(buildDisplayLabels(pois, loaded.water));
++
+   const card = createDetailCard(cardRoot);
+   let activeLabelId: string | null = null;
+ 
+@@ -245,6 +259,7 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
+     labels.setSpecs(buildLabelSpecs(assets, pois));
+     labels.setCap(quality.tier === 'low' ? LABEL_CAP.low : LABEL_CAP.default);
+     labels.setFocus(null);
++    displayLabels.setSpecs(buildDisplayLabels(pois, assets.water));
+     activeLabelId = null;
+ 
+     assetSummary = summarize(assets, quality.tier);
+@@ -298,6 +313,7 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
+       sceneBundle.cancelFocus();
+       sceneBundle.setHighlight(null);
+       labels.setSpecs([]);
++      displayLabels.setSpecs([]);
+ 
+       await applyCityAssets(assets);
+       sceneBundle.applyQuality(quality.profile);
+@@ -311,6 +327,7 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
+         history.replaceState(null, '', url);
+       }
+       hud.setCity(nextCity);
++      refreshDisplayChrome();
+       hud.setStatus(
+         `${describeStatus(quality.profile, assetSummary, cityOption(nextCity).nameZh)} · 切城 ${lastCitySwitchMs}ms`,
+       );
+@@ -721,6 +738,92 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
+       labels.setVisible(!labels.isVisible());
+       hud.update(getSnapshot());
+     },
++    onToggleDisplay: () => {
++      setDisplayMode(!displayActive);
++    },
++  });
++
++  /* --------------------------- 展示模式 --------------------------- */
++
++  const displayRoot = document.querySelector<HTMLElement>('#display-ui');
++  const displayTitleZh = document.querySelector<HTMLElement>('#display-title-zh');
++  const displayTitleEn = document.querySelector<HTMLElement>('#display-title-en');
++  const displayCitySelect = document.querySelector<HTMLSelectElement>('#display-city-select');
++  const displayExitButton = document.querySelector<HTMLButtonElement>('#display-exit');
++
++  if (displayCitySelect) {
++    displayCitySelect.textContent = '';
++    for (const city of CITY_OPTIONS) {
++      const optionEl = document.createElement('option');
++      optionEl.value = city.id;
++      optionEl.textContent = city.nameZh;
++      displayCitySelect.append(optionEl);
++    }
++    displayCitySelect.value = cityId;
++  }
++
++  let displayActive = false;
++  let standardLabelsVisible = labels.isVisible();
++  let cityAtDisplayEntry: CityId | null = null;
++  let displaySwitchMs: number | null = null;
++
++  function refreshDisplayChrome(): void {
++    const title = displayTitle(cityId);
++    if (displayTitleZh) displayTitleZh.textContent = title.zh;
++    if (displayTitleEn) displayTitleEn.textContent = title.en;
++    if (displayCitySelect) displayCitySelect.value = cityId;
++  }
++
++  /**
++   * 进入 / 退出展示模式。
++   * - 进入：藏标准 HUD 与 DOM 标签，切展示机位 / 配色 / 云，写 URL `?view=display`；
++   * - 退出：完整恢复原 HUD、标签可见性与相机参数；展示期间切过城则回到当前城市初始视角。
++   */
++  function setDisplayMode(
++    active: boolean,
++    options: { updateUrl?: boolean } = {},
++  ): boolean {
++    if (active === displayActive) return displayActive;
++    const startedAt = performance.now();
++    displayActive = active;
++
++    if (active) {
++      closeAll();
++      standardLabelsVisible = labels.isVisible();
++      labels.setVisible(false);
++      cityAtDisplayEntry = cityId;
++      sceneBundle.setDisplayMode(true);
++      displayLabels.setVisible(true);
++      refreshDisplayChrome();
++      displayRoot?.removeAttribute('hidden');
++      document.documentElement.dataset.display = '1';
++    } else {
++      sceneBundle.setDisplayMode(false);
++      displayLabels.setVisible(false);
++      labels.setVisible(standardLabelsVisible);
++      displayRoot?.setAttribute('hidden', '');
++      document.documentElement.dataset.display = '0';
++      if (cityAtDisplayEntry !== null && cityAtDisplayEntry !== cityId) {
++        sceneBundle.resetView();
++      }
++      cityAtDisplayEntry = null;
++    }
++    displaySwitchMs = Math.round(performance.now() - startedAt);
++
++    if (options.updateUrl !== false) {
++      history.replaceState(null, '', withDisplayView(window.location.href, active));
++    }
++    hud.update(getSnapshot());
++    return displayActive;
++  }
++
++  displayExitButton?.addEventListener('click', () => setDisplayMode(false));
++  displayCitySelect?.addEventListener('change', () => {
++    const next = displayCitySelect.value;
++    if (!next || next === cityId) return;
++    void switchCity(next as CityId).catch((error: unknown) => {
++      console.error('[city-switch]', error);
++    });
+   });
+ 
+   // 单一入口：按钮 / URL / 存储 / 脚本 API 都从这里重新应用档位
+@@ -738,6 +841,9 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
+   hud.setTier(quality.tier);
+   hud.setStatus('加载真实资产…');
+ 
++  // 冷启动 URL 进入展示模式：在预热前切换，让材质 / 着色器按展示配色完成编译
++  if (initialDisplay) setDisplayMode(true, { updateUrl: false });
++
+   // 冷启动预热：三档各编译一遍 + 静默渲染一帧，加载遮罩（data-app-ready）等这里结束才撤
+   const prewarm = await sceneBundle.prewarm([
+     QUALITY_PROFILES.high,
+@@ -758,6 +864,8 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
+     const start = pointerStart;
+     pointerStart = null;
+     if (!start) return;
++    // 展示模式下画布不响应拾取，避免误开详情卡破坏画面
++    if (displayActive) return;
+     if (Math.hypot(event.clientX - start.x, event.clientY - start.y) > 6) return;
+     // 飞行中拾取暂停：点击直接忽略，不误清当前卡片
+     if (sceneBundle.isFlying()) return;
+@@ -770,7 +878,12 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
+     selectBuilding(buildingId);
+   };
+   const onKeyDown = (event: KeyboardEvent): void => {
+-    if (event.key === 'Escape') closeAll();
++    if (event.key !== 'Escape') return;
++    if (displayActive) {
++      setDisplayMode(false);
++      return;
++    }
++    closeAll();
+   };
+ 
+   canvas.addEventListener('pointerdown', onPointerDown);
+@@ -830,6 +943,11 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
+         mapped: poiByBuildingId.size,
+         selectedId: currentPoiId(),
+       },
++      display: {
++        ...sceneBundle.getDisplayState(),
++        labels: displayLabels.getStats(),
++        lastSwitchMs: displaySwitchMs,
++      },
+       focus: activeLabelId,
+       ready,
+     };
+@@ -870,6 +988,9 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
+         cameraEast: cameraState.x,
+         cameraNorth: -cameraState.z,
+       });
++      if (displayActive) {
++        displayLabels.update({ width: cameraState.width, height: cameraState.height });
++      }
+     }
+ 
+     const info = sceneBundle.renderer.info.render;
+@@ -904,7 +1025,7 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
+   }, HUD_INTERVAL_MS);
+ 
+   const api: PerfApi = {
+-    version: '0.4.0',
++    version: '0.5.0',
+     get ready() {
+       return ready;
+     },
+@@ -1000,6 +1121,21 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
+     getCityId(): string {
+       return cityId;
+     },
++    setDisplayMode(active: boolean): boolean {
++      return setDisplayMode(active);
++    },
++    isDisplayMode(): boolean {
++      return displayActive;
++    },
++    getDisplayLabels() {
++      return displayLabels.getSpecs().map((spec) => ({
++        id: spec.id,
++        kind: spec.kind,
++        name: spec.name,
++        east: spec.east,
++        north: spec.north,
++      }));
++    },
+   };
+   installPerfApi(api);
+ 
+@@ -1014,6 +1150,7 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
+       window.removeEventListener('keydown', onKeyDown);
+       unsubscribeQuality();
+       labels.dispose();
++      displayLabels.dispose();
+       card.dispose();
+       benchPanel?.dispose();
+       hud.dispose();
+diff --git a/src/cities.ts b/src/cities.ts
+index f2ae331..25ad1de 100644
+--- a/src/cities.ts
++++ b/src/cities.ts
+@@ -13,13 +13,15 @@ export const DEFAULT_CITY_ID: CityId = 'zhuzhou';
+ export interface CityOption {
+   id: CityId;
+   nameZh: string;
++  /** 英文名（展示模式标题卡用） */
++  nameEn: string;
+   /** public/assets 下的子目录 */
+   assetDir: string;
+ }
+ 
+ export const CITY_OPTIONS: readonly CityOption[] = [
+-  { id: 'zhuzhou', nameZh: '株洲', assetDir: 'zhuzhou' },
+-  { id: 'changsha', nameZh: '长沙', assetDir: 'changsha' },
++  { id: 'zhuzhou', nameZh: '株洲', nameEn: 'Zhuzhou', assetDir: 'zhuzhou' },
++  { id: 'changsha', nameZh: '长沙', nameEn: 'Changsha', assetDir: 'changsha' },
+ ];
+ 
+ export function isCityId(value: string | null | undefined): value is CityId {
+diff --git a/src/perf/api.ts b/src/perf/api.ts
+index 45d4e05..82793bb 100644
+--- a/src/perf/api.ts
++++ b/src/perf/api.ts
+@@ -1,7 +1,8 @@
+ import type { AssetSummary, BuildingRecord, DemLevel } from '../assets/schema';
+ import type { QualityProfile, QualityTier } from '../quality/quality';
+-import type { FootprintStats, RoadNameStats } from '../scene/createScene';
++import type { DisplaySceneState, FootprintStats, RoadNameStats } from '../scene/createScene';
+ import type { TerrainLodStats } from '../scene/terrainLodMesh';
++import type { DisplayLabelStats } from '../ui/displayLabels';
+ import type { LabelStats } from '../ui/labels';
+ import type { BenchResult } from './bench';
+ import type { PerfReport } from './perfMonitor';
+@@ -92,6 +93,11 @@ export interface PerfSnapshot extends PerfReport {
+   pick: PickSnapshot;
+   flight: FlightSnapshot;
+   poi: PoiSnapshot;
++  /** 展示模式：机位 / 云 / 标签 / 模式切换耗时 */
++  display: DisplaySceneState & {
++    labels: DisplayLabelStats;
++    lastSwitchMs: number | null;
++  };
+   /** 当前聚焦/开卡的标签 id */
+   focus: string | null;
+   ready: boolean;
+@@ -152,6 +158,17 @@ export interface PerfApi {
+   getBenchResult(): BenchResult | null;
+   /** 基准是否还在采集 */
+   readonly isBenchRunning: boolean;
++  /** 进入 / 退出展示模式，返回切换后的状态 */
++  setDisplayMode(active: boolean): boolean;
++  isDisplayMode(): boolean;
++  /** 展示模式标签清单（图标类别 + 名称 + ENU），供冒烟断言 */
++  getDisplayLabels(): {
++    id: string;
++    kind: 'landmark' | 'park' | 'bridge' | 'plaza' | 'water';
++    name: string;
++    east: number;
++    north: number;
++  }[];
+ }
+ 
+ declare global {
+diff --git a/src/scene/cameraBounds.test.ts b/src/scene/cameraBounds.test.ts
+index 1d73ce6..4be380e 100644
+--- a/src/scene/cameraBounds.test.ts
++++ b/src/scene/cameraBounds.test.ts
+@@ -96,4 +96,36 @@ describe('applyCameraConstraints', () => {
+     expect(report.distance).toBeCloseTo(3200, 6);
+     expect(camera.y).toBeCloseTo(55 + 3200, 6);
+   });
++
++  it('展示模式：跳过 ±1900m 水平夹取，使用自定义缩放范围', () => {
++    // 展示机位在板外约 6–9km，相机水平坐标远超 1900m，不能被夹回板内
++    const camera = { x: -4200, y: 5600, z: 6800 };
++    const target = { x: 0, y: -45, z: 0 };
++    const report = applyCameraConstraints(camera, target, () => 60, {
++      skipHorizontal: true,
++      minDistance: 6000,
++      maxDistance: 10000,
++      clearance: 40,
++    });
++
++    expect(report.clampedHorizontal).toBe(false);
++    expect(camera.x).toBeCloseTo(-4200, 6);
++    expect(camera.z).toBeCloseTo(6800, 6);
++    expect(report.distance).toBeGreaterThan(6000);
++    expect(report.distance).toBeLessThanOrEqual(10000);
++  });
++
++  it('展示模式：距离超出上限时沿视线拉回，水平坐标不成比例夹取', () => {
++    const camera = { x: -4200, y: 5600, z: 6800 };
++    const target = { x: 0, y: -45, z: 0 };
++    const report = applyCameraConstraints(camera, target, () => 60, {
++      skipHorizontal: true,
++      minDistance: 6000,
++      maxDistance: 9000,
++    });
++
++    expect(report.distance).toBeCloseTo(9000, 4);
++    expect(camera.x).toBeLessThan(0);
++    expect(camera.z).toBeGreaterThan(0);
++  });
+ });
+diff --git a/src/scene/cameraBounds.ts b/src/scene/cameraBounds.ts
+index 315dafe..729a78f 100644
+--- a/src/scene/cameraBounds.ts
++++ b/src/scene/cameraBounds.ts
+@@ -48,9 +48,13 @@ export function clampHorizontal(value: number, limit = CAMERA_LIMIT_M): number {
+ }
+ 
+ /** 缩放距离夹到 [min, max] */
+-export function clampDistance(distance: number): number {
+-  if (!Number.isFinite(distance)) return ZOOM_LIMITS.min;
+-  return Math.min(ZOOM_LIMITS.max, Math.max(ZOOM_LIMITS.min, distance));
++export function clampDistance(
++  distance: number,
++  min: number = ZOOM_LIMITS.min,
++  max: number = ZOOM_LIMITS.max,
++): number {
++  if (!Number.isFinite(distance)) return min;
++  return Math.min(max, Math.max(min, distance));
+ }
+ 
+ /**
+@@ -79,24 +83,40 @@ export function clampCamera<T extends Vec2Like>(camera: T, limit = CAMERA_LIMIT_
+ /**
+  * 完整约束：先夹目标与相机水平范围，再按缩放距离把相机拉回合理区间，
+  * 最后保证相机不低于地形 + 净空。heightAt 用场景坐标（x=东, z=南）。
++ *
++ * 展示模式的机位在 4.5km 沙盘之外（相机水平坐标约 ±4km），
++ * 因此通过 `skipHorizontal` 关掉 ±1900m 夹取，并用 `minDistance/maxDistance`
++ * 替代标准的 60–3200m 缩放范围；其余逻辑保持一致。
+  */
+ export function applyCameraConstraints(
+   camera: Vec3Like,
+   target: Vec3Like,
+   heightAt: (x: number, z: number) => number,
+-  options: { limit?: number; clearance?: number } = {},
++  options: {
++    limit?: number;
++    clearance?: number;
++    minDistance?: number;
++    maxDistance?: number;
++    /** 展示模式：不做 ±1900m 水平夹取 */
++    skipHorizontal?: boolean;
++  } = {},
+ ): ClampReport {
+   const limit = options.limit ?? CAMERA_LIMIT_M;
+   const clearance = options.clearance ?? MIN_TERRAIN_CLEARANCE_M;
++  const skipHorizontal = options.skipHorizontal ?? false;
+ 
+-  const clampedTarget = clampTarget(target, limit);
+-  const clampedCamera = clampCamera(camera, limit);
++  const clampedTarget = skipHorizontal ? false : clampTarget(target, limit);
++  const clampedCamera = skipHorizontal ? false : clampCamera(camera, limit);
+ 
+   const offsetX = camera.x - target.x;
+   const offsetZ = camera.z - target.z;
+   const offsetY = camera.y - target.y;
+   const distance = Math.hypot(offsetX, offsetY, offsetZ);
+-  const limited = clampDistance(distance);
++  const limited = clampDistance(
++    distance,
++    options.minDistance ?? ZOOM_LIMITS.min,
++    options.maxDistance ?? ZOOM_LIMITS.max,
++  );
+ 
+   if (distance > 1e-6 && Math.abs(limited - distance) > 1e-6) {
+     const scale = limited / distance;
+@@ -104,7 +124,7 @@ export function applyCameraConstraints(
+     camera.y = target.y + offsetY * scale;
+     camera.z = target.z + offsetZ * scale;
+     // 缩放后水平方向可能再次越界，二次夹取
+-    clampCamera(camera, limit);
++    if (!skipHorizontal) clampCamera(camera, limit);
+   }
+ 
+   const ground = heightAt(camera.x, camera.z) + clearance;
+diff --git a/src/scene/clip.test.ts b/src/scene/clip.test.ts
+new file mode 100644
+index 0000000..3ceaae4
+--- /dev/null
++++ b/src/scene/clip.test.ts
+@@ -0,0 +1,34 @@
++import { describe, expect, it } from 'vitest';
++import { clipSegmentToBox } from './clip';
++
++describe('折线裁剪到沙盘方框', () => {
++  it('完全在框内的线段原样保留', () => {
++    expect(clipSegmentToBox(-100, -100, 100, 100, 2000)).toEqual({
++      ax: -100,
++      az: -100,
++      bx: 100,
++      bz: 100,
++    });
++  });
++
++  it('跨出边界的线段被裁到 ±half，方向保持不变', () => {
++    const clipped = clipSegmentToBox(0, 0, 5000, 0, 2000);
++    expect(clipped).not.toBeNull();
++    expect(clipped!.ax).toBeCloseTo(0, 6);
++    expect(clipped!.bx).toBeCloseTo(2000, 6);
++    expect(clipped!.az).toBeCloseTo(0, 6);
++    expect(clipped!.bz).toBeCloseTo(0, 6);
++  });
++
++  it('两端都在界外但穿过方框时保留内部段', () => {
++    const clipped = clipSegmentToBox(-3000, 500, 3000, 500, 2000);
++    expect(clipped).not.toBeNull();
++    expect(clipped!.ax).toBeCloseTo(-2000, 6);
++    expect(clipped!.bx).toBeCloseTo(2000, 6);
++  });
++
++  it('完全在界外的线段返回 null', () => {
++    expect(clipSegmentToBox(2500, 0, 5000, 0, 2000)).toBeNull();
++    expect(clipSegmentToBox(0, 2500, 0, 5000, 2000)).toBeNull();
++  });
++});
+diff --git a/src/scene/clip.ts b/src/scene/clip.ts
+new file mode 100644
+index 0000000..2553517
+--- /dev/null
++++ b/src/scene/clip.ts
+@@ -0,0 +1,53 @@
++/**
++ * 把折线段裁剪到 ±half 的方形范围内（Liang–Barsky）。
++ *
++ * 水系数据（湘江、咸嘉湖等）会超出 4km 方框，展示模式全览时若不裁剪，
++ * 深色岸线会飘到沙盘外面。这里只在渲染侧裁剪，不改数据。
++ */
++
++export interface ClippedSegment {
++  ax: number;
++  az: number;
++  bx: number;
++  bz: number;
++}
++
++export function clipSegmentToBox(
++  ax: number,
++  az: number,
++  bx: number,
++  bz: number,
++  half: number,
++): ClippedSegment | null {
++  const dx = bx - ax;
++  const dz = bz - az;
++  let t0 = 0;
++  let t1 = 1;
++
++  const p = [-dx, dx, -dz, dz];
++  const q = [ax + half, half - ax, az + half, half - az];
++
++  for (let i = 0; i < 4; i += 1) {
++    if (p[i] === 0) {
++      // 平行于边界：整段在界外则丢弃
++      if (q[i] < 0) return null;
++      continue;
++    }
++    const r = q[i] / p[i];
++    if (p[i] < 0) {
++      if (r > t1) return null;
++      if (r > t0) t0 = r;
++    } else {
++      if (r < t0) return null;
++      if (r < t1) t1 = r;
++    }
++  }
++
++  if (t0 > t1) return null;
++  return {
++    ax: ax + dx * t0,
++    az: az + dz * t0,
++    bx: ax + dx * t1,
++    bz: az + dz * t1,
++  };
++}
+diff --git a/src/scene/clouds.test.ts b/src/scene/clouds.test.ts
+new file mode 100644
+index 0000000..ce0e632
+--- /dev/null
++++ b/src/scene/clouds.test.ts
+@@ -0,0 +1,50 @@
++import { describe, expect, it } from 'vitest';
++import { CLOUD_FIELD, cloudPlacements, cloudPositionAt } from './clouds';
++import { DIORAMA } from './palette';
++
++describe('展示模式云数量与分布', () => {
++  it('默认 8–12 组，且全部在板缘外侧', () => {
++    const placements = cloudPlacements();
++    expect(placements.length).toBeGreaterThanOrEqual(8);
++    expect(placements.length).toBeLessThanOrEqual(12);
++    expect(CLOUD_FIELD.count).toBeGreaterThanOrEqual(8);
++    expect(CLOUD_FIELD.count).toBeLessThanOrEqual(12);
++
++    for (const placement of placements) {
++      expect(placement.radius).toBeGreaterThan(DIORAMA.outerHalfExtent);
++      expect(placement.width).toBeGreaterThan(0);
++      expect(placement.height).toBeGreaterThan(0);
++      expect(placement.driftDegPerSec).toBeGreaterThan(0);
++    }
++  });
++
++  it('绕板分布：四个方位角区间都有云', () => {
++    const quadrants = new Set(
++      cloudPlacements().map((placement) => Math.floor(((placement.angleDeg % 360) + 360) % 360 / 90)),
++    );
++    expect(quadrants.size).toBe(4);
++  });
++
++  it('布置是确定性的（刷新 / 切城不跳变）', () => {
++    expect(cloudPlacements()).toEqual(cloudPlacements());
++  });
++});
++
++describe('云朵缓慢漂移', () => {
++  it('120s 内角度增量 ≤ 90°，水平半径不变，上下浮动 ≤ 20m', () => {
++    for (const placement of cloudPlacements()) {
++      const start = cloudPositionAt(placement, 0);
++      const later = cloudPositionAt(placement, 120);
++      expect(Math.hypot(start.x, start.z)).toBeCloseTo(placement.radius, 6);
++      expect(Math.hypot(later.x, later.z)).toBeCloseTo(placement.radius, 6);
++
++      const startAngle = Math.atan2(start.z, start.x);
++      const laterAngle = Math.atan2(later.z, later.x);
++      const deltaDeg = Math.abs(
++        ((((laterAngle - startAngle) * 180) / Math.PI + 540) % 360) - 180,
++      );
++      expect(deltaDeg).toBeLessThanOrEqual(90);
++      expect(Math.abs(later.y - placement.y)).toBeLessThanOrEqual(CLOUD_FIELD.bobMeters + 1e-6);
++    }
++  });
++});
+diff --git a/src/scene/clouds.ts b/src/scene/clouds.ts
+new file mode 100644
+index 0000000..e43e608
+--- /dev/null
++++ b/src/scene/clouds.ts
+@@ -0,0 +1,212 @@
++import * as THREE from 'three';
++import { DISPLAY } from './palette';
++
++/**
++ * 展示模式的云：canvas 程序化生成柔软白色云朵贴图，10 组 billboard 绕板缘缓慢漂移，
++ * 全部实例合并在 1 个 InstancedMesh 里（1 个 draw call），不依赖任何外部图片。
++ */
++
++export const CLOUD_FIELD = {
++  /** 8–12 组，取 10 组 */
++  count: 10,
++  /** 离板中心的水平半径范围（米），板外沿半宽 2250 */
++  minRadius: 2650,
++  maxRadius: 3900,
++  /** 云层高度范围（米，场景 y） */
++  minY: 180,
++  maxY: 720,
++  /** 单朵云的宽度范围（米） */
++  minScale: 520,
++  maxScale: 1180,
++  /** 漂移角速度（度/秒），绕板心缓慢转动 */
++  minDriftDegPerSec: 0.25,
++  maxDriftDegPerSec: 0.7,
++  /** 上下浮动幅度（米） */
++  bobMeters: 20,
++} as const;
++
++export interface CloudPlacement {
++  /** 初始方位角（度） */
++  angleDeg: number;
++  radius: number;
++  y: number;
++  width: number;
++  height: number;
++  /** 漂移角速度（度/秒） */
++  driftDegPerSec: number;
++  /** 上下浮动相位 */
++  bobPhase: number;
++  /** 亮度微差 0..1，用于逐实例着色 */
++  tint: number;
++}
++
++/** 确定性伪随机（mulberry32），保证每次布置一致、可单测 */
++function seeded(seed: number): () => number {
++  let state = seed >>> 0;
++  return () => {
++    state = (state + 0x6d2b79f5) >>> 0;
++    let t = state;
++    t = Math.imul(t ^ (t >>> 15), t | 1);
++    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
++    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
++  };
++}
++
++function lerp(min: number, max: number, t: number): number {
++  return min + (max - min) * t;
++}
++
++/** 绕板缘均匀分布云朵（带少量抖动），默认 10 组 */
++export function cloudPlacements(count = CLOUD_FIELD.count): CloudPlacement[] {
++  const safeCount = Math.max(1, Math.round(count));
++  const random = seeded(0x5eed1234);
++  const placements: CloudPlacement[] = [];
++  for (let i = 0; i < safeCount; i += 1) {
++    const baseAngle = (360 / safeCount) * i;
++    const angleDeg = baseAngle + lerp(-9, 9, random());
++    const radius = lerp(CLOUD_FIELD.minRadius, CLOUD_FIELD.maxRadius, random());
++    const y = lerp(CLOUD_FIELD.minY, CLOUD_FIELD.maxY, random());
++    const width = lerp(CLOUD_FIELD.minScale, CLOUD_FIELD.maxScale, random());
++    const height = width * lerp(0.42, 0.58, random());
++    const driftDegPerSec = lerp(
++      CLOUD_FIELD.minDriftDegPerSec,
++      CLOUD_FIELD.maxDriftDegPerSec,
++      random(),
++    );
++    placements.push({
++      angleDeg,
++      radius,
++      y,
++      width,
++      height,
++      driftDegPerSec,
++      bobPhase: random() * Math.PI * 2,
++      tint: lerp(0.9, 1, random()),
++    });
++  }
++  return placements;
++}
++
++/** 某时刻的云心坐标（x 东、z 南），纯函数便于单测漂移范围 */
++export function cloudPositionAt(
++  placement: CloudPlacement,
++  timeSec: number,
++): { x: number; y: number; z: number } {
++  const angle = (placement.angleDeg + placement.driftDegPerSec * timeSec) * (Math.PI / 180);
++  return {
++    x: Math.cos(angle) * placement.radius,
++    y: placement.y + Math.sin(placement.bobPhase + timeSec * 0.18) * CLOUD_FIELD.bobMeters,
++    z: Math.sin(angle) * placement.radius,
++  };
++}
++
++/** canvas 程序化云朵贴图：多个柔和径向渐变叠加成一团 */
++export function createCloudTexture(size = 256): THREE.CanvasTexture {
++  const canvas = document.createElement('canvas');
++  canvas.width = size;
++  canvas.height = size;
++  const ctx = canvas.getContext('2d');
++  if (ctx) {
++    ctx.clearRect(0, 0, size, size);
++    // 云团主体：左下到右上的几个大 blob，底部略压暗一点，避免纯白糊成一片
++    const blobs: readonly [number, number, number, string][] = [
++      [0.36, 0.58, 0.3, 'rgba(255,255,255,1)'],
++      [0.54, 0.5, 0.34, 'rgba(255,255,255,1)'],
++      [0.68, 0.58, 0.24, 'rgba(255,255,255,0.98)'],
++      [0.25, 0.64, 0.2, 'rgba(255,255,255,0.94)'],
++      [0.78, 0.66, 0.16, 'rgba(255,255,255,0.9)'],
++      [0.47, 0.4, 0.22, 'rgba(255,255,255,0.96)'],
++      [0.6, 0.7, 0.2, 'rgba(255,252,245,0.85)'],
++      [0.4, 0.72, 0.18, 'rgba(255,250,240,0.8)'],
++    ];
++    for (const [cx, cy, radius, color] of blobs) {
++      const gradient = ctx.createRadialGradient(
++        cx * size,
++        cy * size,
++        size * radius * 0.12,
++        cx * size,
++        cy * size,
++        size * radius,
++      );
++      gradient.addColorStop(0, color);
++      gradient.addColorStop(0.54, color.replace(/[\d.]+\)$/, '0.72)'));
++      gradient.addColorStop(1, 'rgba(255,255,255,0)');
++      ctx.fillStyle = gradient;
++      ctx.beginPath();
++      ctx.arc(cx * size, cy * size, size * radius, 0, Math.PI * 2);
++      ctx.fill();
++    }
++  }
++  const texture = new THREE.CanvasTexture(canvas);
++  texture.colorSpace = THREE.SRGBColorSpace;
++  texture.minFilter = THREE.LinearFilter;
++  texture.magFilter = THREE.LinearFilter;
++  texture.needsUpdate = true;
++  return texture;
++}
++
++/** 云层：1 个 InstancedMesh，逐帧更新 billboard 矩阵 */
++export class CloudField {
++  readonly mesh: THREE.InstancedMesh;
++  readonly placements: readonly CloudPlacement[];
++  private readonly dummy = new THREE.Object3D();
++  private readonly tint = new THREE.Color();
++  private readonly texture: THREE.CanvasTexture;
++  private readonly geometry: THREE.PlaneGeometry;
++  private readonly material: THREE.MeshBasicMaterial;
++
++  constructor(count = CLOUD_FIELD.count) {
++    this.placements = cloudPlacements(count);
++    this.texture = createCloudTexture();
++    this.geometry = new THREE.PlaneGeometry(1, 1);
++    this.material = new THREE.MeshBasicMaterial({
++      map: this.texture,
++      transparent: true,
++      depthWrite: false,
++      opacity: 0.95,
++      side: THREE.DoubleSide,
++      toneMapped: false,
++      color: 0xffffff,
++    });
++    this.mesh = new THREE.InstancedMesh(this.geometry, this.material, this.placements.length);
++    this.mesh.name = 'display-clouds';
++    this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
++    this.mesh.frustumCulled = false;
++    this.mesh.renderOrder = 4;
++    this.placements.forEach((placement, index) => {
++      const value = placement.tint;
++      this.mesh.setColorAt(
++        index,
++        this.tint.setRGB(value, value * 0.995, value * 0.975),
++      );
++    });
++    if (this.mesh.instanceColor) this.mesh.instanceColor.needsUpdate = true;
++  }
++
++  get count(): number {
++    return this.placements.length;
++  }
++
++  /** 每帧：位置漂移 + 朝向相机（billboard） */
++  update(timeSec: number, camera: THREE.Camera): void {
++    this.placements.forEach((placement, index) => {
++      const position = cloudPositionAt(placement, timeSec);
++      this.dummy.position.set(position.x, position.y, position.z);
++      this.dummy.quaternion.copy(camera.quaternion);
++      this.dummy.scale.set(placement.width, placement.height, 1);
++      this.dummy.updateMatrix();
++      this.mesh.setMatrixAt(index, this.dummy.matrix);
++    });
++    this.mesh.instanceMatrix.needsUpdate = true;
++  }
++
++  dispose(): void {
++    this.geometry.dispose();
++    this.material.dispose();
++    this.texture.dispose();
++    this.mesh.dispose();
++  }
++}
++
++/** 展示模式云朵色（供材质 / 测试引用） */
++export const CLOUD_COLOR = DISPLAY.cloud;
+diff --git a/src/scene/createScene.ts b/src/scene/createScene.ts
+index f514ec0..2b73b09 100644
+--- a/src/scene/createScene.ts
++++ b/src/scene/createScene.ts
+@@ -14,7 +14,11 @@ import {
+ import type { TerrainField } from '../assets/terrain';
+ import { resolveDpr, type QualityProfile, type QualityTier } from '../quality/quality';
+ import { applyCameraConstraints, clampHorizontal } from './cameraBounds';
++import { clipSegmentToBox } from './clip';
++import { CloudField } from './clouds';
+ import { createDioramaBase, type DioramaBase } from './dioramaBase';
++import { createContactShadow, type ContactShadow } from './dioramaShadow';
++import { DISPLAY_VIEW, displayPose, type DisplayPoseInput } from './displayCamera';
+ import { createFacadeMaterials } from './facadeMaterial';
+ import { FLY_DURATION_MS, flightError, flightProgress, flightSample, type FlightPlan } from './flight';
+ import {
+@@ -23,7 +27,7 @@ import {
+   fitRectangle,
+   type OsmGeometry,
+ } from './footprints';
+-import { BUILDING_STYLES, LIGHTING, PALETTE, WATER_LEVEL_M } from './palette';
++import { BUILDING_STYLES, DIORAMA, DISPLAY, LIGHTING, PALETTE, WATER_LEVEL_M } from './palette';
+ import {
+   brightenColor,
+   buildPickTiles,
+@@ -34,6 +38,7 @@ import {
+ } from './picking';
+ import { loadOrBuildRoadNameAtlas } from './roadNameAtlas';
+ import { RoadNameLayer, type RoadNameLayerStats } from './roadNameLayer';
++import { buildRoadRibbonGeometry } from './roadRibbon';
+ import { selectRoadNameLabels } from './roadNames';
+ import { snapShadowCenter } from './shadowSnap';
+ import { createTerrainMaterial, type TerrainMaterial } from './terrainMaterial';
+@@ -65,6 +70,8 @@ export interface CameraState {
+   targetY: number;
+   targetZ: number;
+   distance: number;
++  /** 当前透视相机 FOV（展示模式 26°，标准模式 55°） */
++  fov: number;
+   /** 屏幕像素 / 米（目标平面），标签分层依据 */
+   pixelsPerMeter: number;
+   width: number;
+@@ -75,6 +82,21 @@ export interface CameraState {
+   raisedFromTerrain: boolean;
+ }
+ 
++/** 展示模式场景状态（HUD 隐藏时给脚本 / 冒烟读取） */
++export interface DisplaySceneState {
++  active: boolean;
++  /** 云朵组数（仅展示模式） */
++  clouds: number;
++  contactShadow: boolean;
++  fov: number;
++  /** 默认机位到目标的距离（展示模式） */
++  distance: number;
++  minDistance: number;
++  maxDistance: number;
++  /** 展示模式道路带三角形数（描边 + 核心合并 1 个 draw call） */
++  roadTriangles: number;
++}
++
+ export interface ScreenPoint {
+   x: number;
+   y: number;
+@@ -218,10 +240,13 @@ export interface SceneBundle {
+   /** 镜头平移聚焦到指定 ENU 坐标，缩放层级不变 */
+   focusOn(east: number, north: number): void;
+   cancelFocus(): void;
+-  /** 复位到初始机位 */
++  /** 复位到初始机位（展示模式下复位到展示机位） */
+   resetView(): void;
+   /** 直接设置视点（QA / 评审截图用）：目标 ENU 坐标 + 缩放距离 */
+   setView(east: number, north: number, distance: number): void;
++  /** 进入 / 退出展示模式：切换机位、配色、光照、云与板下阴影，返回切换后的状态 */
++  setDisplayMode(active: boolean): DisplaySceneState;
++  getDisplayState(): DisplaySceneState;
+   getCameraState(): CameraState;
+   /** 世界坐标投影到屏幕像素（标签层用） */
+   projectToScreen(east: number, north: number, height?: number): ScreenPoint;
+@@ -252,6 +277,11 @@ function toPoints(flat: number[]): THREE.Vector2[] {
+   return points;
+ }
+ 
++/** 道路名含「桥」的折线走拱桥色，其余是普通道路 */
++function isBridgeRoad(road: RoadFeature): boolean {
++  return road.name?.includes('桥') ?? false;
++}
++
+ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
+   const renderer = new THREE.WebGLRenderer({
+     canvas,
+@@ -329,6 +359,29 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
+   let diorama: DioramaBase | null = null;
+   let poiRing: THREE.Mesh | null = null;
+ 
++  /* --------------------------- 展示模式 --------------------------- */
++
++  let displayActive = false;
++  let displayDistance = 0;
++  let displayClouds: CloudField | null = null;
++  let displayShadow: ContactShadow | null = null;
++  let displayRoadMesh: THREE.Mesh | null = null;
++  let displayRoadMaterial: THREE.MeshBasicMaterial | null = null;
++  let displayRoadTriangles = 0;
++  /** 进入展示模式前的标准机位 / 控制参数，退出时逐项还原 */
++  let displaySaved: {
++    position: THREE.Vector3;
++    target: THREE.Vector3;
++    fov: number;
++    near: number;
++    far: number;
++    minDistance: number;
++    maxDistance: number;
++    minPolarAngle: number;
++    maxPolarAngle: number;
++    enablePan: boolean;
++  } | null = null;
++
+   /* --------------------------- 图层 --------------------------- */
+ 
+   const parkMaterial = new THREE.MeshStandardMaterial({
+@@ -542,31 +595,40 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
+ 
+     const positions: number[] = [];
+     const colors: number[] = [];
+-    const roadColor = new THREE.Color(PALETTE.road);
+-    const bridgeColor = new THREE.Color(PALETTE.roadBridge);
+-    const waterColor = new THREE.Color(PALETTE.waterLine);
++    const roadColor = new THREE.Color(displayActive ? DISPLAY.roadCore : PALETTE.road);
++    const bridgeColor = new THREE.Color(displayActive ? DISPLAY.roadBridge : PALETTE.roadBridge);
++    const waterColor = new THREE.Color(displayActive ? DISPLAY.waterLine : PALETTE.waterLine);
+ 
+     const push = (paths: readonly number[][], yOffset: number, color: THREE.Color): void => {
+       for (const path of paths) {
+         const points = toPoints(path);
+         for (let i = 0; i + 1 < points.length; i += 1) {
+-          const a = points[i];
+-          const b = points[i + 1];
+-          positions.push(a.x, heightAt(a.x, a.y) + yOffset, -a.y);
+-          positions.push(b.x, heightAt(b.x, b.y) + yOffset, -b.y);
++          // 水系（湘江 / 咸嘉湖）会超出 4km 方框：线段先裁到地形范围，避免岸线飘出沙盘
++          const clipped = clipSegmentToBox(
++            points[i].x,
++            points[i].y,
++            points[i + 1].x,
++            points[i + 1].y,
++            DIORAMA.halfExtent,
++          );
++          if (!clipped) continue;
++          positions.push(clipped.ax, heightAt(clipped.ax, clipped.az) + yOffset, -clipped.az);
++          positions.push(clipped.bx, heightAt(clipped.bx, clipped.bz) + yOffset, -clipped.bz);
+           colors.push(color.r, color.g, color.b, color.r, color.g, color.b);
+         }
+       }
+     };
+ 
+-    const isBridge = (road: RoadFeature): boolean => road.name?.includes('桥') ?? false;
+-    push(
+-      roadsData.filter((road) => !isBridge(road)).map((road) => road.path),
+-      0.7,
+-      roadColor,
+-    );
++    // 展示模式的普通道路改由带宽几何绘制（暖橙 + 奶油描边），线段层只留桥与水岸线
++    if (!displayActive) {
++      push(
++        roadsData.filter((road) => !isBridgeRoad(road)).map((road) => road.path),
++        0.7,
++        roadColor,
++      );
++    }
+     push(
+-      roadsData.filter((road) => isBridge(road)).map((road) => road.path),
++      roadsData.filter((road) => isBridgeRoad(road)).map((road) => road.path),
+       0.75,
+       bridgeColor,
+     );
+@@ -589,13 +651,92 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
+     scene.add(staticLines);
+   }
+ 
++  /**
++   * 展示模式道路带：奶油描边 + 暖橙核心合并在 1 个几何 / 1 个 draw call。
++   * 标准模式不创建，退出时直接释放。
++   */
++  function rebuildDisplayRoads(): void {
++    if (displayRoadMesh) {
++      scene.remove(displayRoadMesh);
++      displayRoadMesh.geometry.dispose();
++      displayRoadMesh = null;
++    }
++    displayRoadTriangles = 0;
++    if (!displayActive || roadsData.length === 0) return;
++
++    const casing = new THREE.Color(DISPLAY.roadCasing);
++    const core = new THREE.Color(DISPLAY.roadCore);
++    const data = buildRoadRibbonGeometry(
++      roadsData.filter((road) => !isBridgeRoad(road)).map((road) => road.path),
++      heightAt,
++      [
++        { width: 26, yOffset: 0.9, color: [casing.r, casing.g, casing.b] },
++        { width: 14, yOffset: 1.15, color: [core.r, core.g, core.b] },
++      ],
++    );
++    if (data.triangles === 0) return;
++
++    const geometry = new THREE.BufferGeometry();
++    geometry.setAttribute('position', new THREE.BufferAttribute(data.positions, 3));
++    geometry.setAttribute('color', new THREE.BufferAttribute(data.colors, 3));
++    geometry.setIndex(new THREE.BufferAttribute(data.indices, 1));
++    geometry.computeBoundingSphere();
++
++    if (!displayRoadMaterial) {
++      displayRoadMaterial = new THREE.MeshBasicMaterial({
++        vertexColors: true,
++        side: THREE.DoubleSide,
++        polygonOffset: true,
++        polygonOffsetFactor: -2,
++        polygonOffsetUnits: -2,
++      });
++    }
++    displayRoadMesh = new THREE.Mesh(geometry, displayRoadMaterial);
++    displayRoadMesh.name = 'display-road-ribbons';
++    displayRoadMesh.matrixAutoUpdate = false;
++    displayRoadMesh.renderOrder = 1;
++    scene.add(displayRoadMesh);
++    displayRoadTriangles = data.triangles;
++  }
++
+   function rebuildAllLayers(): void {
+     rebuildParks();
+     rebuildWater();
+     rebuildStaticLines();
++    rebuildDisplayRoads();
+     markShadowDirty();
+   }
+ 
++  /** 展示模式配色：地形 / 公园 / 水系 / 灯光整体切到插画调色板 */
++  function applyDisplayLook(): void {
++    if (terrainMaterial) {
++      const low = displayActive ? DISPLAY.terrainLow : PALETTE.terrainLow;
++      const mid = displayActive ? DISPLAY.terrainMid : PALETTE.terrainMid;
++      const high = displayActive ? DISPLAY.terrainHigh : PALETTE.terrainHigh;
++      terrainMaterial.uniforms.uTerrainLow.value.set(low);
++      terrainMaterial.uniforms.uTerrainMid.value.set(mid);
++      terrainMaterial.uniforms.uTerrainHigh.value.set(high);
++    }
++    if (waterMaterial) {
++      waterMaterial.uniforms.uDeepColor.value.set(
++        displayActive ? DISPLAY.waterDeep : PALETTE.waterDeep,
++      );
++      waterMaterial.uniforms.uShallowColor.value.set(
++        displayActive ? DISPLAY.water : PALETTE.water,
++      );
++      waterMaterial.uniforms.uFoamColor.value.set(displayActive ? DISPLAY.foam : PALETTE.foam);
++    }
++    parkMaterial.color.set(displayActive ? DISPLAY.park : PALETTE.park);
++
++    // 展示模式：压低方向光、抬高环境光、关闭方向光阴影，避免硬投影
++    sun.intensity = displayActive ? DISPLAY.sunIntensity : LIGHTING.sunIntensity;
++    hemi.intensity = displayActive ? DISPLAY.hemiIntensity : LIGHTING.hemiIntensity;
++    hemi.color.set(displayActive ? DISPLAY.hemiSky : LIGHTING.hemiSky);
++    hemi.groundColor.set(displayActive ? DISPLAY.hemiGround : LIGHTING.hemiGround);
++    if (displayActive) sun.castShadow = false;
++    else if (currentProfile) sun.castShadow = currentProfile.shadowEnabled;
++  }
++
+   function setTerrain(fields: Record<DemLevel, TerrainField>): void {
+     terrainField = fields.near;
+ 
+@@ -652,6 +793,7 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
+     poiRing.position.set(0, heightAt(0, 0) + 0.9, 0);
+ 
+     // 新材质需要立刻套用当前档位（窗格开关 / 水面简化 / 阴影）
++    applyDisplayLook();
+     if (currentProfile) applyQuality(currentProfile);
+ 
+     rebuildAllLayers();
+@@ -1043,17 +1185,20 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
+     currentProfile = profile;
+     renderer.setPixelRatio(resolveDpr(profile.tier, globalThis.devicePixelRatio));
+ 
+-    sun.castShadow = profile.shadowEnabled;
++    sun.castShadow = profile.shadowEnabled && !displayActive;
+     setShadowMapSize(profile.shadowMapSize);
+     sun.shadow.radius = profile.shadowRadius;
+ 
+-    // 窗格：high/mid 用程序化窗格，low 退化成顶点色 + 单层暗窗带（不重编译 shader）
+-    const windowsEnabled = profile.tier !== 'low';
++    // 窗格：high/mid 用程序化窗格，low 退化成顶点色 + 单层暗窗带（不重编译 shader）；
++    // 展示模式统一关窗格，让建筑回到低对比的米白体块
++    const windowsEnabled = profile.tier !== 'low' && !displayActive;
+     for (const uniforms of facadeUniforms) {
+       uniforms.uWindowsEnabled.value = windowsEnabled ? 1 : 0;
+     }
+     if (waterMaterial) {
+-      waterMaterial.uniforms.uSimplify.value = profile.tier === 'low' ? 1 : 0;
++      // 展示模式按全览距离简化水面：关掉高频法线扰动，避免远距离摩尔纹
++      waterMaterial.uniforms.uSimplify.value =
++        profile.tier === 'low' || displayActive ? 1 : 0;
+     }
+ 
+     applyInstanceLimit();
+@@ -1206,6 +1351,10 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
+   function resetView(): void {
+     cancelFlight();
+     focusPoint = null;
++    if (displayActive) {
++      applyDisplayPose();
++      return;
++    }
+     camera.position.copy(initialCameraPosition);
+     controls.target.copy(initialTarget);
+     controls.update();
+@@ -1223,6 +1372,144 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
+     applyCameraConstraints(camera.position, controls.target, heightAt);
+   }
+ 
++  /* ----------------------- 展示模式 ----------------------- */
++
++  /** 展示模式入画参数：板顶取当前 DEM 最高点，板底取 DIORAMA.baseY */
++  function displayFitInput(): DisplayPoseInput {
++    return {
++      aspect: viewport.width / Math.max(1, viewport.height),
++      halfExtent: DIORAMA.outerHalfExtent,
++      topY: terrainField?.maxHeight ?? 110,
++      bottomY: DIORAMA.baseY,
++      fovDeg: DISPLAY_VIEW.fovDeg,
++    };
++  }
++
++  /** 清掉 OrbitControls 的阻尼残量：切模式时避免相机继续漂移几帧 */
++  function clearOrbitDamping(): void {
++    const damping = controls.enableDamping;
++    controls.enableDamping = false;
++    controls.update();
++    controls.enableDamping = damping;
++  }
++
++  /** 默认展示机位：整块 4.5km 入画，FOV 26°、俯角 42°、方位 -30° */
++  function applyDisplayPose(): void {
++    const pose = displayPose(displayFitInput());
++    displayDistance = pose.distance;
++    camera.fov = pose.fovDeg;
++    camera.near = 1;
++    camera.far = Math.max(DISPLAY_VIEW.farPlane, pose.distance * 2.5);
++    camera.updateProjectionMatrix();
++
++    controls.target.set(pose.targetX, pose.targetY, pose.targetZ);
++    camera.position.set(pose.x, pose.y, pose.z);
++    controls.minDistance = pose.distance * DISPLAY_VIEW.minDistanceFactor;
++    controls.maxDistance = pose.distance * DISPLAY_VIEW.maxDistanceFactor;
++    // 俯角 32–52° 对应极角 38–58°：既能小幅旋转，也不会转到板下
++    controls.minPolarAngle = ((90 - DISPLAY_VIEW.maxDepressionDeg) * Math.PI) / 180;
++    controls.maxPolarAngle = ((90 - DISPLAY_VIEW.minDepressionDeg) * Math.PI) / 180;
++    clearOrbitDamping();
++    lastClamp = applyCameraConstraints(camera.position, controls.target, heightAt, {
++      skipHorizontal: true,
++      minDistance: controls.minDistance,
++      maxDistance: controls.maxDistance,
++      clearance: 40,
++    });
++  }
++
++  function disposeDisplayExtras(): void {
++    if (displayClouds) {
++      scene.remove(displayClouds.mesh);
++      displayClouds.dispose();
++      displayClouds = null;
++    }
++    if (displayShadow) {
++      scene.remove(displayShadow.mesh);
++      displayShadow.dispose();
++      displayShadow = null;
++    }
++  }
++
++  function setDisplayMode(active: boolean): DisplaySceneState {
++    if (active === displayActive) return getDisplayState();
++    if (active) {
++      displaySaved = {
++        position: camera.position.clone(),
++        target: controls.target.clone(),
++        fov: camera.fov,
++        near: camera.near,
++        far: camera.far,
++        minDistance: controls.minDistance,
++        maxDistance: controls.maxDistance,
++        minPolarAngle: controls.minPolarAngle,
++        maxPolarAngle: controls.maxPolarAngle,
++        enablePan: controls.enablePan,
++      };
++      displayActive = true;
++      controls.enablePan = false;
++      applyDisplayLook();
++      if (currentProfile) applyQuality(currentProfile);
++      rebuildAllLayers();
++      applyDisplayPose();
++
++      if (!displayClouds) {
++        displayClouds = new CloudField();
++        scene.add(displayClouds.mesh);
++        displayClouds.update(performance.now() * 0.001, camera);
++      }
++      if (!displayShadow) {
++        displayShadow = createContactShadow({
++          size: DIORAMA.outerHalfExtent * 3.4,
++          y: DIORAMA.baseY - 26,
++          opacity: 0.9,
++        });
++        scene.add(displayShadow.mesh);
++      }
++      markShadowDirty();
++    } else {
++      displayActive = false;
++      disposeDisplayExtras();
++      applyDisplayLook();
++      if (currentProfile) applyQuality(currentProfile);
++      rebuildAllLayers();
++
++      const saved = displaySaved;
++      if (saved) {
++        camera.position.copy(saved.position);
++        controls.target.copy(saved.target);
++        camera.fov = saved.fov;
++        camera.near = saved.near;
++        camera.far = saved.far;
++        camera.updateProjectionMatrix();
++        controls.minDistance = saved.minDistance;
++        controls.maxDistance = saved.maxDistance;
++        controls.minPolarAngle = saved.minPolarAngle;
++        controls.maxPolarAngle = saved.maxPolarAngle;
++        controls.enablePan = saved.enablePan;
++        clearOrbitDamping();
++        lastClamp = applyCameraConstraints(camera.position, controls.target, heightAt);
++        displaySaved = null;
++      }
++      displayDistance = 0;
++      markShadowDirty();
++    }
++    return getDisplayState();
++  }
++
++  function getDisplayState(): DisplaySceneState {
++    return {
++      active: displayActive,
++      clouds: displayClouds?.count ?? 0,
++      contactShadow: displayShadow !== null,
++      fov: camera.fov,
++      distance: displayDistance,
++      minDistance: controls.minDistance,
++      maxDistance: controls.maxDistance,
++      roadTriangles: displayRoadTriangles,
++    };
++  }
++
+   function getCameraState(): CameraState {
+     const distance = camera.position.distanceTo(controls.target);
+     const fovRad = (camera.fov * Math.PI) / 180;
+@@ -1237,6 +1524,7 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
+       targetY: controls.target.y,
+       targetZ: controls.target.z,
+       distance,
++      fov: camera.fov,
+       pixelsPerMeter,
+       width: viewport.width,
+       height: viewport.height,
+@@ -1280,6 +1568,8 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
+ 
+     camera.aspect = width / height;
+     camera.updateProjectionMatrix();
++    // 画幅变化后重新计算展示机位距离，保证整块沙盘仍在画面内
++    if (displayActive) applyDisplayPose();
+   }
+ 
+   /* ----------------------- 阴影 texel snapping ----------------------- */
+@@ -1323,7 +1613,14 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
+       controls.update();
+       stepFocus();
+     }
+-    lastClamp = applyCameraConstraints(camera.position, controls.target, heightAt);
++    lastClamp = displayActive
++      ? applyCameraConstraints(camera.position, controls.target, heightAt, {
++          skipHorizontal: true,
++          minDistance: controls.minDistance,
++          maxDistance: controls.maxDistance,
++          clearance: 40,
++        })
++      : applyCameraConstraints(camera.position, controls.target, heightAt);
+     if (roadNameLayer) {
+       const cameraState = getCameraState();
+       roadNameLayer.update({
+@@ -1337,12 +1634,21 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
+     updateShadowCamera();
+     if (terrainLod) terrainStats = terrainLod.update(camera.position);
+     if (waterMaterial) waterMaterial.uniforms.uTime.value = performance.now() * 0.001;
++    if (displayClouds) displayClouds.update(performance.now() * 0.001, camera);
+     renderer.render(scene, camera);
+   }
+ 
+   function dispose(): void {
+     controls.dispose();
+     disposeBuildings();
++    disposeDisplayExtras();
++    if (displayRoadMesh) {
++      scene.remove(displayRoadMesh);
++      displayRoadMesh.geometry.dispose();
++      displayRoadMesh = null;
++    }
++    displayRoadMaterial?.dispose();
++    displayRoadMaterial = null;
+     if (roadNameLayer) {
+       scene.remove(roadNameLayer.mesh);
+       roadNameLayer.dispose();
+@@ -1413,6 +1719,7 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
+     setRoads(items) {
+       roadsData = items;
+       rebuildStaticLines();
++      rebuildDisplayRoads();
+     },
+     setWater(water) {
+       waterData = water;
+@@ -1425,6 +1732,8 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
+     cancelFocus,
+     resetView,
+     setView,
++    setDisplayMode,
++    getDisplayState,
+     getCameraState,
+     projectToScreen,
+     resize,
+diff --git a/src/scene/dioramaBase.test.ts b/src/scene/dioramaBase.test.ts
+new file mode 100644
+index 0000000..d93e520
+--- /dev/null
++++ b/src/scene/dioramaBase.test.ts
+@@ -0,0 +1,34 @@
++import { describe, expect, it } from 'vitest';
++import { roundedRectPath } from './dioramaBase';
++import { DIORAMA } from './palette';
++
++describe('悬浮沙盘厚板', () => {
++  it('板深在 -180～-220m 之间', () => {
++    expect(DIORAMA.baseY).toBeLessThanOrEqual(-180);
++    expect(DIORAMA.baseY).toBeGreaterThanOrEqual(-220);
++  });
++
++  it('外沿 4.5km、四角圆角（拐角顶点都落在半径 260m 的圆弧上）', () => {
++    const points = roundedRectPath(DIORAMA.outerHalfExtent, DIORAMA.cornerRadius);
++    expect(Math.max(...points.map((point) => Math.abs(point.x)))).toBeCloseTo(
++      DIORAMA.outerHalfExtent,
++      6,
++    );
++    expect(Math.max(...points.map((point) => Math.abs(point.z)))).toBeCloseTo(
++      DIORAMA.outerHalfExtent,
++      6,
++    );
++
++    // 圆角区：|x| 与 |z| 都超过直边半长 h 的点必须在圆弧上（到角心距离 = 半径），
++    // 不存在直角顶点 (h+260, h+260)
++    const h = DIORAMA.outerHalfExtent - DIORAMA.cornerRadius;
++    const cornerPoints = points.filter(
++      (point) => Math.abs(point.x) > h + 1e-6 && Math.abs(point.z) > h + 1e-6,
++    );
++    expect(cornerPoints.length).toBeGreaterThan(0);
++    for (const point of cornerPoints) {
++      const distance = Math.hypot(Math.abs(point.x) - h, Math.abs(point.z) - h);
++      expect(distance).toBeCloseTo(DIORAMA.cornerRadius, 3);
++    }
++  });
++});
+diff --git a/src/scene/dioramaBase.ts b/src/scene/dioramaBase.ts
+index 197901c..29c52c7 100644
+--- a/src/scene/dioramaBase.ts
++++ b/src/scene/dioramaBase.ts
+@@ -29,23 +29,27 @@ export function roundedRectPath(
+   };
+ 
+   for (let i = 0; i <= sideSegments; i += 1) push(half, -h + (2 * h * i) / sideSegments);
++  // 东南角：0 → 90°，与东边终点 (half, h) 连续
+   for (let i = 1; i <= cornerSegments; i += 1) {
+-    const a = -Math.PI / 2 + (Math.PI / 2) * (i / cornerSegments);
++    const a = (Math.PI / 2) * (i / cornerSegments);
+     push(h + radius * Math.cos(a), h + radius * Math.sin(a));
+   }
+   for (let i = 1; i <= sideSegments; i += 1) push(h - (2 * h * i) / sideSegments, half);
++  // 西南角：90 → 180°
+   for (let i = 1; i <= cornerSegments; i += 1) {
+-    const a = (Math.PI / 2) * (i / cornerSegments);
++    const a = Math.PI / 2 + (Math.PI / 2) * (i / cornerSegments);
+     push(-h + radius * Math.cos(a), h + radius * Math.sin(a));
+   }
+   for (let i = 1; i <= sideSegments; i += 1) push(-half, h - (2 * h * i) / sideSegments);
++  // 西北角：180 → 270°
+   for (let i = 1; i <= cornerSegments; i += 1) {
+-    const a = Math.PI / 2 + (Math.PI / 2) * (i / cornerSegments);
++    const a = Math.PI + (Math.PI / 2) * (i / cornerSegments);
+     push(-h + radius * Math.cos(a), -h + radius * Math.sin(a));
+   }
+   for (let i = 1; i <= sideSegments; i += 1) push(-h + (2 * h * i) / sideSegments, -half);
++  // 东北角：270 → 360°
+   for (let i = 1; i <= cornerSegments; i += 1) {
+-    const a = Math.PI + (Math.PI / 2) * (i / cornerSegments);
++    const a = Math.PI * 1.5 + (Math.PI / 2) * (i / cornerSegments);
+     push(h + radius * Math.cos(a), -h + radius * Math.sin(a));
+   }
+ 
+@@ -158,20 +162,24 @@ function buildWall(
+   return geometry;
+ }
+ 
+-/** 侧壁材质：水平地质层条纹 + 顶部向地形绿过渡 */
+-function createWallMaterial(): THREE.MeshStandardMaterial {
++/** 侧壁材质：草皮 / 棕色土层 / 深色岩层三层水平条纹，顶部向地形绿过渡 */
++function createWallMaterial(): THREE.MeshBasicMaterial {
+   const uniforms: Record<string, THREE.IUniform> = {
+-    uRockA: { value: new THREE.Color(PALETTE.rockA) },
+-    uRockB: { value: new THREE.Color(PALETTE.rockB) },
++    uStrataGrass: { value: new THREE.Color(PALETTE.strataGrass) },
++    uStrataSoil: { value: new THREE.Color(PALETTE.strataSoil) },
++    uStrataSoilDeep: { value: new THREE.Color(PALETTE.strataSoilDeep) },
++    uStrataRock: { value: new THREE.Color(PALETTE.strataRock) },
++    uStrataRockDeep: { value: new THREE.Color(PALETTE.strataRockDeep) },
+     uWallTop: { value: new THREE.Color(PALETTE.wallTop) },
+-    uStrataSpacing: { value: DIORAMA.strataSpacing },
++    /** 草皮 / 土层 / 岩层分界（侧壁深度归一化，0 = 顶边） */
++    uGrassBottom: { value: 0.05 },
++    uSoilBottom: { value: 0.34 },
+     uTopBlendMeters: { value: DIORAMA.topBlendMeters },
+   };
+ 
+-  const material = new THREE.MeshStandardMaterial({
++  // 侧壁用无光照材质：三层地质色按调色板原样呈现，插画感更强（不吃方向光 / 阴影）
++  const material = new THREE.MeshBasicMaterial({
+     color: 0xffffff,
+-    roughness: 0.95,
+-    metalness: 0,
+     side: THREE.DoubleSide,
+   });
+ 
+@@ -201,31 +209,41 @@ varying float vWallDepth;`,
+         `#include <common>
+ varying vec3 vWallWorld;
+ varying float vWallDepth;
+-uniform vec3 uRockA;
+-uniform vec3 uRockB;
++uniform vec3 uStrataGrass;
++uniform vec3 uStrataSoil;
++uniform vec3 uStrataSoilDeep;
++uniform vec3 uStrataRock;
++uniform vec3 uStrataRockDeep;
+ uniform vec3 uWallTop;
+-uniform float uStrataSpacing;
++uniform float uGrassBottom;
++uniform float uSoilBottom;
+ uniform float uTopBlendMeters;`,
+       )
+       .replace(
+         '#include <color_fragment>',
+         `#include <color_fragment>
+ {
+-  // 水平地质层：世界高度驱动，横向轻微起伏，避免机械直线
+-  float wobble = sin( vWallWorld.x * 0.012 ) * 0.8 + cos( vWallWorld.z * 0.009 ) * 0.8;
+-  float layer = sin( ( vWallWorld.y / uStrataSpacing + wobble ) * 3.14159 );
+-  vec3 rock = mix( uRockA, uRockB, smoothstep( -1.0, 1.0, layer ) );
+-  // 细纹理
+-  float grain = sin( vWallWorld.y * 0.9 + vWallWorld.x * 0.05 ) * 0.5 + 0.5;
+-  rock *= 0.93 + 0.07 * grain;
+-  // 顶部过渡到地形绿，接缝不硬切
+-  float topBlend = 1.0 - smoothstep( 0.0, 0.035, vWallDepth );
+-  rock = mix( rock, uWallTop, topBlend );
+-  diffuseColor.rgb *= rock;
++  // 三层层理沿侧壁深度方向，横向轻微起伏，避免机械直线
++  float wobble = sin( vWallWorld.x * 0.016 ) * 0.006 + cos( vWallWorld.z * 0.012 ) * 0.005;
++  float d = clamp( vWallDepth + wobble, 0.0, 1.0 );
++  // 越深越暗的岩层
++  vec3 rock = mix( uStrataRock, uStrataRockDeep, smoothstep( uSoilBottom, 0.92, d ) );
++  // 棕色土层（越往下略深）
++  vec3 soil = mix( uStrataSoil, uStrataSoilDeep, smoothstep( uGrassBottom, uSoilBottom, d ) );
++  vec3 strata = mix( rock, soil, 1.0 - smoothstep( uSoilBottom - 0.05, uSoilBottom + 0.02, d ) );
++  // 顶部草皮：约 5% 板厚，跟着板沿轮廓走
++  strata = mix( strata, uStrataGrass, 1.0 - smoothstep( uGrassBottom - 0.012, uGrassBottom + 0.006, d ) );
++  // 细粒纹理
++  float grain = sin( vWallWorld.y * 1.7 + vWallWorld.x * 0.03 ) * 0.5 + 0.5;
++  strata *= 0.94 + 0.06 * grain;
++  // 与顶面相接处过渡到地形绿，接缝不硬切
++  float topBlend = 1.0 - smoothstep( 0.0, 0.03, vWallDepth );
++  strata = mix( strata, uWallTop, topBlend );
++  diffuseColor.rgb *= strata;
+ }`,
+       );
+   };
+-  material.customProgramCacheKey = () => 'wall-strata-v1';
++  material.customProgramCacheKey = () => 'wall-strata-v2';
+ 
+   return material;
+ }
+diff --git a/src/scene/dioramaShadow.ts b/src/scene/dioramaShadow.ts
+new file mode 100644
+index 0000000..453613e
+--- /dev/null
++++ b/src/scene/dioramaShadow.ts
+@@ -0,0 +1,77 @@
++import * as THREE from 'three';
++import { DISPLAY } from './palette';
++
++/**
++ * 板下柔和接触阴影：canvas 径向渐变贴图 + 一个水平面片（1 个 draw call）。
++ * 沙盘悬空时，只靠这一层软阴影和奶油色背景拉开层次，不使用硬投影。
++ */
++
++export interface ContactShadowOptions {
++  /** 面片边长（米） */
++  size: number;
++  /** 面片高程（米），应低于板底 */
++  y: number;
++  opacity?: number;
++}
++
++export interface ContactShadow {
++  mesh: THREE.Mesh;
++  dispose(): void;
++}
++
++/** 径向渐变 + 轻微椭圆压扁，模拟沙盘底部的软投影 */
++export function createContactShadowTexture(size = 256): THREE.CanvasTexture {
++  const canvas = document.createElement('canvas');
++  canvas.width = size;
++  canvas.height = size;
++  const ctx = canvas.getContext('2d');
++  if (ctx) {
++    ctx.clearRect(0, 0, size, size);
++    const gradient = ctx.createRadialGradient(
++      size * 0.5,
++      size * 0.54,
++      size * 0.06,
++      size * 0.5,
++      size * 0.5,
++      size * 0.48,
++    );
++    gradient.addColorStop(0, DISPLAY.contactShadow);
++    gradient.addColorStop(0.42, 'rgba(92, 74, 52, 0.32)');
++    gradient.addColorStop(0.72, 'rgba(92, 74, 52, 0.12)');
++    gradient.addColorStop(1, 'rgba(92, 74, 52, 0)');
++    ctx.fillStyle = gradient;
++    ctx.fillRect(0, 0, size, size);
++  }
++  const texture = new THREE.CanvasTexture(canvas);
++  texture.colorSpace = THREE.SRGBColorSpace;
++  texture.needsUpdate = true;
++  return texture;
++}
++
++export function createContactShadow(options: ContactShadowOptions): ContactShadow {
++  const texture = createContactShadowTexture();
++  const geometry = new THREE.PlaneGeometry(options.size, options.size);
++  geometry.rotateX(-Math.PI / 2);
++  const material = new THREE.MeshBasicMaterial({
++    map: texture,
++    transparent: true,
++    depthWrite: false,
++    opacity: options.opacity ?? 0.9,
++    side: THREE.DoubleSide,
++    toneMapped: false,
++  });
++  const mesh = new THREE.Mesh(geometry, material);
++  mesh.name = 'display-contact-shadow';
++  mesh.position.y = options.y;
++  mesh.matrixAutoUpdate = false;
++  mesh.updateMatrix();
++  mesh.renderOrder = 1;
++  return {
++    mesh,
++    dispose(): void {
++      geometry.dispose();
++      material.dispose();
++      texture.dispose();
++    },
++  };
++}
+diff --git a/src/scene/displayCamera.test.ts b/src/scene/displayCamera.test.ts
+new file mode 100644
+index 0000000..9e8eb6f
+--- /dev/null
++++ b/src/scene/displayCamera.test.ts
+@@ -0,0 +1,95 @@
++import { describe, expect, it } from 'vitest';
++import {
++  DISPLAY_VIEW,
++  boardCorners,
++  clampDisplayOrbit,
++  displayPose,
++  displayViewDirection,
++  fitDisplayDistance,
++  projectToNdc,
++} from './displayCamera';
++
++const BASE = {
++  aspect: 1.6,
++  halfExtent: 2250,
++  topY: 110,
++  bottomY: -200,
++};
++
++function cornerNdc(input: typeof BASE) {
++  const pose = displayPose(input);
++  const camera = { x: pose.x, y: pose.y, z: pose.z };
++  const target = { x: 0, y: pose.targetY, z: 0 };
++  return boardCorners(input.halfExtent, input.topY, input.bottomY).map((corner) =>
++    projectToNdc(corner, camera, target, pose.fovDeg, input.aspect),
++  );
++}
++
++describe('展示模式默认机位', () => {
++  it('FOV 在 22–28°、俯角 38–45°、方位约 -30°', () => {
++    expect(DISPLAY_VIEW.fovDeg).toBeGreaterThanOrEqual(22);
++    expect(DISPLAY_VIEW.fovDeg).toBeLessThanOrEqual(28);
++    expect(DISPLAY_VIEW.depressionDeg).toBeGreaterThanOrEqual(38);
++    expect(DISPLAY_VIEW.depressionDeg).toBeLessThanOrEqual(45);
++    expect(DISPLAY_VIEW.azimuthDeg).toBeLessThan(0);
++
++    const direction = displayViewDirection();
++    expect(direction.y).toBeGreaterThan(0);
++    expect(direction.x).toBeLessThan(0);
++    expect(direction.z).toBeGreaterThan(0);
++  });
++});
++
++describe('整块 4.5km 沙盘入画', () => {
++  it.each([1.2, 1.6, 2.2])('aspect=%s 时 8 个角点都在 NDC 边距内', (aspect) => {
++    for (const ndc of cornerNdc({ ...BASE, aspect })) {
++      expect(ndc.depth).toBeGreaterThan(0);
++      expect(Math.abs(ndc.x)).toBeLessThanOrEqual(DISPLAY_VIEW.ndcMargin + 1e-6);
++      expect(Math.abs(ndc.y)).toBeLessThanOrEqual(DISPLAY_VIEW.ndcMargin + 1e-6);
++    }
++  });
++
++  it('竖屏（aspect=0.7）也能装下整块沙盘', () => {
++    for (const ndc of cornerNdc({ ...BASE, aspect: 0.7 })) {
++      expect(ndc.depth).toBeGreaterThan(0);
++      expect(Math.abs(ndc.x)).toBeLessThanOrEqual(DISPLAY_VIEW.ndcMargin + 1e-6);
++      expect(Math.abs(ndc.y)).toBeLessThanOrEqual(DISPLAY_VIEW.ndcMargin + 1e-6);
++    }
++  });
++
++  it('画幅越窄，默认机位越远', () => {
++    expect(fitDisplayDistance({ ...BASE, aspect: 1.2 })).toBeGreaterThan(
++      fitDisplayDistance({ ...BASE, aspect: 2.2 }),
++    );
++  });
++
++  it('相机高于地形顶面，也在板底之上', () => {
++    const pose = displayPose(BASE);
++    expect(pose.y).toBeGreaterThan(BASE.topY);
++    expect(pose.y).toBeGreaterThan(BASE.bottomY + DISPLAY_VIEW.minCameraAboveBottomM);
++    expect(pose.distance).toBeGreaterThan(3000);
++    expect(pose.distance).toBeLessThan(DISPLAY_VIEW.farPlane);
++  });
++});
++
++describe('旋转 / 缩放夹紧', () => {
++  it('缩放过近 / 过远都被拉回小幅范围', () => {
++    const base = displayPose(BASE).distance;
++    const near = clampDisplayOrbit(100, DISPLAY_VIEW.depressionDeg, base, -45, BASE.bottomY);
++    expect(near.distance).toBeCloseTo(base * DISPLAY_VIEW.minDistanceFactor, 6);
++
++    const far = clampDisplayOrbit(99999, DISPLAY_VIEW.depressionDeg, base, -45, BASE.bottomY);
++    expect(far.distance).toBeCloseTo(base * DISPLAY_VIEW.maxDistanceFactor, 6);
++  });
++
++  it('俯角夹在 32–52°，相机不会穿到板下', () => {
++    const base = displayPose(BASE).distance;
++    const low = clampDisplayOrbit(base, -10, base, -45, BASE.bottomY);
++    expect(low.depressionDeg).toBe(DISPLAY_VIEW.minDepressionDeg);
++    expect(low.cameraAboveBottom).toBe(true);
++
++    const high = clampDisplayOrbit(base, 89, base, -45, BASE.bottomY);
++    expect(high.depressionDeg).toBe(DISPLAY_VIEW.maxDepressionDeg);
++    expect(high.cameraAboveBottom).toBe(true);
++  });
++});
+diff --git a/src/scene/displayCamera.ts b/src/scene/displayCamera.ts
+new file mode 100644
+index 0000000..9d9f483
+--- /dev/null
++++ b/src/scene/displayCamera.ts
+@@ -0,0 +1,268 @@
++/**
++ * 展示模式相机（纯数学，可单测）。
++ *
++ * 目标：整块 4.5km 圆角沙盘入画，近正交（FOV 22–28°），俯角 38–45°、方位约 -30°。
++ * 这里不依赖 THREE，只算「给定画幅比例下的机位与距离」，
++ * 以及旋转 / 缩放时的夹紧范围，保证相机不会转到板下。
++ */
++
++/** 展示模式默认机位与边界 */
++export const DISPLAY_VIEW = {
++  /** 近正交视野：26° 落在 22–28° 区间内 */
++  fovDeg: 26,
++  /** 方位角：-30°（相机在西南侧俯看） */
++  azimuthDeg: -30,
++  /** 默认俯角（相机视线与水平面夹角） */
++  depressionDeg: 42,
++  /** 允许的小幅旋转范围（俯角），中心仍在 38–45° */
++  minDepressionDeg: 32,
++  maxDepressionDeg: 52,
++  /** 缩放距离相对默认机位的比例 */
++  minDistanceFactor: 0.76,
++  maxDistanceFactor: 1.24,
++  /** 角点必须落在 ±ndcMargin 内，四周留白 */
++  ndcMargin: 0.95,
++  /** 相机到板底的最小垂直净空（米），防止转到板下 */
++  minCameraAboveBottomM: 120,
++  /** 透视远平面（展示模式临时放大，退出时恢复） */
++  farPlane: 30000,
++} as const;
++
++export interface Vec3 {
++  x: number;
++  y: number;
++  z: number;
++}
++
++export interface DisplayPoseInput {
++  /** 画幅比例 width / height */
++  aspect: number;
++  /** 沙盘外沿半宽（含圆角外扩），米 */
++  halfExtent: number;
++  /** 沙盘顶面最高点，米 */
++  topY: number;
++  /** 板底高程，米 */
++  bottomY: number;
++  fovDeg?: number;
++  azimuthDeg?: number;
++  depressionDeg?: number;
++  ndcMargin?: number;
++  /** 视线目标高度，缺省取板顶 / 板底的中点 */
++  targetY?: number;
++}
++
++export interface DisplayPose {
++  x: number;
++  y: number;
++  z: number;
++  targetX: number;
++  targetY: number;
++  targetZ: number;
++  distance: number;
++  fovDeg: number;
++}
++
++const DEG = Math.PI / 180;
++
++function clamp(value: number, min: number, max: number): number {
++  return Math.min(max, Math.max(min, value));
++}
++
++/** 相机相对目标的单位偏移方向（y 向上，x 东，z 南） */
++export function displayViewDirection(
++  azimuthDeg: number = DISPLAY_VIEW.azimuthDeg,
++  depressionDeg: number = DISPLAY_VIEW.depressionDeg,
++): Vec3 {
++  const azimuth = azimuthDeg * DEG;
++  const depression = depressionDeg * DEG;
++  const horizontal = Math.cos(depression);
++  return {
++    x: Math.sin(azimuth) * horizontal,
++    y: Math.sin(depression),
++    z: Math.cos(azimuth) * horizontal,
++  };
++}
++
++/** 世界点 → 相机 NDC（x/y ∈ [-1,1]，depth 为相机前方距离） */
++export function projectToNdc(
++  point: Vec3,
++  camera: Vec3,
++  target: Vec3,
++  fovDeg: number,
++  aspect: number,
++): { x: number; y: number; depth: number } {
++  const forward = {
++    x: target.x - camera.x,
++    y: target.y - camera.y,
++    z: target.z - camera.z,
++  };
++  const length = Math.hypot(forward.x, forward.y, forward.z) || 1;
++  forward.x /= length;
++  forward.y /= length;
++  forward.z /= length;
++
++  // right = normalize(cross(forward, up))
++  let right = { x: -forward.z, y: 0, z: forward.x };
++  const rightLength = Math.hypot(right.x, right.y, right.z) || 1;
++  right = { x: right.x / rightLength, y: 0, z: right.z / rightLength };
++  // up = cross(right, forward)
++  const up = {
++    x: right.y * forward.z - right.z * forward.y,
++    y: right.z * forward.x - right.x * forward.z,
++    z: right.x * forward.y - right.y * forward.x,
++  };
++
++  const dx = point.x - camera.x;
++  const dy = point.y - camera.y;
++  const dz = point.z - camera.z;
++  const depth = dx * forward.x + dy * forward.y + dz * forward.z;
++  const viewX = dx * right.x + dy * right.y + dz * right.z;
++  const viewY = dx * up.x + dy * up.y + dz * up.z;
++
++  const tanVertical = Math.tan((fovDeg * DEG) / 2);
++  const tanHorizontal = tanVertical * Math.max(0.2, aspect);
++  return {
++    x: viewX / Math.max(1e-6, depth * tanHorizontal),
++    y: viewY / Math.max(1e-6, depth * tanVertical),
++    depth,
++  };
++}
++
++/** 沙盘包围盒 8 个角点（圆角在盒内，方盒包围是保守估计） */
++export function boardCorners(halfExtent: number, topY: number, bottomY: number): Vec3[] {
++  const corners: Vec3[] = [];
++  for (const x of [-halfExtent, halfExtent]) {
++    for (const z of [-halfExtent, halfExtent]) {
++      corners.push({ x, y: topY, z }, { x, y: bottomY, z });
++    }
++  }
++  return corners;
++}
++
++/** 给定机位下，所有角点是否都在 ±margin 内 */
++export function poseFitsBoard(
++  input: DisplayPoseInput,
++  distance: number,
++  margin: number,
++): boolean {
++  const fovDeg = input.fovDeg ?? DISPLAY_VIEW.fovDeg;
++  const targetY = input.targetY ?? (input.topY + input.bottomY) / 2;
++  const target: Vec3 = { x: 0, y: targetY, z: 0 };
++  const direction = displayViewDirection(
++    input.azimuthDeg ?? DISPLAY_VIEW.azimuthDeg,
++    input.depressionDeg ?? DISPLAY_VIEW.depressionDeg,
++  );
++  const camera: Vec3 = {
++    x: direction.x * distance,
++    y: targetY + direction.y * distance,
++    z: direction.z * distance,
++  };
++  const corners = boardCorners(input.halfExtent, input.topY, input.bottomY);
++  return corners.every((point) => {
++    const ndc = projectToNdc(point, camera, target, fovDeg, input.aspect);
++    return ndc.depth > 0 && Math.abs(ndc.x) <= margin && Math.abs(ndc.y) <= margin;
++  });
++}
++
++/**
++ * 让整块沙盘入画的最小距离：在 [1000, 30000] 上二分，
++ * 找到恰好满足角点 NDC 边距的距离（对画幅比例敏感）。
++ */
++export function fitDisplayDistance(input: DisplayPoseInput): number {
++  const margin = input.ndcMargin ?? DISPLAY_VIEW.ndcMargin;
++  let low = 1000;
++  let high = 30000;
++  if (!poseFitsBoard(input, high, margin)) return high;
++  for (let i = 0; i < 48; i += 1) {
++    const mid = (low + high) / 2;
++    if (poseFitsBoard(input, mid, margin)) high = mid;
++    else low = mid;
++  }
++  return high;
++}
++
++/** 默认机位：返回相机位置、目标点与距离（并把沙盘在画面里垂直居中） */
++export function displayPose(input: DisplayPoseInput): DisplayPose {
++  const fovDeg = input.fovDeg ?? DISPLAY_VIEW.fovDeg;
++  const depressionDeg = input.depressionDeg ?? DISPLAY_VIEW.depressionDeg;
++  const azimuthDeg = input.azimuthDeg ?? DISPLAY_VIEW.azimuthDeg;
++  const margin = input.ndcMargin ?? DISPLAY_VIEW.ndcMargin;
++  const direction = displayViewDirection(azimuthDeg, depressionDeg);
++  const corners = boardCorners(input.halfExtent, input.topY, input.bottomY);
++
++  let targetY = input.targetY ?? (input.topY + input.bottomY) / 2;
++  let distance = fitDisplayDistance({ ...input, fovDeg });
++
++  const sample = (camY: number, aimY: number) => {
++    const camera = { x: direction.x * distance, y: camY, z: direction.z * distance };
++    const target = { x: 0, y: aimY, z: 0 };
++    return corners.map((corner) => projectToNdc(corner, camera, target, fovDeg, input.aspect));
++  };
++
++  // 迭代：先把超出边距的纵向跨度按比例拉远，再按角点 NDC 中点做垂直平移。
++  // 平移量用数值斜率（相机与目标同时上移 1m 的 NDC 变化）计算，避免解析近似误差。
++  // 外层再按实际最大 NDC 兜底放大距离，保证居中后的角点仍在边距内。
++  for (let pass = 0; pass < 3; pass += 1) {
++    for (let iteration = 0; iteration < 6; iteration += 1) {
++      const cameraY = targetY + direction.y * distance;
++      const ndc = sample(cameraY, targetY);
++      const minY = Math.min(...ndc.map((item) => item.y));
++      const maxY = Math.max(...ndc.map((item) => item.y));
++      const halfSpan = (maxY - minY) / 2;
++      if (halfSpan > margin) {
++        distance *= (halfSpan / margin) * 1.0005;
++        continue;
++      }
++      const centerY = (minY + maxY) / 2;
++      if (Math.abs(centerY) < 1e-4) break;
++
++      const shifted = sample(cameraY + 1, targetY + 1);
++      const slope =
++        shifted.reduce((sum, item, index) => sum + (item.y - ndc[index].y), 0) / shifted.length;
++      if (Math.abs(slope) < 1e-9) break;
++      targetY -= centerY / slope;
++    }
++
++    const finalNdc = sample(targetY + direction.y * distance, targetY);
++    const maxAbs = Math.max(...finalNdc.map((item) => Math.max(Math.abs(item.x), Math.abs(item.y))));
++    if (maxAbs <= margin) break;
++    distance *= (maxAbs / margin) * 1.001;
++  }
++
++  return {
++    x: direction.x * distance,
++    y: targetY + direction.y * distance,
++    z: direction.z * distance,
++    targetX: 0,
++    targetY,
++    targetZ: 0,
++    distance,
++    fovDeg,
++  };
++}
++
++/** 旋转 / 缩放夹紧：俯角与距离都限制在小幅范围，且相机始终高于板底净空 */
++export function clampDisplayOrbit(
++  distance: number,
++  depressionDeg: number,
++  baseDistance: number,
++  targetY: number,
++  bottomY = -200,
++): { distance: number; depressionDeg: number; cameraAboveBottom: boolean } {
++  const clampedDistance = clamp(
++    Number.isFinite(distance) ? distance : baseDistance,
++    baseDistance * DISPLAY_VIEW.minDistanceFactor,
++    baseDistance * DISPLAY_VIEW.maxDistanceFactor,
++  );
++  const clampedDepression = clamp(
++    Number.isFinite(depressionDeg) ? depressionDeg : DISPLAY_VIEW.depressionDeg,
++    DISPLAY_VIEW.minDepressionDeg,
++    DISPLAY_VIEW.maxDepressionDeg,
++  );
++  const cameraY = targetY + Math.sin(clampedDepression * DEG) * clampedDistance;
++  return {
++    distance: clampedDistance,
++    depressionDeg: clampedDepression,
++    cameraAboveBottom: cameraY > bottomY + DISPLAY_VIEW.minCameraAboveBottomM,
++  };
++}
+diff --git a/src/scene/palette.ts b/src/scene/palette.ts
+index 2ab23d7..4e5d684 100644
+--- a/src/scene/palette.ts
++++ b/src/scene/palette.ts
+@@ -37,12 +37,52 @@ export const PALETTE = {
+   waterLine: 0x4f8fb4,
+   /** POI 红环 */
+   poi: 0xd0473d,
+-  /** 圆角厚板侧壁地质层 */
+-  rockA: 0xb3a691,
+-  rockB: 0x998c76,
++  /** 圆角厚板侧壁地质层：草皮 / 棕色土层 / 深色岩层 */
++  strataGrass: 0x94bf62,
++  strataSoil: 0xae7b4c,
++  strataSoilDeep: 0x8c5f3c,
++  strataRock: 0x7b6756,
++  strataRockDeep: 0x55463b,
+   wallTop: 0x8b9a76,
+ } as const;
+ 
++/**
++ * 展示模式（悬浮插画沙盘）专用色板与光照参数。
++ *
++ * 目标是把 4km 真实沙盘做成参考图那种手绘插画气质：
++ * 地形亮绿、道路暖橙带奶油描边、水系浅蓝深岸线、建筑米白低对比，
++ * 背景奶油色、弱化方向光阴影，只保留柔和环境光。
++ */
++export const DISPLAY = {
++  /** 页面背景（CSS 同步；canvas 透明，直接透出 body 底色） */
++  backgroundCss: '#f7f0e1',
++  background: 0xf7f0e1,
++  /** 手绘绿：比标准模式更亮、更暖 */
++  terrainLow: 0xa9cf6b,
++  terrainMid: 0xbdd97b,
++  terrainHigh: 0xd3e59a,
++  /** 公园比地形再深一点，保证能读出来 */
++  park: 0x9ec864,
++  /** 水系：浅蓝水体 + 深色岸线 */
++  water: 0x93cde8,
++  waterDeep: 0x5ea9d3,
++  foam: 0x2f6f92,
++  /** 道路：暖橙核心 + 奶油描边（两层合并成 1 个 draw call） */
++  roadCasing: 0xfff4de,
++  roadCore: 0xe59a59,
++  roadBridge: 0xc75f47,
++  waterLine: 0x3c7f9e,
++  /** 光照：压低方向光、抬高环境光，避免硬投影破坏插画感 */
++  sunIntensity: 0.62,
++  hemiIntensity: 2.05,
++  hemiSky: 0xfff7e8,
++  hemiGround: 0xe9dcc2,
++  /** 板下接触阴影颜色（canvas 径向渐变） */
++  contactShadow: 'rgba(92, 74, 52, 0.5)',
++  /** 云朵：柔软白、略暖 */
++  cloud: 0xfffdf8,
++} as const;
++
+ /** 水面固定高程（米）：高于三块水面多边形的最低点，低于绝大多数岸线 */
+ export const WATER_LEVEL_M = 58.6;
+ 
+@@ -90,8 +130,8 @@ export const DIORAMA = {
+   cornerRadius: 260,
+   /** 板沿比地形边界低多少米（形成一圈缓坡台面） */
+   apronDrop: 1.5,
+-  /** 侧壁底部高程（厚板总厚约 220m，保证在俯视轮廓上能读到侧壁） */
+-  baseY: -170,
++  /** 侧壁底部高程（展示模式要求板深 -180～-220m） */
++  baseY: -200,
+   /** 地质层条纹间距（米） */
+   strataSpacing: 11,
+   /** 顶面与侧壁颜色过渡高度（米） */
+diff --git a/src/scene/roadRibbon.test.ts b/src/scene/roadRibbon.test.ts
+new file mode 100644
+index 0000000..d7afab4
+--- /dev/null
++++ b/src/scene/roadRibbon.test.ts
+@@ -0,0 +1,44 @@
++import { describe, expect, it } from 'vitest';
++import { buildRoadRibbonGeometry } from './roadRibbon';
++
++describe('展示模式道路带', () => {
++  const paths = [
++    [0, 0, 1000, 0, 1000, 1000],
++    [200, 200, 300, 300],
++  ];
++  const heightAt = () => 50;
++
++  it('两段折线 × 两次 pass 生成正确的三角形数，顶点贴地抬高', () => {
++    const data = buildRoadRibbonGeometry(paths, heightAt, [
++      { width: 26, yOffset: 0.9, color: [1, 1, 1] },
++      { width: 14, yOffset: 1.15, color: [0.9, 0.6, 0.3] },
++    ]);
++    // 3 个路段 × 2 个 pass × 2 个三角形
++    expect(data.triangles).toBe(3 * 2 * 2);
++    expect(data.indices.length).toBe(data.triangles * 3);
++    expect(data.positions.length / 3).toBe(3 * 2 * 4);
++    // 所有顶点都在地面 + 抬高之上
++    for (let i = 1; i < data.positions.length; i += 3) {
++      expect(data.positions[i]).toBeGreaterThan(50);
++    }
++  });
++
++  it('描边先画、核心后画，颜色按 pass 写入顶点色', () => {
++    const data = buildRoadRibbonGeometry([[0, 0, 100, 0]], heightAt, [
++      { width: 26, yOffset: 0.9, color: [1, 0.98, 0.9] },
++      { width: 14, yOffset: 1.15, color: [0.9, 0.6, 0.3] },
++    ]);
++    expect(data.triangles).toBe(4);
++    // 前 4 个顶点是描边，后 4 个是核心
++    expect(data.colors[0]).toBeCloseTo(1, 6);
++    expect(data.colors[3 * 4 + 1]).toBeCloseTo(0.6, 6);
++  });
++
++  it('空折线不生成几何', () => {
++    const data = buildRoadRibbonGeometry([], heightAt, [
++      { width: 26, yOffset: 0.9, color: [1, 1, 1] },
++    ]);
++    expect(data.triangles).toBe(0);
++    expect(data.positions.length).toBe(0);
++  });
++});
+diff --git a/src/scene/roadRibbon.ts b/src/scene/roadRibbon.ts
+new file mode 100644
+index 0000000..d115983
+--- /dev/null
++++ b/src/scene/roadRibbon.ts
+@@ -0,0 +1,76 @@
++/**
++ * 展示模式道路带（暖橙核心 + 奶油描边）。
++ *
++ * 逐段生成四边形，把「描边」和「核心」两次绘制合并到同一个几何里，
++ * 用顶点色区分、核心抬高 0.3m 保证描边不会被盖住，最终 1 个 draw call。
++ */
++
++export interface RibbonPass {
++  /** 带宽（米） */
++  width: number;
++  /** 相对地面的抬高（米） */
++  yOffset: number;
++  /** 线色（线性空间 RGB 0..1） */
++  color: readonly [number, number, number];
++}
++
++export interface RibbonGeometryData {
++  positions: Float32Array;
++  colors: Float32Array;
++  indices: Uint32Array;
++  triangles: number;
++}
++
++/**
++ * @param paths 道路折线（ENU：x 东、y 北，扁平数组）
++ * @param heightAt 场景坐标高程采样（x 东、z 南）
++ * @param passes 先画的宽描边在前，核心在后
++ */
++export function buildRoadRibbonGeometry(
++  paths: readonly (readonly number[])[],
++  heightAt: (x: number, z: number) => number,
++  passes: readonly RibbonPass[],
++): RibbonGeometryData {
++  const positions: number[] = [];
++  const colors: number[] = [];
++  const indices: number[] = [];
++
++  for (const pass of passes) {
++    const half = pass.width / 2;
++    for (const path of paths) {
++      for (let i = 0; i + 3 < path.length; i += 2) {
++        const ax = path[i];
++        const az = path[i + 1];
++        const bx = path[i + 2];
++        const bz = path[i + 3];
++        const dx = bx - ax;
++        const dz = bz - az;
++        const length = Math.hypot(dx, dz);
++        if (length < 1e-3) continue;
++
++        const nx = (-dz / length) * half;
++        const nz = (dx / length) * half;
++        const base = positions.length / 3;
++
++        const corners: readonly [number, number][] = [
++          [ax + nx, az + nz],
++          [ax - nx, az - nz],
++          [bx + nx, bz + nz],
++          [bx - nx, bz - nz],
++        ];
++        for (const [east, north] of corners) {
++          positions.push(east, heightAt(east, -north) + pass.yOffset, -north);
++          colors.push(pass.color[0], pass.color[1], pass.color[2]);
++        }
++        indices.push(base, base + 1, base + 2, base + 2, base + 1, base + 3);
++      }
++    }
++  }
++
++  return {
++    positions: new Float32Array(positions),
++    colors: new Float32Array(colors),
++    indices: new Uint32Array(indices),
++    triangles: indices.length / 3,
++  };
++}
+diff --git a/src/scene/water.ts b/src/scene/water.ts
+index bc6dd36..71d25ce 100644
+--- a/src/scene/water.ts
++++ b/src/scene/water.ts
+@@ -122,7 +122,10 @@ void main() {
+     ( vWaterWorld.x - uMapOrigin.x ) / uMapSize,
+     ( uMapOrigin.y + vWaterWorld.z ) / uMapSize
+   );
+-  float encoded = texture2D( uHeightMap, clamp( uv, 0.0, 1.0 ) ).r;
++  // 数据里的河湖多边形会超出 4km 方框（如湘江、咸嘉湖）：
++  // 超出高度图范围直接裁掉，避免展示模式全览时水面悬空在沙盘外
++  if ( uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 ) discard;
++  float encoded = texture2D( uHeightMap, uv ).r;
+   float terrainHeight = uHeightMin + encoded * ( uHeightMax - uHeightMin );
+   float depth = uWaterLevel - terrainHeight;
+ 
+diff --git a/src/styles.css b/src/styles.css
+index 9553ace..beb77b3 100644
+--- a/src/styles.css
++++ b/src/styles.css
+@@ -544,3 +544,230 @@ html[data-app-ready='1'] .boot-mask {
+   color: #c0392b;
+   font-weight: 600;
+ }
++
++/* ----------------------------- 展示模式 ----------------------------- */
++
++/* 展示模式：奶油色背景，canvas 透明，直接透出这层底色 */
++html[data-display='1'] body {
++  background:
++    radial-gradient(120% 90% at 50% 6%, #fffaf0 0%, rgba(255, 250, 240, 0) 62%),
++    linear-gradient(180deg, #f9f3e6 0%, #f6eedf 46%, #f1e6d3 100%);
++}
++
++/* 展示模式只留标题、退出与不显眼的城市切换 */
++html[data-display='1'] #hud,
++html[data-display='1'] #detail-card,
++html[data-display='1'] .label-layer,
++html[data-display='1'] #bench-panel {
++  display: none !important;
++}
++
++.hud__display {
++  margin-top: 6px;
++  border-color: rgba(47, 125, 82, 0.35);
++  color: #20503a;
++}
++
++.hud__display:hover {
++  border-color: var(--accent);
++  background: rgba(47, 125, 82, 0.08);
++}
++
++.display {
++  position: absolute;
++  inset: 0;
++  pointer-events: none;
++  z-index: 5;
++}
++
++.display[hidden] {
++  display: none;
++}
++
++.display__title {
++  position: absolute;
++  top: 30px;
++  left: 34px;
++  padding: 14px 20px 13px;
++  border: 1px solid rgba(93, 77, 55, 0.16);
++  border-radius: 14px;
++  background: rgba(255, 251, 242, 0.78);
++  box-shadow: 0 10px 30px rgba(93, 77, 55, 0.1);
++  backdrop-filter: blur(6px);
++}
++
++.display__eyebrow {
++  margin: 0 0 6px;
++  color: #9a8a70;
++  font-size: 10px;
++  letter-spacing: 0.16em;
++  text-transform: uppercase;
++}
++
++.display__zh {
++  margin: 0;
++  color: #3c3328;
++  font-size: 26px;
++  font-weight: 600;
++  letter-spacing: 0.08em;
++  line-height: 1.1;
++}
++
++.display__en {
++  margin: 4px 0 0;
++  color: #8d7c63;
++  font-size: 12px;
++  letter-spacing: 0.22em;
++  text-transform: uppercase;
++}
++
++.display__city {
++  position: absolute;
++  top: 34px;
++  right: 34px;
++  display: flex;
++  align-items: center;
++  gap: 6px;
++  padding: 4px 8px;
++  border-radius: 999px;
++  background: rgba(255, 251, 242, 0.55);
++  border: 1px solid rgba(93, 77, 55, 0.12);
++  opacity: 0.6;
++  transition: opacity 160ms ease;
++  pointer-events: auto;
++}
++
++.display__city:hover {
++  opacity: 1;
++}
++
++.display__city-label {
++  color: #9a8a70;
++  font-size: 10px;
++  letter-spacing: 0.12em;
++}
++
++.display__city-select {
++  border: none;
++  background: transparent;
++  color: #6d5f49;
++  font: inherit;
++  font-size: 11px;
++  cursor: pointer;
++}
++
++.display__city-select:focus-visible {
++  outline: 1px solid rgba(93, 77, 55, 0.4);
++  border-radius: 4px;
++}
++
++.display__exit {
++  position: absolute;
++  right: 32px;
++  bottom: 28px;
++  padding: 7px 16px;
++  border: 1px solid rgba(93, 77, 55, 0.22);
++  border-radius: 999px;
++  background: rgba(255, 251, 242, 0.8);
++  color: #6d5f49;
++  font: inherit;
++  font-size: 11px;
++  letter-spacing: 0.08em;
++  cursor: pointer;
++  pointer-events: auto;
++  box-shadow: 0 6px 18px rgba(93, 77, 55, 0.1);
++}
++
++.display__exit:hover {
++  color: #3c3328;
++  border-color: rgba(93, 77, 55, 0.42);
++}
++
++/* 展示标签：圆形图标 + 胶囊 + 引线 + 圆点 */
++.display-labels {
++  position: absolute;
++  inset: 0;
++  overflow: hidden;
++  pointer-events: none;
++}
++
++.display-labels[hidden] {
++  display: none;
++}
++
++.display-label {
++  position: absolute;
++  top: 0;
++  left: 0;
++  opacity: 0;
++  transition: opacity 220ms ease;
++  will-change: transform, opacity;
++  --dc: #7a8b6a;
++}
++
++.display-label[data-kind='landmark'] { --dc: #c0593f; }
++.display-label[data-kind='park'] { --dc: #6f9a52; }
++.display-label[data-kind='bridge'] { --dc: #4f83a4; }
++.display-label[data-kind='plaza'] { --dc: #b0823f; }
++.display-label[data-kind='water'] { --dc: #4b93b8; }
++
++.display-label__dot {
++  position: absolute;
++  left: -3px;
++  top: -3px;
++  width: 6px;
++  height: 6px;
++  border-radius: 50%;
++  background: var(--dc);
++  box-shadow: 0 0 0 2px rgba(255, 252, 245, 0.9);
++}
++
++.display-label__leader {
++  position: absolute;
++  left: 0;
++  top: calc(-34px - var(--lift, 0px));
++  width: 1px;
++  height: calc(32px + var(--lift, 0px));
++  background: linear-gradient(to top, rgba(93, 77, 55, 0.06), rgba(93, 77, 55, 0.42));
++}
++
++.display-label__capsule {
++  position: absolute;
++  left: 0;
++  top: calc(-36px - var(--lift, 0px));
++  transform: translate(-50%, -100%);
++  display: flex;
++  align-items: center;
++  gap: 6px;
++  padding: 3px 11px 3px 4px;
++  border: 1px solid rgba(93, 77, 55, 0.16);
++  border-radius: 999px;
++  background: rgba(255, 252, 246, 0.94);
++  box-shadow: 0 4px 14px rgba(93, 77, 55, 0.14);
++  color: #3c3328;
++  font-size: 12px;
++  line-height: 1.2;
++  white-space: nowrap;
++}
++
++.display-label__icon {
++  display: flex;
++  align-items: center;
++  justify-content: center;
++  width: 22px;
++  height: 22px;
++  border-radius: 50%;
++  background: var(--dc);
++  color: #fffdf7;
++  flex: 0 0 auto;
++}
++
++.display-label__icon svg {
++  width: 14px;
++  height: 14px;
++  display: block;
++}
++
++.display-label__name {
++  padding-right: 2px;
++}
+diff --git a/src/ui/displayLabels.test.ts b/src/ui/displayLabels.test.ts
+new file mode 100644
+index 0000000..3667a8f
+--- /dev/null
++++ b/src/ui/displayLabels.test.ts
+@@ -0,0 +1,146 @@
++import { readFileSync } from 'node:fs';
++import { describe, expect, it } from 'vitest';
++import type { WaterLayer } from '../assets/schema';
++import type { PoiKind } from '../poi/pois';
++import {
++  DISPLAY_ICON_KINDS,
++  DISPLAY_ICON_SVG,
++  DISPLAY_KIND_LABEL,
++  buildDisplayLabels,
++  classifyDisplayKind,
++  displayLabelBox,
++  ringArea,
++} from './displayLabels';
++
++interface FixturePoi {
++  id: string;
++  kind: PoiKind;
++  titleZh: string;
++  east: number;
++  north: number;
++}
++
++const readJson = <T>(path: string): T =>
++  JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf8')) as T;
++
++/** 从真实资产读长沙 POI（经纬度不参与展示标签定位，这里用序号换算占位 ENU） */
++function changshaPois(): FixturePoi[] {
++  const raw = readJson<{ id: string; kind: PoiKind; titleZh: string }[]>(
++    '../../public/assets/changsha/pois.json',
++  );
++  return raw.map((poi, index) => ({
++    id: poi.id,
++    kind: poi.kind,
++    titleZh: poi.titleZh,
++    east: -1600 + index * 220,
++    north: -1200 + index * 170,
++  }));
++}
++
++/** 株洲 POI 是运行时派生的：1 地标 + 10 公园 + 2 桥 */
++function zhuzhouPois(): FixturePoi[] {
++  const pois: FixturePoi[] = [
++    { id: 'landmark-shennongcheng', kind: 'landmark', titleZh: '神农城', east: 0, north: 0 },
++  ];
++  for (let i = 1; i <= 10; i += 1) {
++    pois.push({
++      id: `park-${i}`,
++      kind: 'park',
++      titleZh: `程序化公园 P${String(i).padStart(2, '0')}`,
++      east: -1500 + i * 280,
++      north: 1200 - i * 210,
++    });
++  }
++  pois.push(
++    { id: 'bridge-株洲大桥', kind: 'bridge', titleZh: '株洲大桥', east: 420, north: -180 },
++    { id: 'bridge-天元大桥', kind: 'bridge', titleZh: '天元大桥', east: -260, north: 640 },
++  );
++  return pois;
++}
++
++const water: Pick<WaterLayer, 'areas' | 'lines'> = {
++  areas: [
++    { name: '神农湖', type: 'lake', ring: [-1800, 400, -1500, 400, -1500, 0, -1800, 0] },
++    { name: null, type: 'pond', ring: [-100, 100, -80, 100, -80, 80] },
++    { name: '玉兰花溪', type: 'stream', ring: [600, 600, 900, 600, 900, 500, 600, 500] },
++  ],
++  lines: [
++    { name: '湘江', type: 'river', path: [-2000, 700, -1700, 500, -1400, 300] },
++    { name: '龙王港', type: 'river', path: [1200, -800, 1300, -700] },
++  ],
++};
++
++describe('图标分类', () => {
++  it('五类图标都有内联 SVG 与中文名', () => {
++    expect(DISPLAY_ICON_KINDS).toHaveLength(5);
++    for (const kind of DISPLAY_ICON_KINDS) {
++      expect(DISPLAY_ICON_SVG[kind]).toContain('<svg');
++      expect(DISPLAY_KIND_LABEL[kind].length).toBeGreaterThan(0);
++    }
++  });
++
++  it('广场 / 水系按名称识别，其余沿用 POI 类型', () => {
++    expect(classifyDisplayKind('park', '五一广场')).toBe('plaza');
++    expect(classifyDisplayKind('park', '橘子洲风景名胜区')).toBe('water');
++    expect(classifyDisplayKind('park', '湘江风光带')).toBe('water');
++    expect(classifyDisplayKind('park', '桃子湖')).toBe('water');
++    expect(classifyDisplayKind('landmark', '湘江中路')).toBe('landmark');
++    expect(classifyDisplayKind('landmark', '橘子洲头主题邮局')).toBe('landmark');
++    expect(classifyDisplayKind('bridge', '橘子洲大桥')).toBe('bridge');
++  });
++
++  it('鞋带公式算水面面积', () => {
++    expect(ringArea([0, 0, 300, 0, 300, 200, 0, 200])).toBeCloseTo(60_000, 6);
++  });
++});
++
++describe('展示标签清单', () => {
++  it('株洲：13 个 POI + 1 个水系 = 14 个，不出现路名', () => {
++    const labels = buildDisplayLabels(zhuzhouPois(), water);
++    expect(labels).toHaveLength(14);
++    expect(new Set(labels.map((label) => label.name)).size).toBe(labels.length);
++    expect(labels.filter((label) => label.kind === 'bridge')).toHaveLength(2);
++    expect(labels.some((label) => label.kind === 'water')).toBe(true);
++    expect(labels.some((label) => label.name.includes('路'))).toBe(false);
++  });
++
++  it('长沙：路名条目略过，水系补齐到 14，广场 / 水系图标都出现', () => {
++    const labels = buildDisplayLabels(changshaPois(), {
++      areas: [
++        { name: '湘江', type: 'river', ring: [-900, -900, 900, -900, 900, 900, -900, 900] },
++        { name: '桃子湖', type: 'lake', ring: [200, 200, 400, 200, 400, 400, 200, 400] },
++        { name: '咸嘉湖', type: 'lake', ring: [-2600, 200, -2400, 200, -2400, 400, -2600, 400] },
++      ],
++      lines: [],
++    });
++    expect(labels).toHaveLength(14);
++    expect(labels.map((label) => label.kind)).toContain('plaza');
++    expect(labels.map((label) => label.kind)).toContain('water');
++    expect(labels.filter((label) => label.kind === 'plaza')).toHaveLength(2);
++    // 路名条目不进入展示标签；框外的咸嘉湖不标注
++    expect(labels.some((label) => label.name === '湘江中路')).toBe(false);
++    expect(labels.some((label) => label.name === '咸嘉湖')).toBe(false);
++  });
++
++  it('上限 14：超出时截断，水系不重复标注', () => {
++    const pois = Array.from({ length: 16 }, (_, index) => ({
++      id: `poi-${index}`,
++      kind: 'park' as PoiKind,
++      titleZh: `测试公园 ${index}`,
++      east: index * 100,
++      north: 0,
++    }));
++    const labels = buildDisplayLabels(pois, water);
++    expect(labels).toHaveLength(14);
++    // 湘江与「湘江风光带」属于包含关系，不应重复
++    const names = labels.map((label) => label.name);
++    expect(names.filter((name) => name.includes('湘江')).length).toBeLessThanOrEqual(1);
++  });
++
++  it('胶囊尺寸按名称长度估算，图标占位更宽', () => {
++    const short = displayLabelBox('神农城');
++    const long = displayLabelBox('橘子洲风景名胜区');
++    expect(long.width).toBeGreaterThan(short.width);
++    expect(short.offsetY).toBeGreaterThan(short.height);
++  });
++});
+diff --git a/src/ui/displayLabels.ts b/src/ui/displayLabels.ts
+new file mode 100644
+index 0000000..f9dcdd6
+--- /dev/null
++++ b/src/ui/displayLabels.ts
+@@ -0,0 +1,403 @@
++import type { WaterLayer } from '../assets/schema';
++import type { PoiKind } from '../poi/pois';
++import type { ProjectedPoint } from './labels';
++
++/**
++ * 展示模式标签：圆形图标 + 胶囊 + 引线 + 圆点。
++ *
++ * 与标准模式（`src/ui/labels.ts`）解耦：
++ * - 图标是内联 SVG（地标 / 公园 / 桥梁 / 广场 / 水系五类），不引入外部图片；
++ * - 每城 10–14 个、不显示路名、不做分层，全部常显，靠屏幕 AABB 去除重叠；
++ * - 切城时整批重建，不复用旧 DOM，避免残留。
++ */
++
++export type DisplayIconKind = 'landmark' | 'park' | 'bridge' | 'plaza' | 'water';
++
++export const DISPLAY_ICON_KINDS: readonly DisplayIconKind[] = [
++  'landmark',
++  'park',
++  'bridge',
++  'plaza',
++  'water',
++] as const;
++
++/** 五类圆形图标（24×24 线性 SVG，颜色继承 currentColor） */
++export const DISPLAY_ICON_SVG: Readonly<Record<DisplayIconKind, string>> = {
++  landmark:
++    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v3"/><path d="M9 6h6l-1 3h-4L9 6Z"/><path d="M8 21v-7l4-2 4 2v7"/><path d="M4 21h16"/></svg>',
++  park:
++    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 6 12h3l-3 5h12l-3-5h3L12 3Z"/><path d="M12 17v4"/></svg>',
++  bridge:
++    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 18h18"/><path d="M5 18v-4a7 7 0 0 1 14 0v4"/><path d="M9 18v-3.2"/><path d="M15 18v-3.2"/></svg>',
++  plaza:
++    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h16"/><path d="M6 20v-6h12v6"/><path d="M12 14V5"/><path d="M8.5 8.5 12 5l3.5 3.5"/></svg>',
++  water:
++    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9c2-2 4-2 6 0s4 2 6 0 4-2 6 0"/><path d="M3 15c2-2 4-2 6 0s4 2 6 0 4-2 6 0"/></svg>',
++} as const;
++
++export const DISPLAY_KIND_LABEL: Readonly<Record<DisplayIconKind, string>> = {
++  landmark: '地标',
++  park: '公园',
++  bridge: '桥梁',
++  plaza: '广场',
++  water: '水系',
++} as const;
++
++/** 展示标签（轻量，不携带详情卡字段） */
++export interface DisplayLabelSpec {
++  id: string;
++  kind: DisplayIconKind;
++  name: string;
++  east: number;
++  north: number;
++}
++
++export interface DisplayPoiInput {
++  id: string;
++  kind: PoiKind;
++  titleZh: string;
++  east: number;
++  north: number;
++}
++
++/** POI / 设施 → 五类图标：广场、水系按名称识别，其余沿用 POI 类型 */
++export function classifyDisplayKind(kind: PoiKind, name: string): DisplayIconKind {
++  if (name.includes('广场')) return 'plaza';
++  if (/(湖|溪|池|港|风光带|风景名胜区)/.test(name)) return 'water';
++  return kind;
++}
++
++function ringCentroid(ring: readonly number[]): { east: number; north: number } {
++  let east = 0;
++  let north = 0;
++  let count = 0;
++  for (let i = 0; i + 1 < ring.length; i += 2) {
++    east += ring[i];
++    north += ring[i + 1];
++    count += 1;
++  }
++  return count === 0 ? { east: 0, north: 0 } : { east: east / count, north: north / count };
++}
++
++/** 鞋带公式，仅用于「水系」标签按面积从大到小挑选 */
++export function ringArea(ring: readonly number[]): number {
++  let area = 0;
++  const count = Math.floor(ring.length / 2);
++  for (let i = 0; i < count; i += 1) {
++    const j = (i + 1) % count;
++    area += ring[i * 2] * ring[j * 2 + 1] - ring[j * 2] * ring[i * 2 + 1];
++  }
++  return Math.abs(area) / 2;
++}
++
++function pathLength(path: readonly number[]): number {
++  let length = 0;
++  for (let i = 0; i + 3 < path.length; i += 2) {
++    length += Math.hypot(path[i + 2] - path[i], path[i + 3] - path[i + 1]);
++  }
++  return length;
++}
++
++function pathMidpoint(path: readonly number[]): { east: number; north: number } | null {
++  const count = Math.floor(path.length / 2);
++  if (count === 0) return null;
++  const index = Math.floor(count / 2);
++  return { east: path[index * 2], north: path[index * 2 + 1] };
++}
++
++export const DISPLAY_LABEL_CAP = 14;
++
++/**
++ * 从 POI + 水系派生展示标签：POI 优先，剩余名额补给有名字的水系（面积 / 长度从大到小）。
++ * 每城上限 14；同名或包含关系视为重复，不重复标注。
++ */
++export function buildDisplayLabels(
++  pois: readonly DisplayPoiInput[],
++  water: Pick<WaterLayer, 'areas' | 'lines'>,
++  cap = DISPLAY_LABEL_CAP,
++): DisplayLabelSpec[] {
++  const specs: DisplayLabelSpec[] = [];
++  const names: string[] = [];
++
++  const isDuplicate = (name: string): boolean =>
++    names.some((used) => used === name || used.includes(name) || name.includes(used));
++
++  const push = (spec: DisplayLabelSpec): void => {
++    if (specs.length >= cap || isDuplicate(spec.name)) return;
++    specs.push(spec);
++    names.push(spec.name);
++  };
++
++  for (const poi of pois) {
++    // 不显示路名：POI 里以「路 / 大道 / 巷」结尾的条目（如湘江中路）在展示模式略过
++    if (/(路|大道|巷)$/.test(poi.titleZh)) continue;
++    push({
++      id: poi.id,
++      kind: classifyDisplayKind(poi.kind, poi.titleZh),
++      // 程序化公园在资产里就叫「程序化公园 P01」，展示模式只做文案收口
++      name: poi.titleZh.replace(/^程序化公园\s*/, '公园 '),
++      east: poi.east,
++      north: poi.north,
++    });
++  }
++
++  /** 只保留中心点落在 4km 方框内的水系，避免把框外湖泊标到沙盘外 */
++  const insideBoard = (point: { east: number; north: number }): boolean =>
++    Math.abs(point.east) <= 2000 && Math.abs(point.north) <= 2000;
++
++  const areas = water.areas
++    .map((area, index) => ({
++      index,
++      name: area.name,
++      center: area.ring ? ringCentroid(area.ring) : null,
++      area: area.ring ? ringArea(area.ring) : 0,
++    }))
++    .filter((item): item is { index: number; name: string; center: { east: number; north: number }; area: number } =>
++      typeof item.name === 'string' && item.name.length > 0 && item.center !== null,
++    )
++    .sort((a, b) => b.area - a.area);
++
++  for (const item of areas) {
++    if (specs.length >= cap) break;
++    if (!insideBoard(item.center)) continue;
++    push({
++      id: `water-area-${item.index}`,
++      kind: 'water',
++      name: item.name,
++      east: item.center.east,
++      north: item.center.north,
++    });
++  }
++
++  const lines = water.lines
++    .map((line, index) => ({
++      index,
++      name: line.name,
++      center: line.path ? pathMidpoint(line.path) : null,
++      length: line.path ? pathLength(line.path) : 0,
++    }))
++    .filter((item): item is { index: number; name: string; center: { east: number; north: number }; length: number } =>
++      typeof item.name === 'string' && item.name.length > 0 && item.center !== null,
++    )
++    .sort((a, b) => b.length - a.length);
++
++  for (const item of lines) {
++    if (specs.length >= cap) break;
++    if (!insideBoard(item.center)) continue;
++    push({
++      id: `water-line-${item.index}`,
++      kind: 'water',
++      name: item.name,
++      east: item.center.east,
++      north: item.center.north,
++    });
++  }
++
++  return specs;
++}
++
++/** 胶囊尺寸估算（图标 22px + 间距 + 文字），用于屏幕 AABB 剔除 */
++export function displayLabelBox(name: string): {
++  width: number;
++  height: number;
++  offsetY: number;
++} {
++  return {
++    width: name.length * 12 + 52,
++    height: 30,
++    // 胶囊底边距锚点 36px，高度 30px
++    offsetY: 66,
++  };
++}
++
++export interface DisplayLabelViewport {
++  width: number;
++  height: number;
++}
++
++export interface DisplayLabelStats {
++  total: number;
++  visible: number;
++  landmark: number;
++  park: number;
++  bridge: number;
++  plaza: number;
++  water: number;
++}
++
++export interface DisplayLabelProjector {
++  (east: number, north: number): ProjectedPoint;
++}
++
++export interface DisplayLabelLayerOptions {
++  root: HTMLElement;
++  projector: DisplayLabelProjector;
++}
++
++/** 展示标签 DOM 层：逐帧只写 transform / opacity */
++export class DisplayLabelLayer {
++  private readonly root: HTMLElement;
++  private readonly projector: DisplayLabelProjector;
++  private readonly elements = new Map<string, HTMLElement>();
++  private readonly opacities = new Map<string, number>();
++  /** 四层引线高度（0 / 22 / 44 / 66px）：碰撞时依次换层避让，尽量不丢标签 */
++  private readonly liftIndex = new Map<string, number>();
++  private readonly currentLift = new Map<string, number>();
++  private specs: readonly DisplayLabelSpec[] = [];
++  private visibleCount = 0;
++  private hidden = false;
++
++  constructor(options: DisplayLabelLayerOptions) {
++    this.root = options.root;
++    this.projector = options.projector;
++  }
++
++  setSpecs(specs: readonly DisplayLabelSpec[]): void {
++    this.specs = specs;
++    const ids = new Set(specs.map((spec) => spec.id));
++    for (const [id, element] of this.elements) {
++      if (ids.has(id)) continue;
++      element.remove();
++      this.elements.delete(id);
++      this.opacities.delete(id);
++      this.liftIndex.delete(id);
++      this.currentLift.delete(id);
++    }
++    specs.forEach((spec, index) => {
++      if (this.elements.has(spec.id)) return;
++      const level = index % 4;
++      const lift = level * 22;
++      const el = document.createElement('div');
++      el.className = 'display-label';
++      el.dataset.kind = spec.kind;
++      el.dataset.labelId = spec.id;
++      el.style.setProperty('--lift', `${lift}px`);
++      el.innerHTML =
++        '<span class="display-label__dot"></span>' +
++        '<span class="display-label__leader"></span>' +
++        '<span class="display-label__capsule">' +
++        `<span class="display-label__icon">${DISPLAY_ICON_SVG[spec.kind]}</span>` +
++        '<span class="display-label__name"></span>' +
++        '</span>';
++      const nameEl = el.querySelector<HTMLElement>('.display-label__name');
++      if (nameEl) nameEl.textContent = spec.name;
++      this.root.append(el);
++      this.elements.set(spec.id, el);
++      this.opacities.set(spec.id, 0);
++      this.liftIndex.set(spec.id, level);
++      this.currentLift.set(spec.id, lift);
++    });
++  }
++
++  setVisible(visible: boolean): void {
++    this.hidden = !visible;
++    this.root.hidden = !visible;
++  }
++
++  isVisible(): boolean {
++    return !this.hidden;
++  }
++
++  getSpecs(): readonly DisplayLabelSpec[] {
++    return this.specs;
++  }
++
++  private setOpacity(id: string, value: number): void {
++    if (this.opacities.get(id) === value) return;
++    this.opacities.set(id, value);
++    const el = this.elements.get(id);
++    if (el) el.style.opacity = String(value);
++  }
++
++  update(viewport: DisplayLabelViewport): void {
++    if (this.hidden) return;
++    const placed: { x: number; y: number; width: number; height: number }[] = [];
++    const margin = 120;
++    let visible = 0;
++
++    for (const spec of this.specs) {
++      const el = this.elements.get(spec.id);
++      if (!el) continue;
++      const point = this.projector(spec.east, spec.north);
++      if (
++        !point.visible ||
++        point.x < -margin ||
++        point.y < -margin ||
++        point.x > viewport.width + margin ||
++        point.y > viewport.height + margin
++      ) {
++        this.setOpacity(spec.id, 0);
++        continue;
++      }
++
++      const box = displayLabelBox(spec.name);
++      const baseLevel = this.liftIndex.get(spec.id) ?? 0;
++      let rect: { x: number; y: number; width: number; height: number } | null = null;
++      let lift = 0;
++      // 依次尝试 4 个引线高度，找到第一个不重叠的槽位；都冲突才隐藏
++      for (let levelIndex = 0; levelIndex < 4; levelIndex += 1) {
++        const level = (baseLevel + levelIndex) % 4;
++        const candidateLift = level * 22;
++        const candidate = {
++          x: point.x - box.width / 2,
++          y: point.y - box.offsetY - candidateLift,
++          width: box.width,
++          height: box.height,
++        };
++        const overlaps = placed.some(
++          (other) =>
++            candidate.x - 2 < other.x + other.width &&
++            candidate.x + candidate.width + 2 > other.x &&
++            candidate.y - 2 < other.y + other.height &&
++            candidate.y + candidate.height + 2 > other.y,
++        );
++        if (overlaps) continue;
++        rect = candidate;
++        lift = candidateLift;
++        break;
++      }
++      if (!rect) {
++        this.setOpacity(spec.id, 0);
++        continue;
++      }
++
++      if (this.currentLift.get(spec.id) !== lift) {
++        this.currentLift.set(spec.id, lift);
++        el.style.setProperty('--lift', `${lift}px`);
++      }
++      placed.push(rect);
++      el.style.transform = `translate3d(${point.x.toFixed(1)}px, ${point.y.toFixed(1)}px, 0)`;
++      this.setOpacity(spec.id, 1);
++      visible += 1;
++    }
++
++    this.visibleCount = visible;
++  }
++
++  getStats(): DisplayLabelStats {
++    const stats: DisplayLabelStats = {
++      total: this.specs.length,
++      visible: this.visibleCount,
++      landmark: 0,
++      park: 0,
++      bridge: 0,
++      plaza: 0,
++      water: 0,
++    };
++    for (const spec of this.specs) {
++      if (this.opacities.get(spec.id) !== 1) continue;
++      stats[spec.kind] += 1;
++    }
++    return stats;
++  }
++
++  dispose(): void {
++    for (const el of this.elements.values()) el.remove();
++    this.elements.clear();
++    this.opacities.clear();
++    this.liftIndex.clear();
++    this.currentLift.clear();
++    this.specs = [];
++    this.visibleCount = 0;
++  }
++}
+diff --git a/src/ui/displayMode.test.ts b/src/ui/displayMode.test.ts
+new file mode 100644
+index 0000000..10cc2d4
+--- /dev/null
++++ b/src/ui/displayMode.test.ts
+@@ -0,0 +1,35 @@
++import { describe, expect, it } from 'vitest';
++import { displayTitle, parseDisplayView, withDisplayView } from './displayMode';
++
++describe('展示模式 URL 状态', () => {
++  it('?view=display 进入展示模式，其它值不进入', () => {
++    expect(parseDisplayView('?view=display')).toBe(true);
++    expect(parseDisplayView('?view=display&city=changsha')).toBe(true);
++    expect(parseDisplayView('?city=changsha')).toBe(false);
++    expect(parseDisplayView('?view=standard')).toBe(false);
++    expect(parseDisplayView('')).toBe(false);
++  });
++
++  it('切城保持 view=display，退出只删 view', () => {
++    const base = 'http://127.0.0.1:5173/?city=zhuzhou&quality=high';
++
++    const displayUrl = new URL(withDisplayView(base, true));
++    expect(displayUrl.searchParams.get('view')).toBe('display');
++    expect(displayUrl.searchParams.get('city')).toBe('zhuzhou');
++    expect(displayUrl.searchParams.get('quality')).toBe('high');
++
++    // 切城只改 city，view 不动
++    displayUrl.searchParams.set('city', 'changsha');
++    expect(parseDisplayView(displayUrl.search)).toBe(true);
++
++    const exitUrl = new URL(withDisplayView(displayUrl.toString(), false));
++    expect(exitUrl.searchParams.get('view')).toBeNull();
++    expect(exitUrl.searchParams.get('city')).toBe('changsha');
++    expect(exitUrl.searchParams.get('quality')).toBe('high');
++  });
++
++  it('标题卡同时有中文与英文城市名', () => {
++    expect(displayTitle('zhuzhou')).toEqual({ zh: '株洲', en: 'Zhuzhou' });
++    expect(displayTitle('changsha')).toEqual({ zh: '长沙', en: 'Changsha' });
++  });
++});
+diff --git a/src/ui/displayMode.ts b/src/ui/displayMode.ts
+new file mode 100644
+index 0000000..aa26f13
+--- /dev/null
++++ b/src/ui/displayMode.ts
+@@ -0,0 +1,28 @@
++import type { CityId } from '../cities';
++import { cityOption } from '../cities';
++
++/**
++ * 展示模式入口与 URL 状态（纯函数，可单测）。
++ *
++ * - `?view=display` 进入展示模式，与 `?city=zhuzhou|changsha` 互不干扰；
++ * - 切城只改 `city` 参数，`view` 保持不变，因此展示模式在切城后仍然生效；
++ * - 退出展示只删 `view`，其它查询参数原样保留。
++ */
++
++export function parseDisplayView(search: string): boolean {
++  const params = new URLSearchParams(search);
++  return params.get('view') === 'display';
++}
++
++/** 生成新的完整 URL：active 时写入 view=display，否则删除 view */
++export function withDisplayView(href: string, active: boolean): string {
++  const url = new URL(href);
++  if (active) url.searchParams.set('view', 'display');
++  else url.searchParams.delete('view');
++  return url.toString();
++}
++
++/** 标题卡文案：中文 + 英文 */
++export function displayTitle(city: CityId): { zh: string; en: string } {
++  return { zh: cityOption(city).nameZh, en: cityOption(city).nameEn };
++}
+diff --git a/src/ui/hud.ts b/src/ui/hud.ts
+index ef650cb..b023b78 100644
+--- a/src/ui/hud.ts
++++ b/src/ui/hud.ts
+@@ -18,6 +18,8 @@ export interface HudOptions {
+   onToggleHighlight: () => void;
+   /** DOM 标签层开关（贴地路名不受影响） */
+   onToggleLabels: () => void;
++  /** 进入 / 退出展示模式 */
++  onToggleDisplay: () => void;
+ }
+ 
+ export interface Hud {
+@@ -167,6 +169,7 @@ export function createHud(options: HudOptions): Hud {
+   const resetButton = document.querySelector<HTMLButtonElement>('#view-reset');
+   const highlightButton = document.querySelector<HTMLButtonElement>('#highlight-toggle');
+   const labelButton = document.querySelector<HTMLButtonElement>('#label-toggle');
++  const displayButton = document.querySelector<HTMLButtonElement>('#display-toggle');
+   const citySelect = document.querySelector<HTMLSelectElement>('#city-select');
+   const valueEls = new Map<string, HTMLElement>();
+ 
+@@ -217,6 +220,9 @@ export function createHud(options: HudOptions): Hud {
+   const handleLabelToggle = (): void => options.onToggleLabels();
+   labelButton?.addEventListener('click', handleLabelToggle);
+ 
++  const handleDisplayToggle = (): void => options.onToggleDisplay();
++  displayButton?.addEventListener('click', handleDisplayToggle);
++
+   const handleCityChange = (): void => {
+     if (citySelect?.value) options.onCityChange?.(citySelect.value);
+   };
+@@ -287,6 +293,7 @@ export function createHud(options: HudOptions): Hud {
+       resetButton?.removeEventListener('click', handleReset);
+       highlightButton?.removeEventListener('click', handleHighlightToggle);
+       labelButton?.removeEventListener('click', handleLabelToggle);
++      displayButton?.removeEventListener('click', handleDisplayToggle);
+       citySelect?.removeEventListener('change', handleCityChange);
+     },
+   };
+diff --git a/tests/smoke.spec.ts b/tests/smoke.spec.ts
+index 4c965d3..63bed62 100644
+--- a/tests/smoke.spec.ts
++++ b/tests/smoke.spec.ts
+@@ -1065,3 +1065,162 @@ test('M2 多城市：切到长沙再切回株洲，≤1s 且无残留', async ({
+   expect(search).toContain('city=zhuzhou');
+   expect(consoleErrors).toEqual([]);
+ });
++
++test('M2 展示模式：两城进出、切城保持、云 / 标签 / 相机恢复', async ({ page }) => {
++  const consoleErrors: string[] = [];
++  page.on('console', (message) => {
++    if (message.type() === 'error') consoleErrors.push(message.text());
++  });
++  page.on('pageerror', (error) => consoleErrors.push(`pageerror: ${error.message}`));
++
++  // 1) URL 进入展示模式（与 ?city= 兼容）
++  await page.goto('/?view=display&city=zhuzhou&quality=high');
++  await page.waitForFunction(() => window.__PERF_API__?.ready === true, undefined, {
++    timeout: 120_000,
++  });
++  await page.waitForTimeout(900);
++
++  const zh = await page.evaluate(() => window.__PERF_API__!.getReport());
++  console.log('[smoke] 展示模式 株洲', {
++    display: zh.display,
++    drawCalls: zh.drawCalls,
++    triangles: zh.triangles,
++    camera: zh.camera,
++  });
++
++  expect(zh.display.active).toBe(true);
++  expect(zh.display.clouds).toBeGreaterThanOrEqual(8);
++  expect(zh.display.clouds).toBeLessThanOrEqual(12);
++  expect(zh.display.contactShadow).toBe(true);
++  expect(zh.display.fov).toBeGreaterThanOrEqual(22);
++  expect(zh.display.fov).toBeLessThanOrEqual(28);
++  // 近正交机位：距离远大于标准模式，且被夹在展示缩放区间内
++  expect(zh.camera.distance).toBeGreaterThan(3000);
++  expect(zh.camera.distance).toBeGreaterThanOrEqual(zh.display.minDistance);
++  expect(zh.camera.distance).toBeLessThanOrEqual(zh.display.maxDistance);
++  expect(zh.camera.y).toBeGreaterThan(0);
++  expect(zh.drawCalls).toBeLessThanOrEqual(30);
++  expect(zh.city.id).toBe('zhuzhou');
++
++  // 展示标签：10–14 个，圆形图标都是内联 SVG，不出现道路 kind
++  expect(zh.display.labels.total).toBeGreaterThanOrEqual(10);
++  expect(zh.display.labels.total).toBeLessThanOrEqual(14);
++  expect(zh.display.labels.visible).toBeGreaterThanOrEqual(10);
++  const zhLabelKinds = await page.evaluate(() =>
++    [...document.querySelectorAll('#display-labels .display-label')].map((el) => ({
++      kind: (el as HTMLElement).dataset.kind,
++      hasIcon: Boolean(el.querySelector('.display-label__icon svg')),
++    })),
++  );
++  expect(zhLabelKinds.length).toBe(zh.display.labels.total);
++  expect(zhLabelKinds.every((item) => item.hasIcon)).toBe(true);
++  expect(zhLabelKinds.every((item) => item.kind !== 'road')).toBe(true);
++  expect(zhLabelKinds.map((item) => item.kind)).toContain('water');
++
++  // 常驻性能 HUD / 档位 / 城市切换全部隐藏，只留标题、退出与不显眼的城市切换
++  await expect(page.locator('#hud')).toBeHidden();
++  await expect(page.locator('#display-ui')).toBeVisible();
++  expect(await page.locator('#display-title-zh').textContent()).toBe('株洲');
++  expect(await page.locator('#display-title-en').textContent()).toBe('Zhuzhou');
++  await expect(page.locator('#display-exit')).toBeVisible();
++  await expect(page.locator('#display-city-select')).toBeVisible();
++  expect(new URL(page.url()).searchParams.get('view')).toBe('display');
++  await page.screenshot({ path: resolve(OUT_DIR, 'm2-display-zhuzhou.png') });
++
++  // 小幅旋转 / 缩放夹紧：滚轮到极限也不越界，拖拽不会转到板下
++  await page.mouse.move(720, 450);
++  for (let i = 0; i < 10; i += 1) await page.mouse.wheel(0, 400);
++  await page.waitForTimeout(300);
++  const zoomOut = await page.evaluate(() => window.__PERF_API__!.getReport());
++  expect(zoomOut.camera.distance).toBeLessThanOrEqual(zh.display.maxDistance + 2);
++  for (let i = 0; i < 14; i += 1) await page.mouse.wheel(0, -400);
++  await page.waitForTimeout(300);
++  const zoomIn = await page.evaluate(() => window.__PERF_API__!.getReport());
++  expect(zoomIn.camera.distance).toBeGreaterThanOrEqual(zh.display.minDistance - 2);
++
++  await page.mouse.move(720, 450);
++  await page.mouse.down();
++  await page.mouse.move(720, 80, { steps: 12 });
++  await page.mouse.up();
++  await page.waitForTimeout(400);
++  const rotated = await page.evaluate(() => window.__PERF_API__!.getReport());
++  expect(rotated.camera.y).toBeGreaterThan(0);
++  expect(rotated.display.active).toBe(true);
++
++  // 复位到展示机位，便于后续切城截图
++  await page.evaluate(() => window.__PERF_API__!.resetView());
++  await page.waitForTimeout(400);
++
++  // 2) 切城后仍保持展示模式，云数量不变、旧城标签不残留
++  const displaySwitchMs = await page.evaluate(() => window.__PERF_API__!.setCity('changsha'));
++  console.log('[smoke] 展示模式切城耗时', displaySwitchMs);
++  expect(displaySwitchMs).toBeLessThanOrEqual(1_000);
++  expect(zh.display.lastSwitchMs ?? 9999).toBeLessThanOrEqual(1_000);
++  await page.waitForFunction(
++    () => window.__PERF_API__!.getReport().city.id === 'changsha',
++    undefined,
++    { timeout: 60_000 },
++  );
++  await page.waitForTimeout(900);
++
++  const cs = await page.evaluate(() => window.__PERF_API__!.getReport());
++  console.log('[smoke] 展示模式 长沙', {
++    display: cs.display,
++    drawCalls: cs.drawCalls,
++    triangles: cs.triangles,
++    camera: cs.camera,
++  });
++
++  expect(cs.display.active).toBe(true);
++  expect(cs.display.clouds).toBe(zh.display.clouds);
++  expect(cs.display.contactShadow).toBe(true);
++  expect(cs.drawCalls).toBeLessThanOrEqual(30);
++  expect(cs.display.labels.total).toBeGreaterThanOrEqual(10);
++  expect(cs.display.labels.total).toBeLessThanOrEqual(14);
++  expect(cs.display.labels.visible).toBeGreaterThanOrEqual(10);
++  const kinds = cs.display.labels;
++  expect(kinds.plaza + kinds.water + kinds.park + kinds.bridge + kinds.landmark).toBeGreaterThan(0);
++  expect(await page.locator('#display-title-zh').textContent()).toBe('长沙');
++  expect(await page.locator('#display-title-en').textContent()).toBe('Changsha');
++  expect(await page.locator('#display-city-select').inputValue()).toBe('changsha');
++  expect(await page.locator('#display-labels [data-label-id="park-1"]').count()).toBe(0);
++  expect(await page.locator('#display-labels .display-label').count()).toBe(cs.display.labels.total);
++  // 切城后镜头仍装满整块 4.5km 沙盘
++  expect(cs.camera.distance).toBeGreaterThan(3000);
++  expect(cs.camera.distance).toBeLessThanOrEqual(cs.display.maxDistance);
++  await page.screenshot({ path: resolve(OUT_DIR, 'm2-display-changsha.png') });
++
++  // 3) 退出：HUD / 标签 / FOV / URL 全部恢复
++  await page.locator('#display-exit').click();
++  await page.waitForTimeout(700);
++  const exited = await page.evaluate(() => window.__PERF_API__!.getReport());
++  expect(exited.display.active).toBe(false);
++  expect(exited.display.clouds).toBe(0);
++  expect(exited.display.contactShadow).toBe(false);
++  expect(exited.display.fov).toBe(55);
++  expect(exited.labels.enabled).toBe(true);
++  await expect(page.locator('#hud')).toBeVisible();
++  await expect(page.locator('#display-ui')).toBeHidden();
++  expect(new URL(page.url()).searchParams.has('view')).toBe(false);
++  // 相机回到标准初始机位
++  expect(exited.camera.x).toBeCloseTo(620, 0);
++  expect(exited.camera.y).toBeCloseTo(515, 0);
++  expect(exited.camera.z).toBeCloseTo(760, 0);
++
++  // 4) HUD 按钮进入 / Esc 退出，来回切换无残留
++  await page.locator('#display-toggle').click();
++  await expect
++    .poll(() => page.evaluate(() => window.__PERF_API__!.isDisplayMode()), { timeout: 10_000 })
++    .toBe(true);
++  expect(new URL(page.url()).searchParams.get('view')).toBe('display');
++  await page.keyboard.press('Escape');
++  await expect
++    .poll(() => page.evaluate(() => window.__PERF_API__!.isDisplayMode()), { timeout: 10_000 })
++    .toBe(false);
++  const final = await page.evaluate(() => window.__PERF_API__!.getReport());
++  expect(final.display.clouds).toBe(0);
++  expect(final.display.fov).toBe(55);
++  await expect(page.locator('#hud')).toBeVisible();
++
++  expect(consoleErrors).toEqual([]);
++});
