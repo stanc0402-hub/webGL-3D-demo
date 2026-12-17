@@ -10,6 +10,7 @@ import type {
 } from './schema';
 import { cityAssetBase, DEFAULT_CITY_ID, type CityId } from '../cities';
 import type { PoiFileEntry } from '../poi/poiFile';
+import { parseBakedAO, type BakedAO } from './ao';
 import { parseBuildings, parseDemTile, parseFootprints } from './readers';
 import { TerrainField, type TerrainTile } from './terrain';
 
@@ -19,6 +20,8 @@ export interface LoadedAssets {
   buildings: BuildingChunk;
   /** OSM 锚点的真实多边形（其余建筑仍是程序化盒体） */
   footprints: FootprintChunk;
+  /** 烘焙 AO（ao.bin）；旧资产目录没有该文件时为 null，展示模式自动关闭 AO */
+  ao: BakedAO | null;
   /** 文件驱动 POI；null 表示该城市沿用运行时派生（株洲） */
   poiFile: PoiFileEntry[] | null;
   terrain: Record<DemLevel, TerrainField>;
@@ -91,9 +94,20 @@ export async function loadAssets(
       : Promise.resolve(null),
   ]);
 
+  // 烘焙 AO 是可选的：老资产 / 未重建的城市没有 ao.bin 时保持旧观感
+  const aoMeta = manifest.assets.find((item) => item.kind === 'ao');
+  const ao = aoMeta
+    ? await fetchBuffer(`${base}${aoMeta.path}`).then(parseBakedAO)
+    : null;
+
   if (footprints.count !== buildings.osmCount) {
     throw new Error(
       `footprints ${footprints.count} 条与 buildings.bin 的 OSM 记录 ${buildings.osmCount} 条不一致`,
+    );
+  }
+  if (ao && ao.buildingAO.length !== buildings.count) {
+    throw new Error(
+      `AO 立面条数 ${ao.buildingAO.length} 与 buildings.bin 记录 ${buildings.count} 条不一致`,
     );
   }
 
@@ -102,6 +116,7 @@ export async function loadAssets(
     manifest,
     buildings,
     footprints,
+    ao,
     poiFile,
     terrain: { near, far },
     parks,

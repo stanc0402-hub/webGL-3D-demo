@@ -14,6 +14,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { inflateSync } from 'node:zlib';
+import { bakeAmbientOcclusion, encodeAOAsset } from './bake-ao.mjs';
 
 /* ------------------------------------------------------------------ *
  * 常量与 schema（与 src/assets/schema.ts 保持一致）
@@ -820,6 +821,43 @@ export function buildAssets({
     kind: 'water',
     count: water.areas.length + water.lines.length,
   });
+
+  /* --- 烘焙 AO（只用刚生成的建筑 / DEM / 公园，不新增外部数据） --- */
+  // 主网格与 tileMasterGrid 同一套映射：257 节点均匀铺满 4km 方框
+  const aoHalf =
+    ((DATASET.masterNodes - 1) * (DATASET.tileSizeMeters / (DATASET.nearNodes - 1))) / 2;
+  const aoSpacing = (aoHalf * 2) / (DATASET.masterNodes - 1);
+  const aoHeightAt = (x, z) => {
+    const fx = Math.min(DATASET.masterNodes - 1, Math.max(0, (x + aoHalf) / aoSpacing));
+    const fy = Math.min(DATASET.masterNodes - 1, Math.max(0, (aoHalf + z) / aoSpacing));
+    const x0 = Math.floor(fx);
+    const y0 = Math.floor(fy);
+    const x1 = Math.min(DATASET.masterNodes - 1, x0 + 1);
+    const y1 = Math.min(DATASET.masterNodes - 1, y0 + 1);
+    const tx = fx - x0;
+    const ty = fy - y0;
+    const nodes = DATASET.masterNodes;
+    const h00 = tiff.values[y0 * nodes + x0];
+    const h10 = tiff.values[y0 * nodes + x1];
+    const h01 = tiff.values[y1 * nodes + x0];
+    const h11 = tiff.values[y1 * nodes + x1];
+    return h00 * (1 - tx) * (1 - ty) + h10 * tx * (1 - ty) + h01 * (1 - tx) * ty + h11 * tx * ty;
+  };
+  const aoField = bakeAmbientOcclusion({
+    records,
+    heightAt: aoHeightAt,
+    parks: parks.items,
+    sideMeters,
+  });
+  const aoBuffer = encodeAOAsset(aoField);
+  emit('ao.bin', aoBuffer, {
+    kind: 'ao',
+    count: aoField.buildingCount,
+    gridSize: aoField.gridSize,
+  });
+  log(
+    `烘焙 AO ${aoBuffer.length}B / ${aoField.stats.totalMs}ms（栅格 ${aoField.stats.rasterMs} / 扫描 ${aoField.stats.scanMs} / 立面 ${aoField.stats.buildingMs}）`,
+  );
 
   // POI 文件：长沙使用 OSM 清单；株洲仍由运行时派生（poiFile = null）
   if (city?.poiFile) {

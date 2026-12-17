@@ -166,6 +166,8 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
   const sceneBundle: SceneBundle = createScene(canvas);
   // ?lod=0 关闭建筑 LOD（全部近档），作为远档对照
   sceneBundle.setBuildingLodEnabled(search.get('lod') !== '0');
+  // ?ao=0 关闭烘焙 AO（展示模式默认开启；标准模式强度恒为 0）
+  sceneBundle.setAOEnabled(search.get('ao') !== '0');
   const monitor = new PerfMonitor({ windowMs: WINDOW_MS });
   const watchdog = new AdaptiveTierWatchdog(quality.tier);
 
@@ -175,6 +177,8 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
   assetSummary.activeDemLevel = quality.profile.demLevel;
 
   sceneBundle.setTerrain(loaded.terrain);
+  // 地形材质先建好，再把烘焙 AO 装上（同时回填建筑立面系数）
+  sceneBundle.setBakedAO(loaded.ao);
   sceneBundle.setBuildings(loaded.buildings, loaded.footprints);
   sceneBundle.setParks(loaded.parks.items);
   sceneBundle.setRoads(loaded.roads.items);
@@ -246,6 +250,7 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
     enuFrame = createEnuFrame(assets.manifest.dataset.origin);
 
     sceneBundle.setTerrain(assets.terrain);
+    sceneBundle.setBakedAO(assets.ao);
     sceneBundle.setBuildings(assets.buildings, assets.footprints);
     sceneBundle.setParks(assets.parks.items);
     sceneBundle.setRoads(assets.roads.items);
@@ -912,6 +917,7 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
         poiCount: pois.length,
       },
       footprints: sceneBundle.getFootprintStats(),
+      ao: sceneBundle.getAOStats(),
       labels: labels.getStats(),
       roadNames: sceneBundle.getRoadNameStats(),
       lod: { ...sceneBundle.getTerrainStats(), building: sceneBundle.getBuildingLodStats() },
@@ -1145,6 +1151,14 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
     },
     isBuildingLodEnabled(): boolean {
       return sceneBundle.isBuildingLodEnabled();
+    },
+    setAOEnabled(enabled: boolean): boolean {
+      sceneBundle.setAOEnabled(enabled);
+      hud.update(getSnapshot());
+      return sceneBundle.isAOEnabled();
+    },
+    isAOEnabled(): boolean {
+      return sceneBundle.isAOEnabled();
     },
   };
   installPerfApi(api);

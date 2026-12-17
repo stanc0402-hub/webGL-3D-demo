@@ -427,6 +427,8 @@ export interface BuildingFarGeometry {
   normals: Float32Array;
   /** rgba：alpha 由建筑 LOD 逐帧写入（近档遮住时远档才淡入） */
   colors: Float32Array;
+  /** 逐顶点基座高程，烘焙 AO 的立面渐变按它算局部高度 */
+  baseYs: Float32Array;
   indices: Uint32Array;
   triangleBuildingIds: Uint32Array;
   vertexRanges: Map<number, { start: number; count: number }>;
@@ -463,6 +465,7 @@ export function buildBuildingFarGeometry(
   const positions: number[] = [];
   const normals: number[] = [];
   const colors: number[] = [];
+  const baseYs: number[] = [];
   const indices: number[] = [];
   const triangleBuildingIds: number[] = [];
   const vertexRanges = new Map<number, { start: number; count: number }>();
@@ -548,6 +551,7 @@ export function buildBuildingFarGeometry(
       const shade = 0.92 + 0.1 * t;
       // 顶点色 alpha 先置 0：近档不透明时不叠加远档，由 LOD 按距离写入
       colors.push(tr * shade, tg * shade, tb * shade, 0);
+      baseYs.push(fit.groundY);
       return positions.length / 3 - 1;
     };
 
@@ -594,6 +598,7 @@ export function buildBuildingFarGeometry(
     positions: new Float32Array(positions),
     normals: new Float32Array(normals),
     colors: new Float32Array(colors),
+    baseYs: new Float32Array(baseYs),
     indices: new Uint32Array(indices),
     triangleBuildingIds: new Uint32Array(triangleBuildingIds),
     vertexRanges,

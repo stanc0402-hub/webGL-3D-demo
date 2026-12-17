@@ -1,6 +1,7 @@
 import type { AssetSummary, BuildingRecord } from '../assets/schema';
 import type { QualityProfile, QualityTier } from '../quality/quality';
 import type {
+  AOStats,
   BuildingLodStats,
   DisplaySceneState,
   FootprintStats,
@@ -87,6 +88,8 @@ export interface PerfSnapshot extends PerfReport {
   roadNames: RoadNameStats;
   /** OSM 真实 footprint 合并网格与地形贴合统计 */
   footprints: FootprintStats;
+  /** 烘焙 AO：是否加载 / 强度 / 立面与地面数据量 */
+  ao: AOStats;
   lod: TerrainLodStats & { building: BuildingLodStats };
   camera: CameraSnapshot;
   card: {
@@ -177,6 +180,9 @@ export interface PerfApi {
   /** 建筑 LOD 开关（?lod=0 对照用），返回切换后的状态 */
   setBuildingLodEnabled(enabled: boolean): boolean;
   isBuildingLodEnabled(): boolean;
+  /** 烘焙 AO 开关（?ao=0 对照用），返回切换后的状态 */
+  setAOEnabled(enabled: boolean): boolean;
+  isAOEnabled(): boolean;
 }
 
 declare global {

@@ -221,12 +221,14 @@ export interface AssetFileMeta {
   path: string;
   bytes: number;
   sha256: string;
-  kind: 'buildings' | 'footprints' | 'pois' | 'dem-tile' | 'parks' | 'roads' | 'water';
+  kind: 'buildings' | 'footprints' | 'pois' | 'dem-tile' | 'parks' | 'roads' | 'water' | 'ao';
   count?: number;
   recordBytes?: number;
   level?: DemLevel;
   row?: number;
   col?: number;
+  /** 烘焙 AO 的地面网格边长（仅 kind='ao'） */
+  gridSize?: number;
 }
 
 export interface DatasetMeta {
