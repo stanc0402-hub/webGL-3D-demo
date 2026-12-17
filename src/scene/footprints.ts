@@ -1,4 +1,4 @@
-import type { BuildingRecord, FootprintRecord } from '../assets/schema';
+import { BUILDING_FLAGS, type BuildingRecord, type FootprintRecord } from '../assets/schema';
 import { buildingTint } from './buildingStyles';
 
 /**
@@ -231,6 +231,16 @@ export interface OsmFootprintStats {
   maxGapM: number;
 }
 
+export interface OsmBuildingRange {
+  buildingId: number;
+  /** 顶点区间（按瓦片排序后同瓦片的建筑连续） */
+  vertexStart: number;
+  vertexCount: number;
+  /** 索引区间（index 数组下标，不是三角形序号） */
+  indexStart: number;
+  indexCount: number;
+}
+
 export interface OsmGeometry {
   positions: Float32Array;
   normals: Float32Array;
@@ -241,6 +251,8 @@ export interface OsmGeometry {
   triangleBuildingIds: Uint32Array;
   /** buildingId → 顶点区间（高亮时改顶点色） */
   vertexRanges: Map<number, { start: number; count: number }>;
+  /** 逐栋区间（顺序 = 输入 footprint 顺序，按瓦片排序后同瓦片连续） */
+  entries: OsmBuildingRange[];
   baseColors: Float32Array;
   stats: OsmFootprintStats;
 }
@@ -263,6 +275,7 @@ export function buildOsmGeometry(
   const indices: number[] = [];
   const triangleBuildingIds: number[] = [];
   const vertexRanges = new Map<number, { start: number; count: number }>();
+  const entries: OsmBuildingRange[] = [];
   let maxReliefM = -1;
   let slopeBuildingId: number | null = null;
   let slopeEast = 0;
@@ -294,6 +307,7 @@ export function buildOsmGeometry(
 
     const [tr, tg, tb] = buildingTint(record);
     const vertexStart = positions.length / 3;
+    const indexStart = indices.length;
     const baseY = fit.groundY;
     const wallBottom = fit.baseY;
     const topY = fit.topY;
@@ -360,6 +374,13 @@ export function buildOsmGeometry(
       start: vertexStart,
       count: positions.length / 3 - vertexStart,
     });
+    entries.push({
+      buildingId: footprint.buildingId,
+      vertexStart,
+      vertexCount: positions.length / 3 - vertexStart,
+      indexStart,
+      indexCount: indices.length - indexStart,
+    });
   }
 
   return {
@@ -370,6 +391,7 @@ export function buildOsmGeometry(
     indices: new Uint32Array(indices),
     triangleBuildingIds: new Uint32Array(triangleBuildingIds),
     vertexRanges,
+    entries,
     baseColors: new Float32Array(colors),
     stats: {
       buildings: footprints.length,
@@ -381,6 +403,209 @@ export function buildOsmGeometry(
       slopeNorth,
       slopeReliefM,
       maxGapM,
+    },
+  };
+}
+
+/* ------------------------------------------------------------------ *
+ * 远档简化体块（建筑 LOD）
+ * ------------------------------------------------------------------ */
+
+export interface BuildingFarStats {
+  /** 参与远档的建筑数（OSM + 程序化） */
+  buildings: number;
+  osmBuildings: number;
+  proceduralBuildings: number;
+  vertices: number;
+  triangles: number;
+  /** 每栋固定 10 个三角形（4 面墙 × 2 + 屋顶 2，不含底面） */
+  trianglesPerBuilding: number;
+}
+
+export interface BuildingFarGeometry {
+  positions: Float32Array;
+  normals: Float32Array;
+  /** rgba：alpha 由建筑 LOD 逐帧写入（近档遮住时远档才淡入） */
+  colors: Float32Array;
+  indices: Uint32Array;
+  triangleBuildingIds: Uint32Array;
+  vertexRanges: Map<number, { start: number; count: number }>;
+  /** 逐栋区间（顺序 = orderedIds，按瓦片排序后同瓦片连续） */
+  entries: OsmBuildingRange[];
+  baseColors: Float32Array;
+  stats: BuildingFarStats;
+}
+
+/** 俯视矩形环（x/z）：面积 > 0 时反转为顺时针，保证屋顶法线 +Y */
+function cwRing(corners: Point2[]): Point2[] {
+  return signedArea2(corners) > 0 ? corners.slice().reverse() : corners;
+}
+
+/**
+ * 远档合并几何（纯函数、确定性）：每栋一个简化体块。
+ *
+ * - OSM footprint：取局部顶点的 AABB 外接矩形（保留占地包围、高度不变），
+ *   地面高度按 AABB 四角 + 中心重新采样，避免坡地上外扩的角悬空；
+ * - 程序化建筑：保留原矩形尺寸与旋转（近档盒体去掉底面）；
+ * - 每栋 4 面墙 × 2 + 屋顶 2 = 10 个三角形，不带底面（埋在地下，看不见）；
+ * - 顶点色 alpha 初始 0，由 LOD 调度器按瓦片逐帧写 0→1。
+ *
+ * 顺序由 `orderedIds` 决定（调用方按 500m 瓦片排序），保证同瓦片的
+ * 顶点 / 索引区间连续，索引块可以按瓦片整段拷贝。
+ */
+export function buildBuildingFarGeometry(
+  records: readonly BuildingRecord[],
+  footprints: ReadonlyMap<number, FootprintRecord>,
+  heightAt: (x: number, z: number) => number,
+  orderedIds?: readonly number[],
+  dsmOffset = DSM_URBAN_OFFSET_M,
+): BuildingFarGeometry {
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const colors: number[] = [];
+  const indices: number[] = [];
+  const triangleBuildingIds: number[] = [];
+  const vertexRanges = new Map<number, { start: number; count: number }>();
+  const entries: OsmBuildingRange[] = [];
+  let osmBuildings = 0;
+  let proceduralBuildings = 0;
+
+  const ids = orderedIds ?? records.map((_, index) => index);
+  for (const id of ids) {
+    const record = records[id];
+    if (!record) continue;
+    if ((record.flags & BUILDING_FLAGS.UNDERGROUND) !== 0) continue;
+
+    const footprint = footprints.get(id);
+    let corners: Point2[];
+    let fit: HeightFit;
+    if (footprint) {
+      let minX = Number.POSITIVE_INFINITY;
+      let maxX = Number.NEGATIVE_INFINITY;
+      let minZ = Number.POSITIVE_INFINITY;
+      let maxZ = Number.NEGATIVE_INFINITY;
+      for (let i = 0; i < footprint.vertices.length; i += 2) {
+        const x = footprint.vertices[i];
+        const z = footprint.vertices[i + 1];
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (z < minZ) minZ = z;
+        if (z > maxZ) maxZ = z;
+      }
+      if (!Number.isFinite(minX) || !Number.isFinite(minZ)) continue;
+      const cx = record.x + (minX + maxX) / 2;
+      const cz = record.z + (minZ + maxZ) / 2;
+      const halfW = Math.max(0.5, (maxX - minX) / 2);
+      const halfD = Math.max(0.5, (maxZ - minZ) / 2);
+      corners = cwRing([
+        { x: cx - halfW, z: cz - halfD },
+        { x: cx + halfW, z: cz - halfD },
+        { x: cx + halfW, z: cz + halfD },
+        { x: cx - halfW, z: cz + halfD },
+      ]);
+      // AABB 比原 footprint 大，外扩的角可能落在更低的地面上：一起采样，避免悬空
+      const samples = corners.map((point) => heightAt(point.x, point.z) - dsmOffset);
+      samples.push(heightAt(cx, cz) - dsmOffset);
+      fit = fitHeights(samples, record.height);
+      osmBuildings += 1;
+    } else {
+      // 程序化矩形：保留尺寸与旋转（与近档 InstancedMesh 完全同体量）
+      const cos = Math.cos(record.rotation);
+      const sin = Math.sin(record.rotation);
+      const halfW = record.width / 2;
+      const halfD = record.depth / 2;
+      corners = cwRing(
+        [
+          [-halfW, -halfD],
+          [halfW, -halfD],
+          [halfW, halfD],
+          [-halfW, halfD],
+        ].map(([dx, dz]) => ({
+          x: record.x + dx * cos + dz * sin,
+          z: record.z - dx * sin + dz * cos,
+        })),
+      );
+      fit = fitRectangle(record, heightAt, dsmOffset);
+      proceduralBuildings += 1;
+    }
+
+    const [tr, tg, tb] = buildingTint(record);
+    const vertexStart = positions.length / 3;
+    const indexStart = indices.length;
+    const topY = fit.topY;
+
+    const pushVertex = (
+      x: number,
+      y: number,
+      z: number,
+      nx: number,
+      ny: number,
+      nz: number,
+    ): number => {
+      positions.push(x, y, z);
+      normals.push(nx, ny, nz);
+      const t = Math.max(0, Math.min(1, (y - fit.groundY) / Math.max(record.height, 1)));
+      const shade = 0.92 + 0.1 * t;
+      // 顶点色 alpha 先置 0：近档不透明时不叠加远档，由 LOD 按距离写入
+      colors.push(tr * shade, tg * shade, tb * shade, 0);
+      return positions.length / 3 - 1;
+    };
+
+    for (let i = 0; i < corners.length; i += 1) {
+      const a = corners[i];
+      const b = corners[(i + 1) % corners.length];
+      const dx = b.x - a.x;
+      const dz = b.z - a.z;
+      const length = Math.hypot(dx, dz);
+      if (length < 1e-6) continue;
+      const nx = -dz / length;
+      const nz = dx / length;
+      const i0 = pushVertex(a.x, fit.baseY, a.z, nx, 0, nz);
+      const i1 = pushVertex(b.x, fit.baseY, b.z, nx, 0, nz);
+      const i2 = pushVertex(a.x, topY, a.z, nx, 0, nz);
+      const i3 = pushVertex(b.x, topY, b.z, nx, 0, nz);
+      indices.push(i0, i1, i2, i1, i3, i2);
+      triangleBuildingIds.push(id, id);
+    }
+
+    const roofStart = positions.length / 3;
+    for (const corner of corners) {
+      pushVertex(corner.x, topY, corner.z, 0, 1, 0);
+    }
+    indices.push(roofStart, roofStart + 1, roofStart + 2);
+    indices.push(roofStart, roofStart + 2, roofStart + 3);
+    triangleBuildingIds.push(id, id);
+
+    vertexRanges.set(id, {
+      start: vertexStart,
+      count: positions.length / 3 - vertexStart,
+    });
+    entries.push({
+      buildingId: id,
+      vertexStart,
+      vertexCount: positions.length / 3 - vertexStart,
+      indexStart,
+      indexCount: indices.length - indexStart,
+    });
+  }
+
+  const triangleCount = indices.length / 3;
+  return {
+    positions: new Float32Array(positions),
+    normals: new Float32Array(normals),
+    colors: new Float32Array(colors),
+    indices: new Uint32Array(indices),
+    triangleBuildingIds: new Uint32Array(triangleBuildingIds),
+    vertexRanges,
+    entries,
+    baseColors: new Float32Array(colors),
+    stats: {
+      buildings: osmBuildings + proceduralBuildings,
+      osmBuildings,
+      proceduralBuildings,
+      vertices: positions.length / 3,
+      triangles: triangleCount,
+      trianglesPerBuilding: 10,
     },
   };
 }

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { BuildingRecord, FootprintRecord } from '../assets/schema';
 import {
   DSM_URBAN_OFFSET_M,
+  buildBuildingFarGeometry,
   buildOsmGeometry,
   fitFootprint,
   fitHeights,
@@ -208,5 +209,119 @@ describe('OSM 合并几何与 faceIndex 映射', () => {
     expect(data.stats.slopeBuildingId).not.toBeNull();
     expect(steeper.stats.slopeBuildingId).toBe(1);
     expect(steeper.stats.slopeReliefM).toBeGreaterThan(data.stats.slopeReliefM);
+  });
+});
+
+describe('建筑远档简化体块（LOD）', () => {
+  /** 平地 100m，DSM 修正 3m → 地面 97m */
+  const flat = () => 100;
+
+  it('OSM footprint 用 AABB、程序化保留矩形：每栋 10 个三角形', () => {
+    const footprints = new Map([[0, footprint(0)]]);
+    const data = buildBuildingFarGeometry(
+      [record(), record({ x: 100 })],
+      footprints,
+      flat,
+      [0, 1],
+    );
+
+    expect(data.stats.osmBuildings).toBe(1);
+    expect(data.stats.proceduralBuildings).toBe(1);
+    expect(data.stats.buildings).toBe(2);
+    expect(data.stats.triangles).toBe(20);
+    expect(data.stats.vertices).toBe(40);
+    expect(data.entries.map((entry) => entry.indexCount)).toEqual([30, 30]);
+    expect(data.indices).toHaveLength(60);
+  });
+
+  it('高度不变：屋顶 = 地面 + 原始高度，基座不高于地面', () => {
+    const data = buildBuildingFarGeometry(
+      [record()],
+      new Map([[0, footprint(0)]]),
+      flat,
+      [0],
+    );
+    const top = Math.max(...Array.from(data.positions).filter((_, index) => index % 3 === 1));
+    const bottom = Math.min(...Array.from(data.positions).filter((_, index) => index % 3 === 1));
+    expect(top).toBeCloseTo(100 - DSM_URBAN_OFFSET_M + 20, 6);
+    expect(bottom).toBeLessThanOrEqual(100 - DSM_URBAN_OFFSET_M);
+  });
+
+  it('OSM AABB 覆盖原 footprint，程序化矩形保持尺寸与旋转', () => {
+    const footprints = new Map([[0, footprint(0)]]);
+    const data = buildBuildingFarGeometry(
+      [record({ rotation: Math.PI / 4 }), record({ x: 100, width: 10, depth: 6, rotation: 0 })],
+      footprints,
+      flat,
+      [0, 1],
+    );
+
+    // 第一栋（OSM）：footprint 是 (0,0)-(10,10)，AABB 世界范围 0..10
+    const first = data.vertexRanges.get(0);
+    expect(first).toBeTruthy();
+    if (!first) return;
+    const xs: number[] = [];
+    const zs: number[] = [];
+    for (let i = first.start; i < first.start + first.count; i += 1) {
+      xs.push(data.positions[i * 3]);
+      zs.push(data.positions[i * 3 + 2]);
+    }
+    expect(Math.min(...xs)).toBeCloseTo(0, 6);
+    expect(Math.max(...xs)).toBeCloseTo(10, 6);
+    expect(Math.min(...zs)).toBeCloseTo(0, 6);
+    expect(Math.max(...zs)).toBeCloseTo(10, 6);
+
+    // 第二栋（程序化）：10 × 6 的矩形，旋转 0 → 范围 95..105 / -3..3
+    const second = data.vertexRanges.get(1);
+    expect(second).toBeTruthy();
+    if (!second) return;
+    const sx: number[] = [];
+    const sz: number[] = [];
+    for (let i = second.start; i < second.start + second.count; i += 1) {
+      sx.push(data.positions[i * 3]);
+      sz.push(data.positions[i * 3 + 2]);
+    }
+    expect(Math.min(...sx)).toBeCloseTo(95, 6);
+    expect(Math.max(...sx)).toBeCloseTo(105, 6);
+    expect(Math.min(...sz)).toBeCloseTo(-3, 6);
+    expect(Math.max(...sz)).toBeCloseTo(3, 6);
+
+    // 旋转 45° 的 AABB 会把 10×10 撑到 ±7.07 —— 程序化保留旋转，不做 AABB 外扩
+    const rotated = buildBuildingFarGeometry(
+      [record({ rotation: Math.PI / 4 })],
+      new Map(),
+      flat,
+      [0],
+    );
+    const rx: number[] = [];
+    for (let i = 0; i < rotated.positions.length; i += 3) rx.push(rotated.positions[i]);
+    expect(Math.max(...rx)).toBeCloseTo(Math.SQRT2 * 5, 6);
+  });
+
+  it('几何确定性：同输入两次生成逐字节一致', () => {
+    const records = [record(), record({ x: 100, rotation: 0.3 })];
+    const footprints = new Map([[0, footprint(0)]]);
+    const a = buildBuildingFarGeometry(records, footprints, flat, [0, 1]);
+    const b = buildBuildingFarGeometry(records, footprints, flat, [0, 1]);
+    expect(Array.from(a.positions)).toEqual(Array.from(b.positions));
+    expect(Array.from(a.normals)).toEqual(Array.from(b.normals));
+    expect(Array.from(a.colors)).toEqual(Array.from(b.colors));
+    expect(Array.from(a.indices)).toEqual(Array.from(b.indices));
+    expect(Array.from(a.triangleBuildingIds)).toEqual(Array.from(b.triangleBuildingIds));
+  });
+
+  it('远档 alpha 初始为 0（由 LOD 逐帧写入），索引区间按建筑连续', () => {
+    const data = buildBuildingFarGeometry(
+      [record(), record({ x: 100 })],
+      new Map([[0, footprint(0)]]),
+      flat,
+      [0, 1],
+    );
+    for (let i = 3; i < data.colors.length; i += 4) expect(data.colors[i]).toBe(0);
+    expect(data.entries[0].indexStart).toBe(0);
+    expect(data.entries[1].indexStart).toBe(data.entries[0].indexCount);
+    expect(data.entries[0].vertexStart + data.entries[0].vertexCount).toBe(
+      data.entries[1].vertexStart,
+    );
   });
 });

@@ -1,6 +1,11 @@
-import type { AssetSummary, BuildingRecord, DemLevel } from '../assets/schema';
+import type { AssetSummary, BuildingRecord } from '../assets/schema';
 import type { QualityProfile, QualityTier } from '../quality/quality';
-import type { DisplaySceneState, FootprintStats, RoadNameStats } from '../scene/createScene';
+import type {
+  BuildingLodStats,
+  DisplaySceneState,
+  FootprintStats,
+  RoadNameStats,
+} from '../scene/createScene';
 import type { TerrainLodStats } from '../scene/terrainLodMesh';
 import type { DisplayLabelStats } from '../ui/displayLabels';
 import type { LabelStats } from '../ui/labels';
@@ -82,7 +87,7 @@ export interface PerfSnapshot extends PerfReport {
   roadNames: RoadNameStats;
   /** OSM 真实 footprint 合并网格与地形贴合统计 */
   footprints: FootprintStats;
-  lod: TerrainLodStats & { buildingLevel: DemLevel };
+  lod: TerrainLodStats & { building: BuildingLodStats };
   camera: CameraSnapshot;
   card: {
     open: boolean;
@@ -169,6 +174,9 @@ export interface PerfApi {
     east: number;
     north: number;
   }[];
+  /** 建筑 LOD 开关（?lod=0 对照用），返回切换后的状态 */
+  setBuildingLodEnabled(enabled: boolean): boolean;
+  isBuildingLodEnabled(): boolean;
 }
 
 declare global {

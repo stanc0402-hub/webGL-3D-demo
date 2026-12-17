@@ -164,6 +164,8 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
 
   let cityId: CityId = resolveCityId(search.get('city'));
   const sceneBundle: SceneBundle = createScene(canvas);
+  // ?lod=0 关闭建筑 LOD（全部近档），作为远档对照
+  sceneBundle.setBuildingLodEnabled(search.get('lod') !== '0');
   const monitor = new PerfMonitor({ windowMs: WINDOW_MS });
   const watchdog = new AdaptiveTierWatchdog(quality.tier);
 
@@ -912,7 +914,7 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
       footprints: sceneBundle.getFootprintStats(),
       labels: labels.getStats(),
       roadNames: sceneBundle.getRoadNameStats(),
-      lod: { ...sceneBundle.getTerrainStats(), buildingLevel: sceneBundle.getBuildingLod() },
+      lod: { ...sceneBundle.getTerrainStats(), building: sceneBundle.getBuildingLodStats() },
       camera: {
         x: cameraState.x,
         y: cameraState.y,
@@ -1135,6 +1137,14 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
         east: spec.east,
         north: spec.north,
       }));
+    },
+    setBuildingLodEnabled(enabled: boolean): boolean {
+      sceneBundle.setBuildingLodEnabled(enabled);
+      hud.update(getSnapshot());
+      return sceneBundle.isBuildingLodEnabled();
+    },
+    isBuildingLodEnabled(): boolean {
+      return sceneBundle.isBuildingLodEnabled();
     },
   };
   installPerfApi(api);

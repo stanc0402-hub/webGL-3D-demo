@@ -125,8 +125,9 @@ const ROWS: readonly MetricRow[] = [
   },
   {
     key: 'lod',
-    label: '地形 LOD',
-    format: (s) => `近 ${s.lod.activeNear} / 远 ${s.lod.activeFar}`,
+    label: 'LOD',
+    format: (s) =>
+      `地形 ${s.lod.activeNear}/${s.lod.activeFar} · 建筑 近${s.lod.building.activeNear}/远${s.lod.building.activeFar}`,
   },
   {
     key: 'camera',

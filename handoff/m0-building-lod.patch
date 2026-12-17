@@ -1,0 +1,2191 @@
+diff --git a/src/app.ts b/src/app.ts
+index 151efb8..489abf0 100644
+--- a/src/app.ts
++++ b/src/app.ts
+@@ -164,6 +164,8 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
+ 
+   let cityId: CityId = resolveCityId(search.get('city'));
+   const sceneBundle: SceneBundle = createScene(canvas);
++  // ?lod=0 关闭建筑 LOD（全部近档），作为远档对照
++  sceneBundle.setBuildingLodEnabled(search.get('lod') !== '0');
+   const monitor = new PerfMonitor({ windowMs: WINDOW_MS });
+   const watchdog = new AdaptiveTierWatchdog(quality.tier);
+ 
+@@ -912,7 +914,7 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
+       footprints: sceneBundle.getFootprintStats(),
+       labels: labels.getStats(),
+       roadNames: sceneBundle.getRoadNameStats(),
+-      lod: { ...sceneBundle.getTerrainStats(), buildingLevel: sceneBundle.getBuildingLod() },
++      lod: { ...sceneBundle.getTerrainStats(), building: sceneBundle.getBuildingLodStats() },
+       camera: {
+         x: cameraState.x,
+         y: cameraState.y,
+@@ -1136,6 +1138,14 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
+         north: spec.north,
+       }));
+     },
++    setBuildingLodEnabled(enabled: boolean): boolean {
++      sceneBundle.setBuildingLodEnabled(enabled);
++      hud.update(getSnapshot());
++      return sceneBundle.isBuildingLodEnabled();
++    },
++    isBuildingLodEnabled(): boolean {
++      return sceneBundle.isBuildingLodEnabled();
++    },
+   };
+   installPerfApi(api);
+ 
+diff --git a/src/perf/api.ts b/src/perf/api.ts
+index 82793bb..944d084 100644
+--- a/src/perf/api.ts
++++ b/src/perf/api.ts
+@@ -1,6 +1,11 @@
+-import type { AssetSummary, BuildingRecord, DemLevel } from '../assets/schema';
++import type { AssetSummary, BuildingRecord } from '../assets/schema';
+ import type { QualityProfile, QualityTier } from '../quality/quality';
+-import type { DisplaySceneState, FootprintStats, RoadNameStats } from '../scene/createScene';
++import type {
++  BuildingLodStats,
++  DisplaySceneState,
++  FootprintStats,
++  RoadNameStats,
++} from '../scene/createScene';
+ import type { TerrainLodStats } from '../scene/terrainLodMesh';
+ import type { DisplayLabelStats } from '../ui/displayLabels';
+ import type { LabelStats } from '../ui/labels';
+@@ -82,7 +87,7 @@ export interface PerfSnapshot extends PerfReport {
+   roadNames: RoadNameStats;
+   /** OSM 真实 footprint 合并网格与地形贴合统计 */
+   footprints: FootprintStats;
+-  lod: TerrainLodStats & { buildingLevel: DemLevel };
++  lod: TerrainLodStats & { building: BuildingLodStats };
+   camera: CameraSnapshot;
+   card: {
+     open: boolean;
+@@ -169,6 +174,9 @@ export interface PerfApi {
+     east: number;
+     north: number;
+   }[];
++  /** 建筑 LOD 开关（?lod=0 对照用），返回切换后的状态 */
++  setBuildingLodEnabled(enabled: boolean): boolean;
++  isBuildingLodEnabled(): boolean;
+ }
+ 
+ declare global {
+diff --git a/src/scene/buildingLod.test.ts b/src/scene/buildingLod.test.ts
+new file mode 100644
+index 0000000..17fe29d
+--- /dev/null
++++ b/src/scene/buildingLod.test.ts
+@@ -0,0 +1,168 @@
++import { describe, expect, it } from 'vitest';
++import {
++  BUILDING_FADE_NEAR_M,
++  BUILDING_LOD,
++  BUILDING_NEAR_EXIT_M,
++  BuildingLod,
++  buildingNearAlpha,
++  buildingTileCol,
++  buildingTileRow,
++  buildingTileSlotAt,
++  createBuildingLodTiles,
++  quantizeBuildingAlpha,
++  resolveBuildingLevel,
++} from './buildingLod';
++
++function cameraAtTile(slot: number, offsetEast = 0, offsetNorth = 0): { east: number; north: number } {
++  const tile = createBuildingLodTiles().find((item) => item.slot === slot);
++  if (!tile) throw new Error(`瓦片 ${slot} 不存在`);
++  return { east: tile.centerEast + offsetEast, north: tile.centerNorth + offsetNorth };
++}
++
++describe('建筑 LOD 瓦片分档', () => {
++  it('500m 瓦片与地形 LOD 对齐：8×8、中心在 ±1750 起步', () => {
++    const tiles = createBuildingLodTiles();
++    expect(tiles).toHaveLength(64);
++    expect(tiles[0]).toMatchObject({ slot: 0, row: 0, col: 0, centerEast: -1750, centerNorth: 1750 });
++    expect(tiles[63]).toMatchObject({ slot: 63, row: 7, col: 7, centerEast: 1750, centerNorth: -1750 });
++    expect(tiles[27]).toMatchObject({ row: 3, col: 3, centerEast: -250, centerNorth: 250 });
++  });
++
++  it('世界坐标 → 瓦片行列，边界越界夹到 0..7', () => {
++    expect(buildingTileCol(-2000)).toBe(0);
++    expect(buildingTileCol(-1500.1)).toBe(0);
++    expect(buildingTileCol(-1500)).toBe(1);
++    expect(buildingTileCol(1999.9)).toBe(7);
++    expect(buildingTileCol(5000)).toBe(7);
++    expect(buildingTileCol(-5000)).toBe(0);
++
++    // 场景 z 朝南：z = -north
++    expect(buildingTileRow(-2000)).toBe(0);
++    expect(buildingTileRow(0)).toBe(4);
++    expect(buildingTileRow(2000)).toBe(7);
++
++    expect(buildingTileSlotAt(-250, -250)).toBe(27);
++    expect(buildingTileSlotAt(2000, 2000)).toBe(63);
++  });
++
++  it('阈值：<500m 进近档、>560m 回远档（12% 滞回）', () => {
++    expect(BUILDING_NEAR_EXIT_M).toBeCloseTo(560, 6);
++    expect(resolveBuildingLevel(499, 'far')).toBe('near');
++    expect(resolveBuildingLevel(500, 'far')).toBe('far');
++    expect(resolveBuildingLevel(559.9, 'far')).toBe('far');
++    expect(resolveBuildingLevel(559.9, 'near')).toBe('near');
++    expect(resolveBuildingLevel(560, 'near')).toBe('near');
++    expect(resolveBuildingLevel(560.1, 'near')).toBe('far');
++    expect(resolveBuildingLevel(Number.NaN, 'near')).toBe('far');
++  });
++
++  it('alpha 边界：410m 全近档、560m 全远档、中点 0.5', () => {
++    expect(BUILDING_FADE_NEAR_M).toBe(410);
++    expect(buildingNearAlpha(300)).toBe(1);
++    expect(buildingNearAlpha(BUILDING_FADE_NEAR_M)).toBe(1);
++    expect(buildingNearAlpha(485)).toBeCloseTo(0.5, 6);
++    expect(buildingNearAlpha(BUILDING_NEAR_EXIT_M)).toBe(0);
++    expect(buildingNearAlpha(900)).toBe(0);
++    expect(buildingNearAlpha(Number.POSITIVE_INFINITY)).toBe(0);
++  });
++
++  it('alpha 量化到 64 档，边界值不丢', () => {
++    expect(quantizeBuildingAlpha(0)).toBe(0);
++    expect(quantizeBuildingAlpha(1)).toBe(1);
++    expect(quantizeBuildingAlpha(0.5)).toBe(0.5);
++    expect(quantizeBuildingAlpha(0.001)).toBe(0);
++    expect(quantizeBuildingAlpha(0.999)).toBe(1);
++  });
++});
++
++describe('建筑 LOD 调度器', () => {
++  const costs = {
++    indexBytes: () => 2000,
++    alphaBytes: () => 100,
++  };
++
++  it('相机所在瓦片进近档、其余远档，alpha 与成员集合一致', () => {
++    const lod = new BuildingLod(createBuildingLodTiles(), costs);
++    const camera = cameraAtTile(27);
++    const tick = lod.tick(camera.east, camera.north, { now: () => 0 });
++
++    expect(tick.membershipChanged).toBe(true);
++    expect(tick.deferred).toBe(0);
++    expect(tick.activeNear).toContain(27);
++    expect(tick.activeNear).not.toContain(0);
++    expect(tick.activeFar).toContain(0);
++    expect(tick.activeFar).not.toContain(27);
++    expect(lod.alphas[27]).toBe(1);
++    expect(lod.alphas[0]).toBe(0);
++    // 500m 处的 4 个相邻瓦片 alpha≈0.4，近 / 远两档同时参与绘制（过渡带互补）
++    expect(tick.activeNear).toHaveLength(5);
++    expect(tick.activeNear).toContain(27);
++    expect(tick.activeFar).toHaveLength(63);
++    const union = new Set([...tick.activeNear, ...tick.activeFar]);
++    expect(union.size).toBe(64);
++    // 切档预算内：估算字节不超过 1.5MB
++    expect(tick.bytes).toBeLessThanOrEqual(BUILDING_LOD.maxBytesPerFrame);
++  });
++
++  it('滞回：近档在 550m 仍是 near，570m 才退出', () => {
++    const lod = new BuildingLod(createBuildingLodTiles(), costs);
++    const near550 = cameraAtTile(27, 550, 0);
++    lod.tick(near550.east, near550.north, { now: () => 0 });
++    expect(lod.alphas[27]).toBeGreaterThan(0);
++    expect(lod.alphas[27]).toBeLessThan(1);
++    // 近档 + 远档同时绘制，保证过渡带不出现空洞
++    expect(lod.getActiveNear()).toContain(27);
++    expect(lod.getActiveFar()).toContain(27);
++
++    const far570 = cameraAtTile(27, 570, 0);
++    lod.tick(far570.east, far570.north, { now: () => 0 });
++    expect(lod.alphas[27]).toBe(0);
++    expect(lod.getActiveNear()).not.toContain(27);
++    expect(lod.getActiveFar()).toContain(27);
++  });
++
++  it('预算极小也至少放行 1 次切换，其余推迟', () => {
++    const lod = new BuildingLod(createBuildingLodTiles(), costs);
++    const camera = cameraAtTile(27);
++    const first = lod.tick(camera.east, camera.north, {
++      now: () => 0,
++      maxBytesPerFrame: 1,
++    });
++    expect(first.toggled).toBe(1);
++    expect(first.deferred).toBeGreaterThan(0);
++    expect(first.membershipChanged).toBe(true);
++
++    // 后续帧继续推进，最终全部收敛（相机所在瓦片 + 4 个 500m 邻瓦片在过渡带内）
++    for (let i = 0; i < 200; i += 1) {
++      lod.tick(camera.east, camera.north, { now: () => 0, maxBytesPerFrame: 1 });
++    }
++    expect(lod.getActiveNear()).toEqual([19, 26, 27, 28, 35]);
++    expect(lod.getActiveFar()).toHaveLength(63);
++  });
++
++  it('关闭 LOD：全部瓦片锁近档、alpha 全 1', () => {
++    const lod = new BuildingLod(createBuildingLodTiles(), costs);
++    lod.setEnabled(false);
++    const camera = cameraAtTile(63);
++    for (let i = 0; i < 100; i += 1) {
++      lod.tick(camera.east, camera.north, { now: () => 0 });
++    }
++    expect(lod.getActiveNear()).toHaveLength(64);
++    expect(lod.getActiveFar()).toHaveLength(0);
++    expect(Array.from(lod.alphas).every((value) => value === 1)).toBe(true);
++    expect(lod.enabled).toBe(false);
++  });
++
++  it('alpha 写入也受每帧预算约束，剩余留到下一帧', () => {
++    const lod = new BuildingLod(createBuildingLodTiles(), {
++      indexBytes: () => 0,
++      alphaBytes: () => 1024 * 1024,
++    });
++    const camera = cameraAtTile(27);
++    const first = lod.tick(camera.east, camera.north, { now: () => 0 });
++    // 每片 alpha 1MB，一帧最多写 1 片
++    expect(first.alphaSlots).toHaveLength(1);
++    const second = lod.tick(camera.east, camera.north, { now: () => 0 });
++    expect(second.alphaSlots.length).toBeGreaterThan(0);
++  });
++});
+diff --git a/src/scene/buildingLod.ts b/src/scene/buildingLod.ts
+new file mode 100644
+index 0000000..1a5dbd5
+--- /dev/null
++++ b/src/scene/buildingLod.ts
+@@ -0,0 +1,412 @@
++import { BUILDING_FLAGS, type BuildingRecord } from '../assets/schema';
++
++/**
++ * 建筑级远近两档 LOD 决策（纯逻辑，不依赖 three，可直接单测）。
++ *
++ * 规则（与需求一一对应）：
++ * - 按 500m 瓦片分档（与地形 LOD 同一套 8×8 网格，原点 -2000m）：
++ *   相机到瓦片中心 < 500m 用近档，> 500×1.12 = 560m 退回远档（12% 滞回）。
++ * - 过渡带 150m（410–560m）：近档 alpha 从 410m 的 1 线性降到 560m 的 0，
++ *   远档取 1-alpha，两层同时绘制、透明度互补，因此任何距离都不会整城跳变。
++ *   alpha 按瓦片写入每个顶点；近档用逐顶点 alpha 控制淡出（只做裁切，见下），
++ *   远档用顶点色 alpha 做真正的交叉淡入。
++ * - 每帧切换量受两条预算约束：索引写入估算 ≤ 1.5MB 或主线程 ≤ 6ms，先到先停；
++ *   每帧至少放行 1 次切换，避免预算过小时永远切不动（饥饿保护）。
++ * - 连续变化的 alpha 与离散的成员切换分开：alpha 每帧按 1/64 量化增量上传，
++ *   也走同一份字节预算，超出预算的部分留到下一帧。
++ */
++
++export const BUILDING_LOD = {
++  /** 瓦片边长，米 */
++  tileSizeMeters: 500,
++  /** 每边瓦片数（4km 数据集 = 8×8） */
++  tilesPerSide: 8,
++  /** 瓦片网格西边界 / 北边界（ENU 米） */
++  originEast: -2000,
++  originNorth: 2000,
++  /** 相机到瓦片中心 ≤ 该距离用近档，米 */
++  nearDistanceMeters: 500,
++  /** 滞回比例：退出近档的距离 = nearDistanceMeters × (1 + hysteresisRatio) */
++  hysteresisRatio: 0.12,
++  /** 交叉淡入的距离带宽度，米 */
++  fadeMeters: 150,
++  /** 每帧索引写入预算，字节 */
++  maxBytesPerFrame: 1.5 * 1024 * 1024,
++  /** 每帧主线程预算，毫秒 */
++  maxMsPerFrame: 6,
++  /** 参与绘制的 alpha 下限，低于该值的档位整片裁掉 */
++  minAlpha: 0.005,
++  /** alpha 量化档数（64 → 过渡带内每档约 2.3m，滚动时看不出台阶） */
++  alphaSteps: 64,
++} as const;
++
++/** 退出近档的距离阈值（560m） */
++export const BUILDING_NEAR_EXIT_M =
++  BUILDING_LOD.nearDistanceMeters * (1 + BUILDING_LOD.hysteresisRatio);
++
++/** 近档开始淡出的距离（410m = 560 - 150） */
++export const BUILDING_FADE_NEAR_M = BUILDING_NEAR_EXIT_M - BUILDING_LOD.fadeMeters;
++
++export type BuildingLevel = 'near' | 'far';
++
++export interface BuildingLodTile {
++  /** row * tilesPerSide + col */
++  slot: number;
++  row: number;
++  col: number;
++  /** 瓦片中心 ENU 东向，米 */
++  centerEast: number;
++  /** 瓦片中心 ENU 北向，米 */
++  centerNorth: number;
++}
++
++function clamp01(value: number): number {
++  if (value <= 0) return 0;
++  if (value >= 1) return 1;
++  return value;
++}
++
++function clampTileIndex(value: number): number {
++  const max = BUILDING_LOD.tilesPerSide - 1;
++  if (value < 0) return 0;
++  if (value > max) return max;
++  return value;
++}
++
++/** 场景 x（东向）→ 瓦片列号，越界夹到 0..7 */
++export function buildingTileCol(x: number): number {
++  if (!Number.isFinite(x)) return 0;
++  return clampTileIndex(
++    Math.floor((x - BUILDING_LOD.originEast) / BUILDING_LOD.tileSizeMeters),
++  );
++}
++
++/** 场景 z（南向）→ 瓦片行号，越界夹到 0..7 */
++export function buildingTileRow(z: number): number {
++  if (!Number.isFinite(z)) return 0;
++  // 行号从北往南：row = floor((originNorth - north) / 500)，north = -z
++  return clampTileIndex(
++    Math.floor((BUILDING_LOD.originNorth + z) / BUILDING_LOD.tileSizeMeters),
++  );
++}
++
++/** 场景 (x, z) → 瓦片槽位（row * 8 + col） */
++export function buildingTileSlotAt(x: number, z: number): number {
++  return buildingTileRow(z) * BUILDING_LOD.tilesPerSide + buildingTileCol(x);
++}
++
++/** 全部 8×8 瓦片（与地形 LOD 完全对齐） */
++export function createBuildingLodTiles(): BuildingLodTile[] {
++  const tiles: BuildingLodTile[] = [];
++  const half = BUILDING_LOD.tileSizeMeters / 2;
++  for (let row = 0; row < BUILDING_LOD.tilesPerSide; row += 1) {
++    for (let col = 0; col < BUILDING_LOD.tilesPerSide; col += 1) {
++      tiles.push({
++        slot: row * BUILDING_LOD.tilesPerSide + col,
++        row,
++        col,
++        centerEast:
++          BUILDING_LOD.originEast + col * BUILDING_LOD.tileSizeMeters + half,
++        centerNorth:
++          BUILDING_LOD.originNorth - row * BUILDING_LOD.tileSizeMeters - half,
++      });
++    }
++  }
++  return tiles;
++}
++
++/**
++ * 带滞回的层级判定。
++ * - 当前是近档：只有距离超过 560m 才退回远档；
++ * - 当前是远档：只有距离小于 500m 才升级到近档。
++ */
++export function resolveBuildingLevel(
++  distance: number,
++  current: BuildingLevel,
++): BuildingLevel {
++  if (!Number.isFinite(distance)) return 'far';
++  if (current === 'near') {
++    return distance > BUILDING_NEAR_EXIT_M ? 'far' : 'near';
++  }
++  return distance < BUILDING_LOD.nearDistanceMeters ? 'near' : 'far';
++}
++
++/** 近档不透明度：≤410m 为 1，≥560m 为 0，中间线性过渡 */
++export function buildingNearAlpha(distance: number): number {
++  if (!Number.isFinite(distance)) return 0;
++  return clamp01((BUILDING_NEAR_EXIT_M - distance) / BUILDING_LOD.fadeMeters);
++}
++
++/** alpha 量化（默认 64 档），让逐帧顶点上传只发生在跨越档位时 */
++export function quantizeBuildingAlpha(
++  alpha: number,
++  steps = BUILDING_LOD.alphaSteps,
++): number {
++  const safeSteps = Math.max(1, Math.round(steps));
++  return Math.round(clamp01(alpha) * safeSteps) / safeSteps;
++}
++
++/**
++ * 按瓦片（先槽位、后记录下标）排序记录下标；地下结构不参与建筑 LOD。
++ * 近 / 远两套几何都按这个顺序生成，索引块才能按瓦片连续切分。
++ */
++export function sortBuildingRecordIds(
++  records: readonly BuildingRecord[],
++): number[] {
++  const ids: number[] = [];
++  records.forEach((record, id) => {
++    if ((record.flags & BUILDING_FLAGS.UNDERGROUND) !== 0) return;
++    ids.push(id);
++  });
++  ids.sort((a, b) => {
++    const ra = records[a];
++    const rb = records[b];
++    const slotDiff = buildingTileSlotAt(ra.x, ra.z) - buildingTileSlotAt(rb.x, rb.z);
++    return slotDiff !== 0 ? slotDiff : a - b;
++  });
++  return ids;
++}
++
++export interface BuildingLodCosts {
++  /** 某瓦片切档需要重写的索引字节（近 + 远，按实际几何估算） */
++  indexBytes?: (slot: number, level: BuildingLevel) => number;
++  /** 某瓦片两层 alpha 写入字节（近档逐顶点 + 远档逐顶点） */
++  alphaBytes?: (slot: number) => number;
++}
++
++export interface BuildingLodTick {
++  enabled: boolean;
++  /** 当前处于近档 / 远档的瓦片数（带滞回，合计 64） */
++  nearTiles: number;
++  farTiles: number;
++  /** 本帧参与绘制的瓦片槽位（升序） */
++  activeNear: readonly number[];
++  activeFar: readonly number[];
++  /** 本帧实际写入 alpha 的瓦片槽位 */
++  alphaSlots: readonly number[];
++  /** 本帧是否发生成员切换（需要重建索引 / 标脏阴影） */
++  membershipChanged: boolean;
++  toggled: number;
++  deferred: number;
++  /** 本帧切档的索引写入估算字节 */
++  bytes: number;
++  /** 本帧 alpha 写入估算字节 */
++  alphaBytes: number;
++  elapsedMs: number;
++}
++
++export interface BuildingLodOptions {
++  now?: () => number;
++  maxBytesPerFrame?: number;
++  maxMsPerFrame?: number;
++}
++
++interface TileState extends BuildingLodTile {
++  level: BuildingLevel;
++  activeNear: boolean;
++  activeFar: boolean;
++  distance: number;
++  targetAlpha: number;
++  appliedAlpha: number;
++}
++
++/**
++ * 带预算的建筑 LOD 调度器：维护每块瓦片的层级、参与绘制的档位与 alpha。
++ * 场景层只负责按 `activeNear/activeFar` 重建索引、按 `alphaSlots` 写顶点 alpha。
++ */
++export class BuildingLod {
++  private readonly states: TileState[];
++  private enabledFlag = true;
++  private readonly indexBytesOf: (slot: number, level: BuildingLevel) => number;
++  private readonly alphaBytesOf: (slot: number) => number;
++  /** 已提交的 alpha（按槽位），供场景读取 */
++  readonly alphas: Float32Array;
++  private activeNearSlots: number[] = [];
++  private activeFarSlots: number[] = [];
++  private readonly alphaSlots: number[] = [];
++  private nearTileCount = 0;
++  private farTileCount = 0;
++
++  constructor(tiles: readonly BuildingLodTile[], costs: BuildingLodCosts = {}) {
++    const slotCount = BUILDING_LOD.tilesPerSide * BUILDING_LOD.tilesPerSide;
++    this.states = new Array<TileState>(slotCount);
++    for (const tile of tiles) {
++      if (tile.slot < 0 || tile.slot >= slotCount) continue;
++      this.states[tile.slot] = {
++        ...tile,
++        level: 'far',
++        // 初始两侧都参与绘制：近档不透明、远档 alpha 0，第一帧不会出现空洞
++        activeNear: true,
++        activeFar: true,
++        distance: Number.POSITIVE_INFINITY,
++        targetAlpha: 0,
++        // 初始按「远档全透明 + 近档全不透明」对齐，避免第一帧出现两套几何同时可见
++        appliedAlpha: 1,
++      };
++    }
++    this.alphas = new Float32Array(slotCount).fill(1);
++    this.indexBytesOf = costs.indexBytes ?? (() => 0);
++    this.alphaBytesOf = costs.alphaBytes ?? (() => 0);
++    this.recountLevels();
++    this.refreshActiveSlots();
++  }
++
++  get enabled(): boolean {
++    return this.enabledFlag;
++  }
++
++  /** 关闭建筑 LOD：全部瓦片锁近档（?lod=0 对照用） */
++  setEnabled(enabled: boolean): void {
++    this.enabledFlag = enabled;
++  }
++
++  getActiveNear(): readonly number[] {
++    return this.activeNearSlots;
++  }
++
++  getActiveFar(): readonly number[] {
++    return this.activeFarSlots;
++  }
++
++  getAlpha(slot: number): number {
++    return this.alphas[slot] ?? 0;
++  }
++
++  /**
++   * 每帧推进：先算目标 alpha / 带滞回的层级，再把成员切换按预算提交，
++   * 最后在剩余预算内写 alpha。每帧至少放行 1 次切换（饥饿保护）。
++   */
++  tick(
++    cameraEast: number,
++    cameraNorth: number,
++    options: BuildingLodOptions = {},
++  ): BuildingLodTick {
++    const now = options.now ?? (() => performance.now());
++    const maxBytes = options.maxBytesPerFrame ?? BUILDING_LOD.maxBytesPerFrame;
++    const maxMs = options.maxMsPerFrame ?? BUILDING_LOD.maxMsPerFrame;
++    const startedAt = now();
++    this.alphaSlots.length = 0;
++
++    interface PendingSwitch {
++      slot: number;
++      near: boolean;
++      far: boolean;
++      distance: number;
++      cost: number;
++    }
++    const pending: PendingSwitch[] = [];
++    const alphaPending: Array<{ slot: number; alpha: number; distance: number; cost: number }> = [];
++
++    for (const state of this.states) {
++      if (!state) continue;
++      const distance = Math.hypot(
++        cameraEast - state.centerEast,
++        cameraNorth - state.centerNorth,
++      );
++      state.distance = distance;
++      state.level = this.enabledFlag
++        ? resolveBuildingLevel(distance, state.level)
++        : 'near';
++      const target = this.enabledFlag ? quantizeBuildingAlpha(buildingNearAlpha(distance)) : 1;
++      state.targetAlpha = target;
++
++      const wantNear = target > BUILDING_LOD.minAlpha;
++      const wantFar = 1 - target > BUILDING_LOD.minAlpha;
++      if (wantNear !== state.activeNear || wantFar !== state.activeFar) {
++        pending.push({
++          slot: state.slot,
++          near: wantNear,
++          far: wantFar,
++          distance,
++          cost: this.indexBytesOf(state.slot, 'near') + this.indexBytesOf(state.slot, 'far'),
++        });
++      }
++
++      if (Math.abs(target - state.appliedAlpha) > 1e-6) {
++        alphaPending.push({
++          slot: state.slot,
++          alpha: target,
++          distance,
++          cost: this.alphaBytesOf(state.slot),
++        });
++      }
++    }
++
++    // 切档：离相机近的优先提交；同瓦片近 / 远两侧一起提交，避免单侧缺档出现空洞
++    pending.sort((a, b) => a.distance - b.distance || a.slot - b.slot);
++    let toggled = 0;
++    let bytes = 0;
++    for (const change of pending) {
++      const elapsed = now() - startedAt;
++      if (toggled > 0 && (bytes + change.cost > maxBytes || elapsed > maxMs)) break;
++      const state = this.states[change.slot];
++      if (!state) continue;
++      state.activeNear = change.near;
++      state.activeFar = change.far;
++      bytes += change.cost;
++      toggled += 1;
++    }
++
++    const membershipChanged = toggled > 0;
++    if (membershipChanged) {
++      this.refreshActiveSlots();
++    }
++
++    // alpha：同样受字节 / 时间预算约束，超出的留到下一帧（量化后不会累积误差）
++    alphaPending.sort((a, b) => a.distance - b.distance || a.slot - b.slot);
++    let alphaBytes = 0;
++    let alphaCount = 0;
++    for (const change of alphaPending) {
++      const elapsed = now() - startedAt;
++      if (alphaCount > 0 && (bytes + alphaBytes + change.cost > maxBytes || elapsed > maxMs)) {
++        break;
++      }
++      const state = this.states[change.slot];
++      if (!state) continue;
++      state.appliedAlpha = change.alpha;
++      this.alphas[change.slot] = change.alpha;
++      this.alphaSlots.push(change.slot);
++      alphaBytes += change.cost;
++      alphaCount += 1;
++    }
++
++    // 层级计数每帧重算：滞回状态只在本帧更新，重算成本可忽略（64 项）
++    this.recountLevels();
++
++    return {
++      enabled: this.enabledFlag,
++      nearTiles: this.nearTileCount,
++      farTiles: this.farTileCount,
++      activeNear: this.activeNearSlots,
++      activeFar: this.activeFarSlots,
++      alphaSlots: this.alphaSlots,
++      membershipChanged,
++      toggled,
++      deferred: pending.length - toggled,
++      bytes,
++      alphaBytes,
++      elapsedMs: now() - startedAt,
++    };
++  }
++
++  /** 清空上一帧的 alpha 槽位列表前先取走引用（调用方在 tick 内同步消费） */
++  private refreshActiveSlots(): void {
++    this.activeNearSlots.length = 0;
++    this.activeFarSlots.length = 0;
++    for (const state of this.states) {
++      if (!state) continue;
++      if (state.activeNear) this.activeNearSlots.push(state.slot);
++      if (state.activeFar) this.activeFarSlots.push(state.slot);
++    }
++  }
++
++  private recountLevels(): void {
++    let near = 0;
++    for (const state of this.states) {
++      if (!state) continue;
++      if (state.level === 'near') near += 1;
++    }
++    this.nearTileCount = near;
++    this.farTileCount = this.states.filter(Boolean).length - near;
++  }
++}
+diff --git a/src/scene/buildingLodMesh.test.ts b/src/scene/buildingLodMesh.test.ts
+new file mode 100644
+index 0000000..ddb175f
+--- /dev/null
++++ b/src/scene/buildingLodMesh.test.ts
+@@ -0,0 +1,83 @@
++import { describe, expect, it } from 'vitest';
++import type { OsmBuildingRange } from './footprints';
++import { buildTileBlocks, packTileBlocks } from './buildingLodMesh';
++
++function entry(
++  buildingId: number,
++  slot: number,
++  vertexStart: number,
++  vertexCount: number,
++  indexStart: number,
++  indexCount: number,
++): OsmBuildingRange & { slot: number } {
++  return { buildingId, slot, vertexStart, vertexCount, indexStart, indexCount };
++}
++
++describe('建筑 LOD 瓦片索引块', () => {
++  it('同瓦片索引零拷贝聚合，逐栋区间保持连续', () => {
++    const entries = [
++      entry(0, 0, 0, 20, 0, 30),
++      entry(1, 0, 20, 20, 30, 30),
++      entry(2, 5, 40, 20, 60, 30),
++    ];
++    const indices = new Uint32Array(90).map((_, index) => index);
++    const ids = new Uint32Array(30).map((_, index) => Math.floor(index / 10));
++
++    const blocks = buildTileBlocks(entries, indices, ids, 64);
++    expect(blocks[0]).toMatchObject({
++      slot: 0,
++      vertexStart: 0,
++      vertexCount: 40,
++      indexStart: 0,
++      indexCount: 60,
++    });
++    expect(blocks[0]?.indices).toHaveLength(60);
++    expect(blocks[0]?.triangleBuildingIds).toHaveLength(20);
++    expect(blocks[5]).toMatchObject({ vertexStart: 40, indexStart: 60, indexCount: 30 });
++    expect(blocks[1]).toBeNull();
++  });
++
++  it('压紧活跃瓦片：索引与三角形映射同步，字节数按 4B/索引统计', () => {
++    const entries = [
++      entry(0, 0, 0, 20, 0, 30),
++      entry(1, 5, 20, 20, 30, 30),
++    ];
++    const indices = new Uint32Array(60).map((_, index) => index);
++    const ids = new Uint32Array(20).map((_, index) => (index < 10 ? 0 : 1));
++    const blocks = buildTileBlocks(entries, indices, ids, 64);
++
++    const targetIndices = new Uint32Array(90);
++    const targetIds = new Uint32Array(30);
++    const packed = packTileBlocks(blocks, [5, 0], targetIndices, targetIds);
++    expect(packed).toEqual({ bytes: 240, triangles: 20, tiles: 2 });
++    expect(Array.from(targetIndices.slice(0, 6))).toEqual([30, 31, 32, 33, 34, 35]);
++    expect(Array.from(targetIds.slice(0, 12))).toEqual([
++      1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0,
++    ]);
++  });
++
++  it('活跃瓦片少于总数时 drawRange 覆盖量随之下降', () => {
++    const entries = [entry(0, 0, 0, 20, 0, 30), entry(1, 5, 20, 20, 30, 30)];
++    const indices = new Uint32Array(60);
++    const ids = new Uint32Array(20);
++    const blocks = buildTileBlocks(entries, indices, ids, 64);
++    const targetIndices = new Uint32Array(60);
++    const targetIds = new Uint32Array(20);
++    expect(packTileBlocks(blocks, [], targetIndices, targetIds)).toEqual({
++      bytes: 0,
++      triangles: 0,
++      tiles: 0,
++    });
++    expect(packTileBlocks(blocks, [0], targetIndices, targetIds)).toEqual({
++      bytes: 120,
++      triangles: 10,
++      tiles: 1,
++    });
++  });
++
++  it('顶点区间不连续时直接报错（防止 alpha 写到别的瓦片）', () => {
++    const entries = [entry(0, 0, 0, 20, 0, 30), entry(1, 0, 40, 20, 30, 30)];
++    const blocks = () => buildTileBlocks(entries, new Uint32Array(60), new Uint32Array(20), 64);
++    expect(blocks).toThrow(/顶点区间不连续/);
++  });
++});
+diff --git a/src/scene/buildingLodMesh.ts b/src/scene/buildingLodMesh.ts
+new file mode 100644
+index 0000000..99da217
+--- /dev/null
++++ b/src/scene/buildingLodMesh.ts
+@@ -0,0 +1,142 @@
++import type { OsmBuildingRange } from './footprints';
++
++/**
++ * 建筑 LOD 的 500m 瓦片索引块（纯数组逻辑，可直接单测）。
++ *
++ * 近 / 远两套合并几何都按瓦片排序生成，因此同一瓦片的顶点区间、索引区间连续。
++ * 切档时只把「参与绘制的瓦片」的索引块顺序拷进一个动态索引缓冲，
++ * 用 drawRange 控制绘制量：不参与绘制的瓦片不产生三角形、也不占 draw call。
++ * 这样既不会按瓦片拆出一堆 mesh（draw call 爆炸），也不会让被隐藏的几何
++ * 继续占满三角形计数。
++ */
++
++export interface BuildingRangeWithSlot extends OsmBuildingRange {
++  /** 500m 瓦片槽位（row * 8 + col） */
++  slot: number;
++}
++
++export interface LodTileBlock {
++  slot: number;
++  /** 顶点区间（同瓦片连续，用于逐顶点 alpha 批量写入） */
++  vertexStart: number;
++  vertexCount: number;
++  indexStart: number;
++  indexCount: number;
++  /** 指向全量索引数组的视图（同瓦片连续时零拷贝） */
++  indices: Uint32Array;
++  /** 与 indices 对齐的三角形 → buildingId 映射（拾取用） */
++  triangleBuildingIds: Uint32Array;
++}
++
++function concatSlices(
++  source: Uint32Array,
++  ranges: readonly { start: number; count: number }[],
++): Uint32Array {
++  let total = 0;
++  for (const range of ranges) total += range.count;
++  const out = new Uint32Array(total);
++  let cursor = 0;
++  for (const range of ranges) {
++    out.set(source.subarray(range.start, range.start + range.count), cursor);
++    cursor += range.count;
++  }
++  return out;
++}
++
++/**
++ * 把逐栋区间按瓦片聚合成索引块。`entries` 必须先按 slot 升序排列
++ * （`sortBuildingRecordIds` 保证了这一点）。
++ */
++export function buildTileBlocks(
++  entries: readonly BuildingRangeWithSlot[],
++  allIndices: Uint32Array,
++  triangleBuildingIds: Uint32Array,
++  slotCount = 64,
++): (LodTileBlock | null)[] {
++  const blocks = new Array<LodTileBlock | null>(slotCount).fill(null);
++  let cursor = 0;
++  while (cursor < entries.length) {
++    const slot = entries[cursor].slot;
++    let end = cursor;
++    while (end < entries.length && entries[end].slot === slot) end += 1;
++    const group = entries.slice(cursor, end);
++    cursor = end;
++
++    const vertexStart = Math.min(...group.map((entry) => entry.vertexStart));
++    const vertexEnd = Math.max(
++      ...group.map((entry) => entry.vertexStart + entry.vertexCount),
++    );
++    const indexStart = Math.min(...group.map((entry) => entry.indexStart));
++    const indexEnd = Math.max(...group.map((entry) => entry.indexStart + entry.indexCount));
++
++    // 同瓦片连续时用 subarray 零拷贝；数据异常导致不连续时退化成拼接
++    const contiguousVertices = group.every(
++      (entry, index) =>
++        index === 0 || entry.vertexStart === group[index - 1].vertexStart + group[index - 1].vertexCount,
++    );
++    const contiguousIndices = group.every(
++      (entry, index) =>
++        index === 0 || entry.indexStart === group[index - 1].indexStart + group[index - 1].indexCount,
++    );
++
++    blocks[slot] = {
++      slot,
++      vertexStart,
++      vertexCount: vertexEnd - vertexStart,
++      indexStart,
++      indexCount: indexEnd - indexStart,
++      indices: contiguousIndices
++        ? allIndices.subarray(indexStart, indexEnd)
++        : concatSlices(
++            allIndices,
++            group.map((entry) => ({ start: entry.indexStart, count: entry.indexCount })),
++          ),
++      triangleBuildingIds: contiguousIndices
++        ? triangleBuildingIds.subarray(indexStart / 3, indexEnd / 3)
++        : concatSlices(
++            triangleBuildingIds,
++            group.map((entry) => ({
++              start: entry.indexStart / 3,
++              count: entry.indexCount / 3,
++            })),
++          ),
++    };
++    // 顶点区间不连续时 alpha 会写到别的瓦片，直接暴露为错误（构建顺序必须按瓦片排好）
++    if (!contiguousVertices) {
++      throw new Error(`瓦片 ${slot} 的顶点区间不连续，建筑几何没有按瓦片排序`);
++    }
++  }
++  return blocks;
++}
++
++export interface PackResult {
++  /** 实际写入的索引字节 */
++  bytes: number;
++  triangles: number;
++  /** 实际写入的瓦片数 */
++  tiles: number;
++}
++
++/**
++ * 把活跃瓦片的索引块压紧到动态索引缓冲，并同步三角形 → buildingId 映射。
++ * 返回实际写入字节数（用于每帧 ≤1.5MB 预算核对）。
++ */
++export function packTileBlocks(
++  blocks: readonly (LodTileBlock | null)[],
++  activeSlots: readonly number[],
++  targetIndices: Uint32Array,
++  targetTriangleIds: Uint32Array,
++): PackResult {
++  let cursor = 0;
++  let tiles = 0;
++  for (const slot of activeSlots) {
++    const block = blocks[slot];
++    if (!block || block.indexCount === 0) continue;
++    if (cursor + block.indices.length > targetIndices.length) break;
++    targetIndices.set(block.indices, cursor);
++    targetTriangleIds.set(block.triangleBuildingIds, cursor / 3);
++    cursor += block.indices.length;
++    tiles += 1;
++  }
++  return { bytes: cursor * 4, triangles: cursor / 3, tiles };
++}
+diff --git a/src/scene/createScene.ts b/src/scene/createScene.ts
+index 2b73b09..f6bc11d 100644
+--- a/src/scene/createScene.ts
++++ b/src/scene/createScene.ts
+@@ -14,6 +14,13 @@ import {
+ import type { TerrainField } from '../assets/terrain';
+ import { resolveDpr, type QualityProfile, type QualityTier } from '../quality/quality';
+ import { applyCameraConstraints, clampHorizontal } from './cameraBounds';
++import {
++  BuildingLod,
++  buildingTileSlotAt,
++  createBuildingLodTiles,
++  sortBuildingRecordIds,
++} from './buildingLod';
++import { buildTileBlocks, packTileBlocks } from './buildingLodMesh';
+ import { clipSegmentToBox } from './clip';
+ import { CloudField } from './clouds';
+ import { createDioramaBase, type DioramaBase } from './dioramaBase';
+@@ -22,9 +29,11 @@ import { DISPLAY_VIEW, displayPose, type DisplayPoseInput } from './displayCamer
+ import { createFacadeMaterials } from './facadeMaterial';
+ import { FLY_DURATION_MS, flightError, flightProgress, flightSample, type FlightPlan } from './flight';
+ import {
++  buildBuildingFarGeometry,
+   buildOsmGeometry,
+   DSM_URBAN_OFFSET_M,
+   fitRectangle,
++  type BuildingFarGeometry,
+   type OsmGeometry,
+ } from './footprints';
+ import { BUILDING_STYLES, DIORAMA, DISPLAY, LIGHTING, PALETTE, WATER_LEVEL_M } from './palette';
+@@ -184,6 +193,61 @@ const EMPTY_FOOTPRINT_STATS: FootprintStats = {
+   dsmOffsetM: DSM_URBAN_OFFSET_M,
+ };
+ 
++/** 建筑 LOD 实时统计（HUD / 冒烟 / 性能报告用） */
++export interface BuildingLodStats {
++  enabled: boolean;
++  /** near = 全部近档；far = 全部远档；mixed = 过渡；off = ?lod=0 */
++  level: 'near' | 'far' | 'mixed' | 'off';
++  nearTiles: number;
++  farTiles: number;
++  /** 本帧实际参与绘制的近 / 远瓦片数 */
++  activeNear: number;
++  activeFar: number;
++  /** 近 / 远合并几何本帧的三角形数（实际提交量） */
++  nearTriangles: number;
++  farTriangles: number;
++  /** 近 / 远合并网格的 draw call（各 1） */
++  nearDrawCalls: number;
++  farDrawCalls: number;
++  /** 本帧可见的程序化 InstancedMesh 批次数（远档全隐藏时为 0） */
++  instancedBatches: number;
++  /** 本帧提交的瓦片切换数与因预算推迟数 */
++  toggled: number;
++  deferred: number;
++  /** tick 估算的索引 / alpha 写入字节 */
++  bytes: number;
++  alphaBytes: number;
++  /** 实际索引缓冲写入字节（应 ≤1.5MB） */
++  rebuildBytes: number;
++  /** LOD 更新耗时（毫秒） */
++  elapsedMs: number;
++  /** 最近一次切档帧的 LOD 更新耗时 / 整帧 render 耗时（毫秒） */
++  lastSwitchMs: number | null;
++  lastSwitchFrameMs: number | null;
++}
++
++const EMPTY_BUILDING_LOD_STATS: BuildingLodStats = {
++  enabled: true,
++  level: 'near',
++  nearTiles: 64,
++  farTiles: 0,
++  activeNear: 0,
++  activeFar: 0,
++  nearTriangles: 0,
++  farTriangles: 0,
++  nearDrawCalls: 0,
++  farDrawCalls: 0,
++  instancedBatches: 0,
++  toggled: 0,
++  deferred: 0,
++  bytes: 0,
++  alphaBytes: 0,
++  rebuildBytes: 0,
++  elapsedMs: 0,
++  lastSwitchMs: null,
++  lastSwitchFrameMs: null,
++};
++
+ export interface SceneBundle {
+   renderer: THREE.WebGLRenderer;
+   scene: THREE.Scene;
+@@ -255,15 +319,13 @@ export interface SceneBundle {
+   dispose(): void;
+   getRenderedBuildingCount(): number;
+   /**
+-   * 建筑 LOD 预留接口（本轮不实现，仅占位）。
+-   *
+-   * 不做建筑 LOD 的原因：当前只有 1800 栋、约 2.1 万三角形，已按 materialId 合批成
+-   * 4 个 InstancedMesh，每帧 4 个 draw call；按距离拆 LOD 的收益不足 0.2ms，
+-   * 远低于维护成本。触发条件（建筑上万栋 / 三角形 > 20 万）出现时，在这里按 chunk
+-   * 拆 InstancedMesh 或换 BatchedMesh，本接口保持不变。
++   * 建筑级远近两档 LOD（500m 瓦片 / 560m 滞回 / 150m alpha 过渡）。
++   * `?lod=0` 通过 setBuildingLodEnabled(false) 关闭，作为近档对照。
+    */
+-  setBuildingLod(level: DemLevel): void;
+-  getBuildingLod(): DemLevel;
++  setBuildingLodEnabled(enabled: boolean): void;
++  isBuildingLodEnabled(): boolean;
++  /** 建筑 LOD 实时统计（瓦片 / 三角形 / draw call / 切换耗时） */
++  getBuildingLodStats(): BuildingLodStats;
+ }
+ 
+ function toPoints(flat: number[]): THREE.Vector2[] {
+@@ -846,9 +908,42 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
+   let currentProfile: QualityProfile | null = null;
+   let highlightEnabled = true;
+   let highlightedBuildingId: number | null = null;
+-  /** OSM 真实 footprint：全部锚点合并成 1 个 Mesh / 1 个 draw call */
++
++  /* ----------------------- OSM 近 / 远两档合并几何 ----------------------- */
++
++  /** OSM 真实 footprint：近档合并成 1 个 Mesh / 1 个 draw call */
+   let osmMesh: THREE.Mesh | null = null;
+   let osmData: OsmGeometry | null = null;
++  /** 近档逐顶点 alpha（aFade），按瓦片批量写入 */
++  let osmFade: Float32Array | null = null;
++  let osmFadeAttr: THREE.BufferAttribute | null = null;
++  let osmIndexAttr: THREE.BufferAttribute | null = null;
++  let osmIndexArray: Uint32Array | null = null;
++  let osmDrawnIds: Uint32Array | null = null;
++  let osmBlocks: ReturnType<typeof buildTileBlocks> = [];
++  let osmTriangles = 0;
++
++  /** 远档简化体块：程序化矩形 + OSM AABB，合并成 1 个 Mesh / 1 个 draw call */
++  let farMesh: THREE.Mesh | null = null;
++  let farData: BuildingFarGeometry | null = null;
++  let farMaterial: THREE.MeshStandardMaterial | null = null;
++  let farColorAttr: THREE.BufferAttribute | null = null;
++  let farIndexAttr: THREE.BufferAttribute | null = null;
++  let farIndexArray: Uint32Array | null = null;
++  let farDrawnIds: Uint32Array | null = null;
++  let farBlocks: ReturnType<typeof buildTileBlocks> = [];
++  let farTriangles = 0;
++
++  let buildingLod: BuildingLod | null = null;
++  let buildingLodEnabled = true;
++  let buildingLodStats: BuildingLodStats = { ...EMPTY_BUILDING_LOD_STATS };
++  /** 每瓦片顶点区间与字节成本（用于 alpha 批量写入 / 每帧预算） */
++  let osmTileVertices: ({ start: number; count: number } | null)[] = [];
++  let farTileVertices: ({ start: number; count: number } | null)[] = [];
++  let tileIndexBytes = new Float64Array(64);
++  let tileAlphaBytes = new Float64Array(64);
++  let lodSwitchedThisFrame = false;
++
+   let osmCount = 0;
+   let footprintStats: FootprintStats = { ...EMPTY_FOOTPRINT_STATS };
+ 
+@@ -858,9 +953,36 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
+       osmMesh.geometry.dispose();
+       osmMesh = null;
+     }
++    if (farMesh) {
++      scene.remove(farMesh);
++      farMesh.geometry.dispose();
++      farMesh = null;
++    }
++    farMaterial?.dispose();
++    farMaterial = null;
+     osmData = null;
++    farData = null;
++    osmFade = null;
++    osmFadeAttr = null;
++    osmIndexAttr = null;
++    osmIndexArray = null;
++    osmDrawnIds = null;
++    osmBlocks = [];
++    farColorAttr = null;
++    farIndexAttr = null;
++    farIndexArray = null;
++    farDrawnIds = null;
++    farBlocks = [];
++    buildingLod = null;
++    osmTileVertices = [];
++    farTileVertices = [];
++    tileIndexBytes = new Float64Array(64);
++    tileAlphaBytes = new Float64Array(64);
++    osmTriangles = 0;
++    farTriangles = 0;
+     osmCount = 0;
+     footprintStats = { ...EMPTY_FOOTPRINT_STATS };
++    buildingLodStats = { ...EMPTY_BUILDING_LOD_STATS, enabled: buildingLodEnabled };
+   }
+ 
+   function disposeBuildings(): void {
+@@ -939,6 +1061,9 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
+       const geometry = boxGeometry.clone();
+       const baseYs = new Float32Array(entries.length);
+       geometry.setAttribute('aBaseY', new THREE.InstancedBufferAttribute(baseYs, 1));
++      // 逐实例 alpha：程序化盒体近 / 远档同尺寸，恒为 1；保留属性供 shader 统一裁切
++      const fades = new Float32Array(entries.length).fill(1);
++      geometry.setAttribute('aFade', new THREE.InstancedBufferAttribute(fades, 1));
+       const mesh = new THREE.InstancedMesh(geometry, buildingMaterials[materialIndex], entries.length);
+       mesh.instanceMatrix.setUsage(THREE.StaticDrawUsage);
+       mesh.castShadow = true;
+@@ -975,29 +1100,73 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
+       if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+       (geometry.getAttribute('aBaseY') as THREE.InstancedBufferAttribute).needsUpdate = true;
+       scene.add(mesh);
+-      buildingGroups.push({ mesh, total: entries.length, ids, baseColors });
++      buildingGroups.push({
++        mesh,
++        total: entries.length,
++        ids,
++        baseColors,
++      });
+     });
+ 
+-    // OSM 锚点：真实多边形 + 裙边合并成 1 个 Mesh，复用立面窗格材质
++    // OSM 锚点 + 程序化盒体：近 / 远两套合并几何，按 500m 瓦片切档
+     if (footprints && footprints.records.length > 0) {
+-      const data = buildOsmGeometry(footprints.records, chunk.records, heightAt);
++      const footprintMap = new Map(
++        footprints.records.map((item) => [item.buildingId, item] as const),
++      );
++      // 按瓦片排序：同瓦片的建筑在顶点 / 索引数组里连续，切档可以整段拷贝
++      const orderedIds = sortBuildingRecordIds(chunk.records);
++      const orderedFootprints = orderedIds.flatMap((id) => {
++        const item = footprintMap.get(id);
++        return item ? [item] : [];
++      });
++
++      /* ------------------------- 近档：真实 footprint ------------------------- */
++      const data = buildOsmGeometry(orderedFootprints, chunk.records, heightAt);
+       const geometry = new THREE.BufferGeometry();
+       geometry.setAttribute('position', new THREE.BufferAttribute(data.positions, 3));
+       geometry.setAttribute('normal', new THREE.BufferAttribute(data.normals, 3));
+       geometry.setAttribute('color', new THREE.BufferAttribute(data.colors, 3));
+       geometry.setAttribute('aBaseY', new THREE.BufferAttribute(data.baseYs, 1));
+-      geometry.setIndex(new THREE.BufferAttribute(data.indices, 1));
++
++      osmFade = new Float32Array(data.positions.length / 3).fill(1);
++      osmFadeAttr = new THREE.BufferAttribute(osmFade, 1);
++      osmFadeAttr.setUsage(THREE.DynamicDrawUsage);
++      geometry.setAttribute('aFade', osmFadeAttr);
++
++      osmIndexArray = new Uint32Array(data.indices.length);
++      osmDrawnIds = new Uint32Array(data.triangleBuildingIds.length);
++      osmIndexAttr = new THREE.BufferAttribute(osmIndexArray, 1);
++      osmIndexAttr.setUsage(THREE.DynamicDrawUsage);
++      geometry.setIndex(osmIndexAttr);
++      geometry.setDrawRange(0, 0);
+       geometry.computeBoundingSphere();
+ 
+-      const mesh = new THREE.Mesh(geometry, buildingMaterials[0]);
+-      mesh.castShadow = true;
+-      mesh.receiveShadow = true;
+-      mesh.matrixAutoUpdate = false;
+-      mesh.name = 'osm-footprints';
+-      scene.add(mesh);
++      osmMesh = new THREE.Mesh(geometry, buildingMaterials[0]);
++      osmMesh.castShadow = true;
++      osmMesh.receiveShadow = true;
++      osmMesh.matrixAutoUpdate = false;
++      osmMesh.name = 'osm-footprints';
++      osmMesh.visible = false;
++      scene.add(osmMesh);
+ 
+-      osmMesh = mesh;
+       osmData = data;
++      osmBlocks = buildTileBlocks(
++        data.entries.map((entry) => ({
++          ...entry,
++          slot: buildingTileSlotAt(
++            chunk.records[entry.buildingId].x,
++            chunk.records[entry.buildingId].z,
++          ),
++        })),
++        data.indices,
++        data.triangleBuildingIds,
++        64,
++      );
++      osmTileVertices = new Array(64).fill(null);
++      for (const block of osmBlocks) {
++        if (block) osmTileVertices[block.slot] = { start: block.vertexStart, count: block.vertexCount };
++      }
++
+       footprintStats = {
+         count: data.stats.buildings,
+         sourceVertices: footprints.vertexCount,
+@@ -1013,6 +1182,79 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
+         maxGapM: data.stats.maxGapM,
+         dsmOffsetM: DSM_URBAN_OFFSET_M,
+       };
++
++      /* --------------------- 远档：AABB 简化体块 --------------------- */
++      // 只简化 OSM footprint：程序化建筑按需求「保留矩形尺寸」，近 / 远同体量，
++      // 仍由 InstancedMesh 绘制（避免远档重复一套盒体、也避免档位裁剪时内容跳变）。
++      const osmOrderedIds = orderedIds.filter((id) => footprintMap.has(id));
++      const far = buildBuildingFarGeometry(chunk.records, footprintMap, heightAt, osmOrderedIds);
++      const farGeo = new THREE.BufferGeometry();
++      farGeo.setAttribute('position', new THREE.BufferAttribute(far.positions, 3));
++      farGeo.setAttribute('normal', new THREE.BufferAttribute(far.normals, 3));
++      farColorAttr = new THREE.BufferAttribute(far.colors, 4);
++      farColorAttr.setUsage(THREE.DynamicDrawUsage);
++      farGeo.setAttribute('color', farColorAttr);
++
++      farIndexArray = new Uint32Array(far.indices.length);
++      farDrawnIds = new Uint32Array(far.triangleBuildingIds.length);
++      farIndexAttr = new THREE.BufferAttribute(farIndexArray, 1);
++      farIndexAttr.setUsage(THREE.DynamicDrawUsage);
++      farGeo.setIndex(farIndexAttr);
++      farGeo.setDrawRange(0, 0);
++      farGeo.computeBoundingSphere();
++
++      farMaterial = new THREE.MeshStandardMaterial({
++        color: 0xffffff,
++        vertexColors: true,
++        transparent: true,
++        // alpha 1 时等价不透明；过渡带里写深度，保证远档体块之间前后遮挡正确
++        depthWrite: true,
++        roughness: 0.88,
++        metalness: 0.03,
++      });
++      farMaterial.name = 'building-far';
++
++      farMesh = new THREE.Mesh(farGeo, farMaterial);
++      farMesh.castShadow = true;
++      farMesh.receiveShadow = true;
++      farMesh.matrixAutoUpdate = false;
++      farMesh.name = 'buildings-far';
++      farMesh.renderOrder = 1;
++      farMesh.visible = false;
++      scene.add(farMesh);
++
++      farData = far;
++      farBlocks = buildTileBlocks(
++        far.entries.map((entry) => ({
++          ...entry,
++          slot: buildingTileSlotAt(
++            chunk.records[entry.buildingId].x,
++            chunk.records[entry.buildingId].z,
++          ),
++        })),
++        far.indices,
++        far.triangleBuildingIds,
++        64,
++      );
++      farTileVertices = new Array(64).fill(null);
++      for (const block of farBlocks) {
++        if (block) farTileVertices[block.slot] = { start: block.vertexStart, count: block.vertexCount };
++      }
++
++      // 每瓦片的切换 / alpha 成本：切档预算与 alpha 预算都按它估算
++      for (let slot = 0; slot < 64; slot += 1) {
++        tileIndexBytes[slot] =
++          (osmBlocks[slot]?.indexCount ?? 0) * 4 + (farBlocks[slot]?.indexCount ?? 0) * 4;
++        tileAlphaBytes[slot] =
++          (osmTileVertices[slot]?.count ?? 0) * 4 + (farTileVertices[slot]?.count ?? 0) * 16;
++      }
++
++      buildingLod = new BuildingLod(createBuildingLodTiles(), {
++        indexBytes: (slot) => tileIndexBytes[slot] ?? 0,
++        alphaBytes: (slot) => tileAlphaBytes[slot] ?? 0,
++      });
++      buildingLod.setEnabled(buildingLodEnabled);
++      updateBuildingLod();
+     }
+ 
+     // 500m 瓦片 AABB 粗筛索引（与地形 LOD 瓦片同尺寸）
+@@ -1033,6 +1275,140 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
+     markShadowDirty();
+   }
+ 
++  /* ------------------------- 建筑 LOD（500m 瓦片） ------------------------- */
++
++  /**
++   * 把活跃瓦片的索引块压紧进动态索引缓冲：只有参与绘制的瓦片占三角形，
++   * 同时同步 faceIndex → buildingId 映射（拾取用）。
++   */
++  function packLayer(
++    blocks: ReturnType<typeof buildTileBlocks>,
++    activeSlots: readonly number[],
++    indexArray: Uint32Array,
++    drawnIds: Uint32Array,
++    geometry: THREE.BufferGeometry,
++    mesh: THREE.Mesh,
++    indexAttr: THREE.BufferAttribute,
++  ): { bytes: number; triangles: number } {
++    const packed = packTileBlocks(blocks, activeSlots, indexArray, drawnIds);
++    indexAttr.clearUpdateRanges();
++    if (packed.bytes > 0) {
++      indexAttr.addUpdateRange(0, packed.bytes / 4);
++      indexAttr.needsUpdate = true;
++    }
++    geometry.setDrawRange(0, packed.bytes / 4);
++    mesh.visible = packed.triangles > 0;
++    return packed;
++  }
++
++  /**
++   * 每帧推进建筑 LOD：带滞回的瓦片层级 + 410–560m 的 alpha 过渡。
++   * 成员切换受 ≤1.5MB / ≤6ms 预算约束；alpha 按瓦片批量写顶点属性。
++   */
++  function updateBuildingLod(): void {
++    const started = performance.now();
++    if (
++      !buildingLod ||
++      !osmMesh ||
++      !farMesh ||
++      !osmIndexArray ||
++      !osmDrawnIds ||
++      !farIndexArray ||
++      !farDrawnIds ||
++      !osmIndexAttr ||
++      !farIndexAttr ||
++      !osmFadeAttr
++    ) {
++      return;
++    }
++
++    const tick = buildingLod.tick(camera.position.x, -camera.position.z);
++    let rebuildBytes = 0;
++    if (tick.membershipChanged) {
++      const near = packLayer(
++        osmBlocks,
++        tick.activeNear,
++        osmIndexArray,
++        osmDrawnIds,
++        osmMesh.geometry,
++        osmMesh,
++        osmIndexAttr,
++      );
++      const far = packLayer(
++        farBlocks,
++        tick.activeFar,
++        farIndexArray,
++        farDrawnIds,
++        farMesh.geometry,
++        farMesh,
++        farIndexAttr,
++      );
++      osmTriangles = near.triangles;
++      farTriangles = far.triangles;
++      rebuildBytes = near.bytes + far.bytes;
++      lodSwitchedThisFrame = true;
++      markShadowDirty();
++    }
++
++    if (tick.alphaSlots.length > 0 && osmFade && farData && farColorAttr) {
++      osmFadeAttr.clearUpdateRanges();
++      farColorAttr.clearUpdateRanges();
++      for (const slot of tick.alphaSlots) {
++        const alpha = buildingLod.alphas[slot];
++        const nearRange = osmTileVertices[slot];
++        if (nearRange && nearRange.count > 0) {
++          osmFade.fill(alpha, nearRange.start, nearRange.start + nearRange.count);
++          osmFadeAttr.addUpdateRange(nearRange.start, nearRange.count);
++        }
++        const farRange = farTileVertices[slot];
++        if (farRange && farRange.count > 0) {
++          const colors = farData.colors;
++          for (let i = farRange.start; i < farRange.start + farRange.count; i += 1) {
++            colors[i * 4 + 3] = 1 - alpha;
++          }
++          farColorAttr.addUpdateRange(farRange.start * 4, farRange.count * 4);
++        }
++      }
++      osmFadeAttr.needsUpdate = true;
++      farColorAttr.needsUpdate = true;
++    }
++
++    // 程序化建筑近 / 远同体量，批次常驻；这里只统计可见批次数（HUD / 报告）
++    const visibleBatches = buildingGroups.filter(
++      (group) => group.mesh.visible && group.mesh.count > 0,
++    ).length;
++
++    const elapsed = performance.now() - started;
++    const previous = buildingLodStats;
++    buildingLodStats = {
++      enabled: buildingLod.enabled,
++      level: !buildingLod.enabled
++        ? 'off'
++        : tick.nearTiles === 64
++          ? 'near'
++          : tick.nearTiles === 0
++            ? 'far'
++            : 'mixed',
++      nearTiles: tick.nearTiles,
++      farTiles: tick.farTiles,
++      activeNear: tick.activeNear.length,
++      activeFar: tick.activeFar.length,
++      nearTriangles: osmTriangles,
++      farTriangles,
++      nearDrawCalls: osmMesh.visible ? 1 : 0,
++      farDrawCalls: farMesh.visible ? 1 : 0,
++      instancedBatches: visibleBatches,
++      toggled: tick.toggled,
++      deferred: tick.deferred,
++      bytes: tick.bytes,
++      alphaBytes: tick.alphaBytes,
++      rebuildBytes,
++      elapsedMs: elapsed,
++      lastSwitchMs: tick.membershipChanged ? elapsed : previous.lastSwitchMs,
++      lastSwitchFrameMs: previous.lastSwitchFrameMs,
++    };
++  }
++
+   /* --------------------------- 拾取 / 高亮 --------------------------- */
+ 
+   const pickRaycaster = new THREE.Raycaster();
+@@ -1070,6 +1446,26 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
+     attribute.needsUpdate = true;
+   }
+ 
++  /** 远档合并网格的高亮：只改该栋对应的 rgba 顶点色，不动 alpha 通道 */
++  function writeFarColor(buildingId: number, boosted: boolean): void {
++    if (!farMesh || !farData) return;
++    const range = farData.vertexRanges.get(buildingId);
++    if (!range) return;
++    const attribute = farMesh.geometry.getAttribute('color') as THREE.BufferAttribute;
++    const array = attribute.array as Float32Array;
++    const base = farData.baseColors;
++    for (let i = range.start; i < range.start + range.count; i += 1) {
++      const offset = i * 4;
++      const color = boosted
++        ? brightenColor({ r: base[offset], g: base[offset + 1], b: base[offset + 2] })
++        : { r: base[offset], g: base[offset + 1], b: base[offset + 2] };
++      array[offset] = color.r;
++      array[offset + 1] = color.g;
++      array[offset + 2] = color.b;
++    }
++    attribute.needsUpdate = true;
++  }
++
+   function applyHighlightColor(buildingId: number | null, boosted: boolean): void {
+     if (buildingId === null) return;
+     const location = instanceLookup.get(buildingId);
+@@ -1080,6 +1476,7 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
+       return;
+     }
+     writeOsmColor(buildingId, boosted);
++    writeFarColor(buildingId, boosted);
+   }
+ 
+   function setHighlight(buildingId: number | null): void {
+@@ -1117,14 +1514,21 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
+ 
+     if (pickCandidates.size > 0) {
+       const meshes: THREE.Object3D[] = buildingGroups
+-        .filter((group) => group.mesh.count > 0)
++        .filter((group) => group.mesh.count > 0 && group.mesh.visible)
+         .map((group) => group.mesh);
+-      if (osmMesh) meshes.push(osmMesh);
++      // 近 / 远档各 1 个合并网格；faceIndex 映射到「当前绘制顺序」的 buildingId
++      if (osmMesh && osmMesh.visible) meshes.push(osmMesh);
++      if (farMesh && farMesh.visible) meshes.push(farMesh);
+       const hits = pickRaycaster.intersectObjects(meshes, false);
+       for (const hit of hits) {
+         if (hit.object === osmMesh) {
+-          const id = osmData?.triangleBuildingIds[hit.faceIndex ?? -1];
+-          // 合并网格的三角形按建筑顺序排列，映射不到时视为未命中
++          const id = osmDrawnIds?.[hit.faceIndex ?? -1];
++          if (id === undefined || !pickCandidates.has(id)) continue;
++          result = id;
++          break;
++        }
++        if (hit.object === farMesh) {
++          const id = farDrawnIds?.[hit.faceIndex ?? -1];
+           if (id === undefined || !pickCandidates.has(id)) continue;
+           result = id;
+           break;
+@@ -1544,13 +1948,14 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
+     };
+   }
+ 
+-  /* ----------------------- 建筑 LOD 预留（本轮不做） ----------------------- */
+-
+-  let buildingLod: DemLevel = 'near';
++  /* ----------------------- 建筑 LOD 开关（?lod=0 对照） ----------------------- */
+ 
+-  function setBuildingLod(level: DemLevel): void {
+-    // 见 SceneBundle.setBuildingLod 的注释：1800 栋 / 2.1 万三角形，暂不拆 LOD
+-    buildingLod = level;
++  function setBuildingLodEnabled(enabled: boolean): void {
++    if (buildingLodEnabled === enabled) return;
++    buildingLodEnabled = enabled;
++    buildingLod?.setEnabled(enabled);
++    buildingLodStats = { ...buildingLodStats, enabled };
++    markShadowDirty();
+   }
+ 
+   function resize(): void {
+@@ -1607,6 +2012,8 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
+   }
+ 
+   function render(): void {
++    const renderStartedAt = performance.now();
++    lodSwitchedThisFrame = false;
+     if (flightPlan) {
+       stepFlight(performance.now());
+     } else {
+@@ -1621,6 +2028,7 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
+           clearance: 40,
+         })
+       : applyCameraConstraints(camera.position, controls.target, heightAt);
++    updateBuildingLod();
+     if (roadNameLayer) {
+       const cameraState = getCameraState();
+       roadNameLayer.update({
+@@ -1636,6 +2044,13 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
+     if (waterMaterial) waterMaterial.uniforms.uTime.value = performance.now() * 0.001;
+     if (displayClouds) displayClouds.update(performance.now() * 0.001, camera);
+     renderer.render(scene, camera);
++
++    if (lodSwitchedThisFrame) {
++      buildingLodStats = {
++        ...buildingLodStats,
++        lastSwitchFrameMs: performance.now() - renderStartedAt,
++      };
++    }
+   }
+ 
+   function dispose(): void {
+@@ -1742,7 +2157,8 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
+     getFootprintStats: () => footprintStats,
+     getRenderedBuildingCount: () =>
+       osmCount + buildingGroups.reduce((sum, group) => sum + group.mesh.count, 0),
+-    setBuildingLod,
+-    getBuildingLod: () => buildingLod,
++    setBuildingLodEnabled,
++    isBuildingLodEnabled: () => buildingLodEnabled,
++    getBuildingLodStats: () => buildingLodStats,
+   };
+ }
+diff --git a/src/scene/facadeMaterial.ts b/src/scene/facadeMaterial.ts
+index 5506397..06a8fe4 100644
+--- a/src/scene/facadeMaterial.ts
++++ b/src/scene/facadeMaterial.ts
+@@ -24,8 +24,10 @@ export interface FacadeMaterials {
+ 
+ const VERTEX_DECL = /* glsl */ `
+ attribute float aBaseY;
++attribute float aFade;
+ varying vec3 vFacadeWorld;
+ varying float vFacadeBaseY;
++varying float vFacadeFade;
+ `;
+ 
+ const VERTEX_BODY = /* glsl */ `
+@@ -35,11 +37,13 @@ const VERTEX_BODY = /* glsl */ `
+   #endif
+   vFacadeWorld = ( modelMatrix * facadeWorld ).xyz;
+   vFacadeBaseY = aBaseY;
++  vFacadeFade = aFade;
+ `;
+ 
+ const FRAGMENT_DECL = /* glsl */ `
+ varying vec3 vFacadeWorld;
+ varying float vFacadeBaseY;
++varying float vFacadeFade;
+ uniform float uFloorHeight;
+ uniform float uWindowWidth;
+ uniform float uPierWidth;
+@@ -71,6 +75,8 @@ uniform float uWindowBrightest;
+ 
+ const FRAGMENT_BODY = /* glsl */ `
+ {
++  // 建筑 LOD：近档瓦片在被远档完全覆盖后整片裁掉（逐顶点 / 逐实例 alpha）
++  if ( vFacadeFade < 0.001 ) discard;
+   // 立面朝向：世界坐标的屏幕导数叉积，屋顶面（|n.y| 接近 1）不画窗
+   vec3 facadeN = normalize( cross( dFdx( vFacadeWorld ), dFdy( vFacadeWorld ) ) );
+   float wallness = 1.0 - smoothstep( 0.35, 0.65, abs( facadeN.y ) );
+@@ -203,7 +209,7 @@ export function createFacadeMaterials(options: {
+       .replace('#include <common>', `#include <common>\n${FRAGMENT_DECL}`)
+       .replace('#include <color_fragment>', `#include <color_fragment>\n${FRAGMENT_BODY}`);
+   };
+-  material.customProgramCacheKey = () => 'facade-v2';
++  material.customProgramCacheKey = () => 'facade-v3';
+ 
+   return { material, uniforms };
+ }
+diff --git a/src/scene/footprints.test.ts b/src/scene/footprints.test.ts
+index 01e2051..3dbbcfc 100644
+--- a/src/scene/footprints.test.ts
++++ b/src/scene/footprints.test.ts
+@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
+ import type { BuildingRecord, FootprintRecord } from '../assets/schema';
+ import {
+   DSM_URBAN_OFFSET_M,
++  buildBuildingFarGeometry,
+   buildOsmGeometry,
+   fitFootprint,
+   fitHeights,
+@@ -210,3 +211,117 @@ describe('OSM 合并几何与 faceIndex 映射', () => {
+     expect(steeper.stats.slopeReliefM).toBeGreaterThan(data.stats.slopeReliefM);
+   });
+ });
++
++describe('建筑远档简化体块（LOD）', () => {
++  /** 平地 100m，DSM 修正 3m → 地面 97m */
++  const flat = () => 100;
++
++  it('OSM footprint 用 AABB、程序化保留矩形：每栋 10 个三角形', () => {
++    const footprints = new Map([[0, footprint(0)]]);
++    const data = buildBuildingFarGeometry(
++      [record(), record({ x: 100 })],
++      footprints,
++      flat,
++      [0, 1],
++    );
++
++    expect(data.stats.osmBuildings).toBe(1);
++    expect(data.stats.proceduralBuildings).toBe(1);
++    expect(data.stats.buildings).toBe(2);
++    expect(data.stats.triangles).toBe(20);
++    expect(data.stats.vertices).toBe(40);
++    expect(data.entries.map((entry) => entry.indexCount)).toEqual([30, 30]);
++    expect(data.indices).toHaveLength(60);
++  });
++
++  it('高度不变：屋顶 = 地面 + 原始高度，基座不高于地面', () => {
++    const data = buildBuildingFarGeometry(
++      [record()],
++      new Map([[0, footprint(0)]]),
++      flat,
++      [0],
++    );
++    const top = Math.max(...Array.from(data.positions).filter((_, index) => index % 3 === 1));
++    const bottom = Math.min(...Array.from(data.positions).filter((_, index) => index % 3 === 1));
++    expect(top).toBeCloseTo(100 - DSM_URBAN_OFFSET_M + 20, 6);
++    expect(bottom).toBeLessThanOrEqual(100 - DSM_URBAN_OFFSET_M);
++  });
++
++  it('OSM AABB 覆盖原 footprint，程序化矩形保持尺寸与旋转', () => {
++    const footprints = new Map([[0, footprint(0)]]);
++    const data = buildBuildingFarGeometry(
++      [record({ rotation: Math.PI / 4 }), record({ x: 100, width: 10, depth: 6, rotation: 0 })],
++      footprints,
++      flat,
++      [0, 1],
++    );
++
++    // 第一栋（OSM）：footprint 是 (0,0)-(10,10)，AABB 世界范围 0..10
++    const first = data.vertexRanges.get(0);
++    expect(first).toBeTruthy();
++    if (!first) return;
++    const xs: number[] = [];
++    const zs: number[] = [];
++    for (let i = first.start; i < first.start + first.count; i += 1) {
++      xs.push(data.positions[i * 3]);
++      zs.push(data.positions[i * 3 + 2]);
++    }
++    expect(Math.min(...xs)).toBeCloseTo(0, 6);
++    expect(Math.max(...xs)).toBeCloseTo(10, 6);
++    expect(Math.min(...zs)).toBeCloseTo(0, 6);
++    expect(Math.max(...zs)).toBeCloseTo(10, 6);
++
++    // 第二栋（程序化）：10 × 6 的矩形，旋转 0 → 范围 95..105 / -3..3
++    const second = data.vertexRanges.get(1);
++    expect(second).toBeTruthy();
++    if (!second) return;
++    const sx: number[] = [];
++    const sz: number[] = [];
++    for (let i = second.start; i < second.start + second.count; i += 1) {
++      sx.push(data.positions[i * 3]);
++      sz.push(data.positions[i * 3 + 2]);
++    }
++    expect(Math.min(...sx)).toBeCloseTo(95, 6);
++    expect(Math.max(...sx)).toBeCloseTo(105, 6);
++    expect(Math.min(...sz)).toBeCloseTo(-3, 6);
++    expect(Math.max(...sz)).toBeCloseTo(3, 6);
++
++    // 旋转 45° 的 AABB 会把 10×10 撑到 ±7.07 —— 程序化保留旋转，不做 AABB 外扩
++    const rotated = buildBuildingFarGeometry(
++      [record({ rotation: Math.PI / 4 })],
++      new Map(),
++      flat,
++      [0],
++    );
++    const rx: number[] = [];
++    for (let i = 0; i < rotated.positions.length; i += 3) rx.push(rotated.positions[i]);
++    expect(Math.max(...rx)).toBeCloseTo(Math.SQRT2 * 5, 6);
++  });
++
++  it('几何确定性：同输入两次生成逐字节一致', () => {
++    const records = [record(), record({ x: 100, rotation: 0.3 })];
++    const footprints = new Map([[0, footprint(0)]]);
++    const a = buildBuildingFarGeometry(records, footprints, flat, [0, 1]);
++    const b = buildBuildingFarGeometry(records, footprints, flat, [0, 1]);
++    expect(Array.from(a.positions)).toEqual(Array.from(b.positions));
++    expect(Array.from(a.normals)).toEqual(Array.from(b.normals));
++    expect(Array.from(a.colors)).toEqual(Array.from(b.colors));
++    expect(Array.from(a.indices)).toEqual(Array.from(b.indices));
++    expect(Array.from(a.triangleBuildingIds)).toEqual(Array.from(b.triangleBuildingIds));
++  });
++
++  it('远档 alpha 初始为 0（由 LOD 逐帧写入），索引区间按建筑连续', () => {
++    const data = buildBuildingFarGeometry(
++      [record(), record({ x: 100 })],
++      new Map([[0, footprint(0)]]),
++      flat,
++      [0, 1],
++    );
++    for (let i = 3; i < data.colors.length; i += 4) expect(data.colors[i]).toBe(0);
++    expect(data.entries[0].indexStart).toBe(0);
++    expect(data.entries[1].indexStart).toBe(data.entries[0].indexCount);
++    expect(data.entries[0].vertexStart + data.entries[0].vertexCount).toBe(
++      data.entries[1].vertexStart,
++    );
++  });
++});
+diff --git a/src/scene/footprints.ts b/src/scene/footprints.ts
+index ae3b95e..ca07c6e 100644
+--- a/src/scene/footprints.ts
++++ b/src/scene/footprints.ts
+@@ -1,4 +1,4 @@
+-import type { BuildingRecord, FootprintRecord } from '../assets/schema';
++import { BUILDING_FLAGS, type BuildingRecord, type FootprintRecord } from '../assets/schema';
+ import { buildingTint } from './buildingStyles';
+ 
+ /**
+@@ -231,6 +231,16 @@ export interface OsmFootprintStats {
+   maxGapM: number;
+ }
+ 
++export interface OsmBuildingRange {
++  buildingId: number;
++  /** 顶点区间（按瓦片排序后同瓦片的建筑连续） */
++  vertexStart: number;
++  vertexCount: number;
++  /** 索引区间（index 数组下标，不是三角形序号） */
++  indexStart: number;
++  indexCount: number;
++}
++
+ export interface OsmGeometry {
+   positions: Float32Array;
+   normals: Float32Array;
+@@ -241,6 +251,8 @@ export interface OsmGeometry {
+   triangleBuildingIds: Uint32Array;
+   /** buildingId → 顶点区间（高亮时改顶点色） */
+   vertexRanges: Map<number, { start: number; count: number }>;
++  /** 逐栋区间（顺序 = 输入 footprint 顺序，按瓦片排序后同瓦片连续） */
++  entries: OsmBuildingRange[];
+   baseColors: Float32Array;
+   stats: OsmFootprintStats;
+ }
+@@ -263,6 +275,7 @@ export function buildOsmGeometry(
+   const indices: number[] = [];
+   const triangleBuildingIds: number[] = [];
+   const vertexRanges = new Map<number, { start: number; count: number }>();
++  const entries: OsmBuildingRange[] = [];
+   let maxReliefM = -1;
+   let slopeBuildingId: number | null = null;
+   let slopeEast = 0;
+@@ -294,6 +307,7 @@ export function buildOsmGeometry(
+ 
+     const [tr, tg, tb] = buildingTint(record);
+     const vertexStart = positions.length / 3;
++    const indexStart = indices.length;
+     const baseY = fit.groundY;
+     const wallBottom = fit.baseY;
+     const topY = fit.topY;
+@@ -360,6 +374,13 @@ export function buildOsmGeometry(
+       start: vertexStart,
+       count: positions.length / 3 - vertexStart,
+     });
++    entries.push({
++      buildingId: footprint.buildingId,
++      vertexStart,
++      vertexCount: positions.length / 3 - vertexStart,
++      indexStart,
++      indexCount: indices.length - indexStart,
++    });
+   }
+ 
+   return {
+@@ -370,6 +391,7 @@ export function buildOsmGeometry(
+     indices: new Uint32Array(indices),
+     triangleBuildingIds: new Uint32Array(triangleBuildingIds),
+     vertexRanges,
++    entries,
+     baseColors: new Float32Array(colors),
+     stats: {
+       buildings: footprints.length,
+@@ -384,3 +406,206 @@ export function buildOsmGeometry(
+     },
+   };
+ }
++
++/* ------------------------------------------------------------------ *
++ * 远档简化体块（建筑 LOD）
++ * ------------------------------------------------------------------ */
++
++export interface BuildingFarStats {
++  /** 参与远档的建筑数（OSM + 程序化） */
++  buildings: number;
++  osmBuildings: number;
++  proceduralBuildings: number;
++  vertices: number;
++  triangles: number;
++  /** 每栋固定 10 个三角形（4 面墙 × 2 + 屋顶 2，不含底面） */
++  trianglesPerBuilding: number;
++}
++
++export interface BuildingFarGeometry {
++  positions: Float32Array;
++  normals: Float32Array;
++  /** rgba：alpha 由建筑 LOD 逐帧写入（近档遮住时远档才淡入） */
++  colors: Float32Array;
++  indices: Uint32Array;
++  triangleBuildingIds: Uint32Array;
++  vertexRanges: Map<number, { start: number; count: number }>;
++  /** 逐栋区间（顺序 = orderedIds，按瓦片排序后同瓦片连续） */
++  entries: OsmBuildingRange[];
++  baseColors: Float32Array;
++  stats: BuildingFarStats;
++}
++
++/** 俯视矩形环（x/z）：面积 > 0 时反转为顺时针，保证屋顶法线 +Y */
++function cwRing(corners: Point2[]): Point2[] {
++  return signedArea2(corners) > 0 ? corners.slice().reverse() : corners;
++}
++
++/**
++ * 远档合并几何（纯函数、确定性）：每栋一个简化体块。
++ *
++ * - OSM footprint：取局部顶点的 AABB 外接矩形（保留占地包围、高度不变），
++ *   地面高度按 AABB 四角 + 中心重新采样，避免坡地上外扩的角悬空；
++ * - 程序化建筑：保留原矩形尺寸与旋转（近档盒体去掉底面）；
++ * - 每栋 4 面墙 × 2 + 屋顶 2 = 10 个三角形，不带底面（埋在地下，看不见）；
++ * - 顶点色 alpha 初始 0，由 LOD 调度器按瓦片逐帧写 0→1。
++ *
++ * 顺序由 `orderedIds` 决定（调用方按 500m 瓦片排序），保证同瓦片的
++ * 顶点 / 索引区间连续，索引块可以按瓦片整段拷贝。
++ */
++export function buildBuildingFarGeometry(
++  records: readonly BuildingRecord[],
++  footprints: ReadonlyMap<number, FootprintRecord>,
++  heightAt: (x: number, z: number) => number,
++  orderedIds?: readonly number[],
++  dsmOffset = DSM_URBAN_OFFSET_M,
++): BuildingFarGeometry {
++  const positions: number[] = [];
++  const normals: number[] = [];
++  const colors: number[] = [];
++  const indices: number[] = [];
++  const triangleBuildingIds: number[] = [];
++  const vertexRanges = new Map<number, { start: number; count: number }>();
++  const entries: OsmBuildingRange[] = [];
++  let osmBuildings = 0;
++  let proceduralBuildings = 0;
++
++  const ids = orderedIds ?? records.map((_, index) => index);
++  for (const id of ids) {
++    const record = records[id];
++    if (!record) continue;
++    if ((record.flags & BUILDING_FLAGS.UNDERGROUND) !== 0) continue;
++
++    const footprint = footprints.get(id);
++    let corners: Point2[];
++    let fit: HeightFit;
++    if (footprint) {
++      let minX = Number.POSITIVE_INFINITY;
++      let maxX = Number.NEGATIVE_INFINITY;
++      let minZ = Number.POSITIVE_INFINITY;
++      let maxZ = Number.NEGATIVE_INFINITY;
++      for (let i = 0; i < footprint.vertices.length; i += 2) {
++        const x = footprint.vertices[i];
++        const z = footprint.vertices[i + 1];
++        if (x < minX) minX = x;
++        if (x > maxX) maxX = x;
++        if (z < minZ) minZ = z;
++        if (z > maxZ) maxZ = z;
++      }
++      if (!Number.isFinite(minX) || !Number.isFinite(minZ)) continue;
++      const cx = record.x + (minX + maxX) / 2;
++      const cz = record.z + (minZ + maxZ) / 2;
++      const halfW = Math.max(0.5, (maxX - minX) / 2);
++      const halfD = Math.max(0.5, (maxZ - minZ) / 2);
++      corners = cwRing([
++        { x: cx - halfW, z: cz - halfD },
++        { x: cx + halfW, z: cz - halfD },
++        { x: cx + halfW, z: cz + halfD },
++        { x: cx - halfW, z: cz + halfD },
++      ]);
++      // AABB 比原 footprint 大，外扩的角可能落在更低的地面上：一起采样，避免悬空
++      const samples = corners.map((point) => heightAt(point.x, point.z) - dsmOffset);
++      samples.push(heightAt(cx, cz) - dsmOffset);
++      fit = fitHeights(samples, record.height);
++      osmBuildings += 1;
++    } else {
++      // 程序化矩形：保留尺寸与旋转（与近档 InstancedMesh 完全同体量）
++      const cos = Math.cos(record.rotation);
++      const sin = Math.sin(record.rotation);
++      const halfW = record.width / 2;
++      const halfD = record.depth / 2;
++      corners = cwRing(
++        [
++          [-halfW, -halfD],
++          [halfW, -halfD],
++          [halfW, halfD],
++          [-halfW, halfD],
++        ].map(([dx, dz]) => ({
++          x: record.x + dx * cos + dz * sin,
++          z: record.z - dx * sin + dz * cos,
++        })),
++      );
++      fit = fitRectangle(record, heightAt, dsmOffset);
++      proceduralBuildings += 1;
++    }
++
++    const [tr, tg, tb] = buildingTint(record);
++    const vertexStart = positions.length / 3;
++    const indexStart = indices.length;
++    const topY = fit.topY;
++
++    const pushVertex = (
++      x: number,
++      y: number,
++      z: number,
++      nx: number,
++      ny: number,
++      nz: number,
++    ): number => {
++      positions.push(x, y, z);
++      normals.push(nx, ny, nz);
++      const t = Math.max(0, Math.min(1, (y - fit.groundY) / Math.max(record.height, 1)));
++      const shade = 0.92 + 0.1 * t;
++      // 顶点色 alpha 先置 0：近档不透明时不叠加远档，由 LOD 按距离写入
++      colors.push(tr * shade, tg * shade, tb * shade, 0);
++      return positions.length / 3 - 1;
++    };
++
++    for (let i = 0; i < corners.length; i += 1) {
++      const a = corners[i];
++      const b = corners[(i + 1) % corners.length];
++      const dx = b.x - a.x;
++      const dz = b.z - a.z;
++      const length = Math.hypot(dx, dz);
++      if (length < 1e-6) continue;
++      const nx = -dz / length;
++      const nz = dx / length;
++      const i0 = pushVertex(a.x, fit.baseY, a.z, nx, 0, nz);
++      const i1 = pushVertex(b.x, fit.baseY, b.z, nx, 0, nz);
++      const i2 = pushVertex(a.x, topY, a.z, nx, 0, nz);
++      const i3 = pushVertex(b.x, topY, b.z, nx, 0, nz);
++      indices.push(i0, i1, i2, i1, i3, i2);
++      triangleBuildingIds.push(id, id);
++    }
++
++    const roofStart = positions.length / 3;
++    for (const corner of corners) {
++      pushVertex(corner.x, topY, corner.z, 0, 1, 0);
++    }
++    indices.push(roofStart, roofStart + 1, roofStart + 2);
++    indices.push(roofStart, roofStart + 2, roofStart + 3);
++    triangleBuildingIds.push(id, id);
++
++    vertexRanges.set(id, {
++      start: vertexStart,
++      count: positions.length / 3 - vertexStart,
++    });
++    entries.push({
++      buildingId: id,
++      vertexStart,
++      vertexCount: positions.length / 3 - vertexStart,
++      indexStart,
++      indexCount: indices.length - indexStart,
++    });
++  }
++
++  const triangleCount = indices.length / 3;
++  return {
++    positions: new Float32Array(positions),
++    normals: new Float32Array(normals),
++    colors: new Float32Array(colors),
++    indices: new Uint32Array(indices),
++    triangleBuildingIds: new Uint32Array(triangleBuildingIds),
++    vertexRanges,
++    entries,
++    baseColors: new Float32Array(colors),
++    stats: {
++      buildings: osmBuildings + proceduralBuildings,
++      osmBuildings,
++      proceduralBuildings,
++      vertices: positions.length / 3,
++      triangles: triangleCount,
++      trianglesPerBuilding: 10,
++    },
++  };
++}
+diff --git a/src/ui/hud.ts b/src/ui/hud.ts
+index b023b78..7e9d934 100644
+--- a/src/ui/hud.ts
++++ b/src/ui/hud.ts
+@@ -125,8 +125,9 @@ const ROWS: readonly MetricRow[] = [
+   },
+   {
+     key: 'lod',
+-    label: '地形 LOD',
+-    format: (s) => `近 ${s.lod.activeNear} / 远 ${s.lod.activeFar}`,
++    label: 'LOD',
++    format: (s) =>
++      `地形 ${s.lod.activeNear}/${s.lod.activeFar} · 建筑 近${s.lod.building.activeNear}/远${s.lod.building.activeFar}`,
+   },
+   {
+     key: 'camera',
+diff --git a/tests/smoke.spec.ts b/tests/smoke.spec.ts
+index 63bed62..250d8f1 100644
+--- a/tests/smoke.spec.ts
++++ b/tests/smoke.spec.ts
+@@ -1224,3 +1224,174 @@ test('M2 展示模式：两城进出、切城保持、云 / 标签 / 相机恢
+ 
+   expect(consoleErrors).toEqual([]);
+ });
++
++test('M2 建筑 LOD：两城缩放切档、预算与过渡、展示模式远档', async ({ page }) => {
++  const consoleErrors: string[] = [];
++  page.on('console', (message) => {
++    if (message.type() === 'error') consoleErrors.push(message.text());
++  });
++  page.on('pageerror', (error) => consoleErrors.push(`pageerror: ${error.message}`));
++
++  await page.goto('/?quality=high');
++  await page.waitForFunction(() => window.__PERF_API__?.ready === true, undefined, {
++    timeout: 120000,
++  });
++  await page.waitForTimeout(1000);
++
++  const initial = await page.evaluate(() => window.__PERF_API__!.getReport());
++  console.log('[smoke] 建筑 LOD 初始', initial.lod.building, {
++    drawCalls: initial.drawCalls,
++    footprints: initial.footprints.triangles,
++  });
++  expect(initial.lod.building.enabled).toBe(true);
++  expect(initial.lod.building.activeNear).toBeGreaterThan(0);
++  expect(initial.lod.building.activeFar).toBeGreaterThan(0);
++  expect(initial.lod.building.nearTriangles).toBeGreaterThan(0);
++  expect(initial.lod.building.farTriangles).toBeGreaterThan(0);
++  expect(initial.lod.building.rebuildBytes).toBeLessThanOrEqual(1.5 * 1024 * 1024);
++  expect(initial.drawCalls).toBeLessThanOrEqual(30);
++
++  // 远档全览：OSM 全量 AABB（1000 三角形）明显少于近档 footprint（1789）
++  await page.evaluate(() => window.__PERF_API__!.setView(0, 0, 3000));
++  await page.waitForFunction(
++    () => window.__PERF_API__!.getReport().lod.building.activeFar >= 60,
++    undefined,
++    { timeout: 30000 },
++  );
++  await page.waitForTimeout(600);
++  const farZh = await page.evaluate(() => window.__PERF_API__!.getReport());
++  console.log('[smoke] 株洲远档', farZh.lod.building, {
++    drawCalls: farZh.drawCalls,
++    triangles: farZh.triangles,
++  });
++  expect(farZh.lod.building.level).toMatch(/far|mixed/);
++  expect(farZh.lod.building.farTriangles).toBeGreaterThan(0);
++  expect(farZh.lod.building.farTriangles).toBeLessThan(farZh.footprints.triangles);
++  expect(farZh.footprints.triangles).toBe(1789);
++  expect(farZh.drawCalls).toBeLessThanOrEqual(30);
++  await page.screenshot({ path: resolve(OUT_DIR, 'm0-lod-zhuzhou-far.png') });
++
++  // 同一视角关闭建筑 LOD（近档对照）：全部近档、远档网格不参与绘制
++  expect(await page.evaluate(() => window.__PERF_API__!.setBuildingLodEnabled(false))).toBe(false);
++  await page.waitForFunction(
++    () =>
++      window.__PERF_API__!.getReport().lod.building.activeNear === 64 &&
++      window.__PERF_API__!.getReport().lod.building.activeFar === 0,
++    undefined,
++    { timeout: 30000 },
++  );
++  const noLodZh = await page.evaluate(() => window.__PERF_API__!.getReport());
++  console.log('[smoke] 株洲关闭 LOD', noLodZh.lod.building, { drawCalls: noLodZh.drawCalls });
++  expect(noLodZh.lod.building.level).toBe('off');
++  expect(noLodZh.lod.building.farDrawCalls).toBe(0);
++  expect(noLodZh.lod.building.nearTriangles).toBe(noLodZh.footprints.triangles);
++  expect(noLodZh.drawCalls).toBeLessThanOrEqual(30);
++  await page.screenshot({ path: resolve(OUT_DIR, 'm0-lod-zhuzhou-far-nolod.png') });
++
++  // 恢复 LOD + 近档特写 + 连续缩放：切档帧 ≤33.3ms、单帧索引写入 ≤1.5MB
++  await page.evaluate(() => window.__PERF_API__!.setBuildingLodEnabled(true));
++  await page.evaluate(() => window.__PERF_API__!.setView(0, 0, 240));
++  await page.waitForTimeout(1200);
++  const nearZh = await page.evaluate(() => window.__PERF_API__!.getReport());
++  expect(nearZh.lod.building.activeNear).toBeGreaterThan(0);
++  expect(nearZh.lod.building.nearTriangles).toBeGreaterThan(0);
++  await page.screenshot({ path: resolve(OUT_DIR, 'm0-lod-zhuzhou-near.png') });
++
++  const sweep = await page.evaluate(async () => {
++    const api = window.__PERF_API__!;
++    const canvas = document.getElementById('scene-canvas')!;
++    let maxSwitch = 0;
++    let maxBytes = 0;
++    for (let i = 0; i < 10; i += 1) {
++      canvas.dispatchEvent(
++        new WheelEvent('wheel', {
++          deltaY: i < 5 ? -360 : 360,
++          bubbles: true,
++          cancelable: true,
++        }),
++      );
++      await new Promise((resolve) => requestAnimationFrame(resolve));
++      const building = api.getReport().lod.building;
++      if (building.lastSwitchFrameMs !== null) maxSwitch = Math.max(maxSwitch, building.lastSwitchFrameMs);
++      maxBytes = Math.max(maxBytes, building.rebuildBytes);
++    }
++    return { maxSwitch, maxBytes };
++  });
++  console.log('[smoke] 株洲连续缩放切档', sweep);
++  expect(sweep.maxSwitch).toBeLessThanOrEqual(33.3);
++  expect(sweep.maxBytes).toBeLessThanOrEqual(1.5 * 1024 * 1024);
++
++  // 切长沙：远档 OSM 三角形显著低于近档（53870 vs 103895）
++  const switchMs = await page.evaluate(() => window.__PERF_API__!.setCity('changsha'));
++  expect(switchMs).toBeLessThanOrEqual(1000);
++  await page.waitForFunction(
++    () =>
++      window.__PERF_API__!.getReport().city.id === 'changsha' &&
++      window.__PERF_API__!.getReport().footprints.count === 5387,
++    undefined,
++    { timeout: 60000 },
++  );
++  await page.evaluate(() => window.__PERF_API__!.setView(0, 0, 3000));
++  await page.waitForFunction(
++    () => window.__PERF_API__!.getReport().lod.building.activeFar >= 60,
++    undefined,
++    { timeout: 30000 },
++  );
++  await page.waitForTimeout(900);
++  const farCs = await page.evaluate(() => window.__PERF_API__!.getReport());
++  console.log('[smoke] 长沙远档', farCs.lod.building, {
++    drawCalls: farCs.drawCalls,
++    footprints: farCs.footprints.triangles,
++  });
++  expect(farCs.lod.building.farTriangles).toBeGreaterThan(0);
++  expect(farCs.lod.building.farTriangles).toBeLessThan(farCs.footprints.triangles * 0.6);
++  expect(farCs.drawCalls).toBeLessThanOrEqual(30);
++  await page.screenshot({ path: resolve(OUT_DIR, 'm0-lod-changsha-far.png') });
++
++  // 展示模式：整城远档 + draw call ≤30，退出后恢复
++  const displayState = await page.evaluate(() => window.__PERF_API__!.setDisplayMode(true));
++  expect(displayState).toBe(true);
++  await page.waitForTimeout(1200);
++  const display = await page.evaluate(() => window.__PERF_API__!.getReport());
++  console.log('[smoke] 展示模式远档', display.lod.building, { drawCalls: display.drawCalls });
++  expect(display.display.active).toBe(true);
++  // 展示模式机位在城外，绝大多数瓦片走远档；贴近机位的个别瓦片按距离正常分档
++  expect(display.lod.building.activeFar).toBeGreaterThanOrEqual(60);
++  expect(display.lod.building.farTriangles).toBeGreaterThan(0);
++  expect(display.drawCalls).toBeLessThanOrEqual(30);
++  await page.screenshot({ path: resolve(OUT_DIR, 'm0-lod-display-changsha.png') });
++  await page.evaluate(() => window.__PERF_API__!.setDisplayMode(false));
++  await page.waitForTimeout(600);
++  const exited = await page.evaluate(() => window.__PERF_API__!.getReport());
++  expect(exited.display.active).toBe(false);
++  expect(exited.lod.building.enabled).toBe(true);
++
++  expect(consoleErrors).toEqual([]);
++});
++
++test('M2 建筑 LOD 关闭对照：?lod=0 全部近档', async ({ page }) => {
++  const consoleErrors: string[] = [];
++  page.on('console', (message) => {
++    if (message.type() === 'error') consoleErrors.push(message.text());
++  });
++  page.on('pageerror', (error) => consoleErrors.push(`pageerror: ${error.message}`));
++
++  await page.goto('/?quality=high&lod=0');
++  await page.waitForFunction(() => window.__PERF_API__?.ready === true, undefined, {
++    timeout: 120000,
++  });
++  await page.waitForFunction(
++    () => window.__PERF_API__!.getReport().lod.building.activeNear === 64,
++    undefined,
++    { timeout: 30000 },
++  );
++  const report = await page.evaluate(() => window.__PERF_API__!.getReport());
++  console.log('[smoke] ?lod=0', report.lod.building);
++  expect(await page.evaluate(() => window.__PERF_API__!.isBuildingLodEnabled())).toBe(false);
++  expect(report.lod.building.level).toBe('off');
++  expect(report.lod.building.activeFar).toBe(0);
++  expect(report.lod.building.farDrawCalls).toBe(0);
++  expect(report.lod.building.nearTriangles).toBe(report.footprints.triangles);
++  expect(report.drawCalls).toBeLessThanOrEqual(30);
++  expect(consoleErrors).toEqual([]);
++});

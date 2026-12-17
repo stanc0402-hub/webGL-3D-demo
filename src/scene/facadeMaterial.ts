@@ -24,8 +24,10 @@ export interface FacadeMaterials {
 
 const VERTEX_DECL = /* glsl */ `
 attribute float aBaseY;
+attribute float aFade;
 varying vec3 vFacadeWorld;
 varying float vFacadeBaseY;
+varying float vFacadeFade;
 `;
 
 const VERTEX_BODY = /* glsl */ `
@@ -35,11 +37,13 @@ const VERTEX_BODY = /* glsl */ `
   #endif
   vFacadeWorld = ( modelMatrix * facadeWorld ).xyz;
   vFacadeBaseY = aBaseY;
+  vFacadeFade = aFade;
 `;
 
 const FRAGMENT_DECL = /* glsl */ `
 varying vec3 vFacadeWorld;
 varying float vFacadeBaseY;
+varying float vFacadeFade;
 uniform float uFloorHeight;
 uniform float uWindowWidth;
 uniform float uPierWidth;
@@ -71,6 +75,8 @@ uniform float uWindowBrightest;
 
 const FRAGMENT_BODY = /* glsl */ `
 {
+  // 建筑 LOD：近档瓦片在被远档完全覆盖后整片裁掉（逐顶点 / 逐实例 alpha）
+  if ( vFacadeFade < 0.001 ) discard;
   // 立面朝向：世界坐标的屏幕导数叉积，屋顶面（|n.y| 接近 1）不画窗
   vec3 facadeN = normalize( cross( dFdx( vFacadeWorld ), dFdy( vFacadeWorld ) ) );
   float wallness = 1.0 - smoothstep( 0.35, 0.65, abs( facadeN.y ) );
@@ -203,7 +209,7 @@ export function createFacadeMaterials(options: {
       .replace('#include <common>', `#include <common>\n${FRAGMENT_DECL}`)
       .replace('#include <color_fragment>', `#include <color_fragment>\n${FRAGMENT_BODY}`);
   };
-  material.customProgramCacheKey = () => 'facade-v2';
+  material.customProgramCacheKey = () => 'facade-v3';
 
   return { material, uniforms };
 }
