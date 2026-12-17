@@ -1,0 +1,2824 @@
+{
+  "base": "https://stanc0402-hub.github.io/webGL-3D-demo/",
+  "steps": {
+    "zhuzhouDisplay": {
+      "url": "https://stanc0402-hub.github.io/webGL-3D-demo/?view=display&city=zhuzhou&quality=high",
+      "on": {
+        "ready": true,
+        "tier": "high",
+        "dpr": 1,
+        "drawCalls": 21,
+        "triangles": 61623,
+        "city": {
+          "id": "zhuzhou",
+          "nameZh": "株洲",
+          "lastSwitchMs": null,
+          "buildings": 1800,
+          "bytes": 356420,
+          "edgeMeters": 4000,
+          "poiCount": 13
+        },
+        "ao": {
+          "enabled": true,
+          "available": true,
+          "strength": 0.8,
+          "buildings": 1800,
+          "gridSize": 256,
+          "bytes": 67368,
+          "applied": true
+        },
+        "camera": {
+          "x": -4484.200740549827,
+          "y": 7480.418137766861,
+          "z": 7766.863513970289,
+          "targetX": 0,
+          "targetY": -594.7668267020102,
+          "targetZ": 0,
+          "distance": 12068.174565218,
+          "pixelsPerMeter": 0.161512756788057,
+          "clamped": false,
+          "raisedFromTerrain": false
+        },
+        "display": {
+          "active": true,
+          "clouds": 10,
+          "contactShadow": true,
+          "fov": 26,
+          "distance": 12068.174565218,
+          "minDistance": 9171.81266956568,
+          "maxDistance": 14964.53646087032,
+          "roadTriangles": 5600,
+          "labels": {
+            "total": 14,
+            "visible": 13,
+            "landmark": 1,
+            "park": 9,
+            "bridge": 2,
+            "plaza": 0,
+            "water": 1
+          },
+          "lastSwitchMs": 11
+        },
+        "labels": {
+          "layer": "far",
+          "cap": 32,
+          "total": 16,
+          "visible": 1,
+          "enabled": false,
+          "landmark": 1,
+          "park": 0,
+          "bridge": 0,
+          "road": 0,
+          "district": 0
+        },
+        "lod": {
+          "nearTiles": 0,
+          "farTiles": 64,
+          "activeNear": 0,
+          "activeFar": 64,
+          "switched": 0,
+          "deferred": 0,
+          "bytes": 0,
+          "elapsedMs": 0.10000000009313226,
+          "alphaTiles": 0,
+          "building": {
+            "enabled": true,
+            "level": "far",
+            "nearTiles": 0,
+            "farTiles": 64,
+            "activeNear": 0,
+            "activeFar": 64,
+            "nearTriangles": 0,
+            "farTriangles": 1000,
+            "nearDrawCalls": 0,
+            "farDrawCalls": 1,
+            "instancedBatches": 5,
+            "toggled": 0,
+            "deferred": 0,
+            "bytes": 0,
+            "alphaBytes": 0,
+            "rebuildBytes": 0,
+            "elapsedMs": 0,
+            "lastSwitchMs": 0.20000000018626451,
+            "lastSwitchFrameMs": 5399.600000000093
+          }
+        },
+        "displayMode": true,
+        "aoEnabled": true,
+        "buildingLodEnabled": true,
+        "hudVisible": true,
+        "hudMetrics": "FPS 平均24帧时间 P5083.3 ms帧时间 P9599.9 ms帧时间 Max99.9 ms>100ms 卡顿帧0Draw call21 / 30三角形61.6k / 500k预算判定全部通过首屏可交互31558.2 ms采样窗口0s / 60sDPR1阴影贴图2048²标签可见1 / 32标签层级far · 地标1 园0 桥0 片0贴地路名1 次 draw · 单屏 0/55 · 图集 233KB拾取耗时—选中建筑—飞到 POI—LOD地形 0/64 · 建筑 近0/远64相机 XZ0, 0开卡耗时—建筑实例1800资产体积348 KB / 1024 KB图层道路 360 / 公园 10DEM 分辨率33×33",
+        "displayUiHidden": false,
+        "displayLabelCount": 14
+      },
+      "responses": [
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/manifest.json",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r0_c0_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/footprints.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r0_c1_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r0_c2_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/buildings.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r0_c3_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r0_c4_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r3_c2_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r1_c7_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r4_c3_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r4_c1_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r3_c6_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r3_c3_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r2_c6_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r3_c0_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r3_c5_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r0_c7_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r4_c2_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r0_c6_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r1_c6_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r3_c7_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r2_c5_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r3_c1_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r2_c4_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r3_c4_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r2_c0_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r2_c7_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r4_c4_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r1_c4_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r1_c5_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r2_c1_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r0_c5_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r1_c0_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r1_c3_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r1_c2_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r2_c2_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r2_c3_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r4_c0_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r1_c1_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r6_c1_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r5_c7_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r5_c3_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r5_c2_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r5_c1_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r5_c6_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r5_c4_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r5_c5_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r5_c0_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r4_c6_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r4_c7_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r6_c0_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r6_c3_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r6_c2_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r4_c5_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r3_c4_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r2_c7_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r3_c6_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r6_c4_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r0_c7_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r3_c7_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r2_c0_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r3_c3_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r4_c1_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r3_c2_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r1_c6_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r2_c5_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r2_c4_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r0_c5_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r1_c7_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r0_c3_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r1_c3_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r0_c2_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r2_c2_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r1_c5_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r6_c7_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r1_c4_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r1_c1_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r6_c6_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r3_c1_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r0_c6_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r4_c0_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r1_c0_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r2_c3_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r7_c5_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r3_c5_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r7_c1_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r3_c0_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r7_c3_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r0_c4_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r2_c6_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r7_c4_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r0_c0_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r7_c6_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r1_c2_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r7_c0_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r7_c2_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r0_c1_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r2_c1_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r7_c7_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r6_c5_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r4_c2_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r4_c3_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r4_c4_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r4_c5_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r5_c4_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r5_c5_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r5_c7_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r6_c0_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r5_c6_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r6_c2_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r6_c4_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r6_c3_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r6_c5_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r6_c6_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r7_c0_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r7_c1_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r6_c7_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/parks.json",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r7_c5_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r7_c6_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/roads.json",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/water.json",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r4_c7_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r4_c6_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r5_c0_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r5_c2_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r5_c1_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r5_c3_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r6_c1_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r7_c2_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r7_c3_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r7_c4_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r7_c7_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/ao.bin",
+          "status": 200
+        }
+      ],
+      "off": {
+        "ready": true,
+        "tier": "high",
+        "dpr": 1,
+        "drawCalls": 21,
+        "triangles": 61623,
+        "city": {
+          "id": "zhuzhou",
+          "nameZh": "株洲",
+          "lastSwitchMs": null,
+          "buildings": 1800,
+          "bytes": 356420,
+          "edgeMeters": 4000,
+          "poiCount": 13
+        },
+        "ao": {
+          "enabled": false,
+          "available": true,
+          "strength": 0,
+          "buildings": 1800,
+          "gridSize": 256,
+          "bytes": 67368,
+          "applied": true
+        },
+        "camera": {
+          "x": -4484.200740549827,
+          "y": 7480.418137766861,
+          "z": 7766.863513970289,
+          "targetX": 0,
+          "targetY": -594.7668267020102,
+          "targetZ": 0,
+          "distance": 12068.174565218,
+          "pixelsPerMeter": 0.161512756788057,
+          "clamped": false,
+          "raisedFromTerrain": false
+        },
+        "display": {
+          "active": true,
+          "clouds": 10,
+          "contactShadow": true,
+          "fov": 26,
+          "distance": 12068.174565218,
+          "minDistance": 9171.81266956568,
+          "maxDistance": 14964.53646087032,
+          "roadTriangles": 5600,
+          "labels": {
+            "total": 14,
+            "visible": 13,
+            "landmark": 1,
+            "park": 9,
+            "bridge": 2,
+            "plaza": 0,
+            "water": 1
+          },
+          "lastSwitchMs": 11
+        },
+        "labels": {
+          "layer": "far",
+          "cap": 32,
+          "total": 16,
+          "visible": 1,
+          "enabled": false,
+          "landmark": 1,
+          "park": 0,
+          "bridge": 0,
+          "road": 0,
+          "district": 0
+        },
+        "lod": {
+          "nearTiles": 0,
+          "farTiles": 64,
+          "activeNear": 0,
+          "activeFar": 64,
+          "switched": 0,
+          "deferred": 0,
+          "bytes": 0,
+          "elapsedMs": 0,
+          "alphaTiles": 0,
+          "building": {
+            "enabled": true,
+            "level": "far",
+            "nearTiles": 0,
+            "farTiles": 64,
+            "activeNear": 0,
+            "activeFar": 64,
+            "nearTriangles": 0,
+            "farTriangles": 1000,
+            "nearDrawCalls": 0,
+            "farDrawCalls": 1,
+            "instancedBatches": 5,
+            "toggled": 0,
+            "deferred": 0,
+            "bytes": 0,
+            "alphaBytes": 0,
+            "rebuildBytes": 0,
+            "elapsedMs": 0,
+            "lastSwitchMs": 0.20000000018626451,
+            "lastSwitchFrameMs": 5399.600000000093
+          }
+        },
+        "displayMode": true,
+        "aoEnabled": false,
+        "buildingLodEnabled": true,
+        "hudVisible": true,
+        "hudMetrics": "FPS 平均1.3帧时间 P50633.4 ms帧时间 P952216.7 ms帧时间 Max2216.7 ms>100ms 卡顿帧6Draw call21 / 30三角形61.6k / 500k预算判定全部通过首屏可交互31558.2 ms采样窗口6s / 60sDPR1阴影贴图2048²标签可见1 / 32标签层级far · 地标1 园0 桥0 片0贴地路名1 次 draw · 单屏 0/55 · 图集 233KB拾取耗时—选中建筑—飞到 POI—LOD地形 0/64 · 建筑 近0/远64相机 XZ0, 0开卡耗时—建筑实例1800资产体积348 KB / 1024 KB图层道路 360 / 公园 10DEM 分辨率33×33",
+        "displayUiHidden": false,
+        "displayLabelCount": 14
+      }
+    },
+    "zhuzhouUrlAo0": {
+      "url": "https://stanc0402-hub.github.io/webGL-3D-demo/?view=display&city=zhuzhou&quality=high&ao=0",
+      "snap": {
+        "ready": true,
+        "tier": "high",
+        "dpr": 1,
+        "drawCalls": 21,
+        "triangles": 61623,
+        "city": {
+          "id": "zhuzhou",
+          "nameZh": "株洲",
+          "lastSwitchMs": null,
+          "buildings": 1800,
+          "bytes": 356420,
+          "edgeMeters": 4000,
+          "poiCount": 13
+        },
+        "ao": {
+          "enabled": false,
+          "available": true,
+          "strength": 0,
+          "buildings": 1800,
+          "gridSize": 256,
+          "bytes": 67368,
+          "applied": true
+        },
+        "camera": {
+          "x": -4484.200740549827,
+          "y": 7480.418137766861,
+          "z": 7766.863513970289,
+          "targetX": 0,
+          "targetY": -594.7668267020102,
+          "targetZ": 0,
+          "distance": 12068.174565218,
+          "pixelsPerMeter": 0.161512756788057,
+          "clamped": false,
+          "raisedFromTerrain": false
+        },
+        "display": {
+          "active": true,
+          "clouds": 10,
+          "contactShadow": true,
+          "fov": 26,
+          "distance": 12068.174565218,
+          "minDistance": 9171.81266956568,
+          "maxDistance": 14964.53646087032,
+          "roadTriangles": 5600,
+          "labels": {
+            "total": 14,
+            "visible": 13,
+            "landmark": 1,
+            "park": 9,
+            "bridge": 2,
+            "plaza": 0,
+            "water": 1
+          },
+          "lastSwitchMs": 14
+        },
+        "labels": {
+          "layer": "far",
+          "cap": 32,
+          "total": 16,
+          "visible": 1,
+          "enabled": false,
+          "landmark": 1,
+          "park": 0,
+          "bridge": 0,
+          "road": 0,
+          "district": 0
+        },
+        "lod": {
+          "nearTiles": 0,
+          "farTiles": 64,
+          "activeNear": 0,
+          "activeFar": 64,
+          "switched": 0,
+          "deferred": 0,
+          "bytes": 0,
+          "elapsedMs": 0,
+          "alphaTiles": 0,
+          "building": {
+            "enabled": true,
+            "level": "far",
+            "nearTiles": 0,
+            "farTiles": 64,
+            "activeNear": 0,
+            "activeFar": 64,
+            "nearTriangles": 0,
+            "farTriangles": 1000,
+            "nearDrawCalls": 0,
+            "farDrawCalls": 1,
+            "instancedBatches": 5,
+            "toggled": 0,
+            "deferred": 0,
+            "bytes": 0,
+            "alphaBytes": 0,
+            "rebuildBytes": 0,
+            "elapsedMs": 0.09999999962747097,
+            "lastSwitchMs": 0.20000000018626451,
+            "lastSwitchFrameMs": 45389.89999999991
+          }
+        },
+        "displayMode": true,
+        "aoEnabled": false,
+        "buildingLodEnabled": true,
+        "hudVisible": true,
+        "hudMetrics": "FPS 平均2.7帧时间 P50683.4 ms帧时间 P95733.3 ms帧时间 Max733.3 ms>100ms 卡顿帧2Draw call21 / 30三角形61.6k / 500k预算判定全部通过首屏可交互110216.6 ms采样窗口1s / 60sDPR1阴影贴图2048²标签可见1 / 32标签层级far · 地标1 园0 桥0 片0贴地路名1 次 draw · 单屏 0/55 · 图集 233KB拾取耗时—选中建筑—飞到 POI—LOD地形 0/64 · 建筑 近0/远64相机 XZ0, 0开卡耗时—建筑实例1800资产体积348 KB / 1024 KB图层道路 360 / 公园 10DEM 分辨率33×33",
+        "displayUiHidden": false,
+        "displayLabelCount": 14
+      }
+    },
+    "changshaDisplay": {
+      "url": "https://stanc0402-hub.github.io/webGL-3D-demo/?view=display&city=changsha&quality=high",
+      "on": {
+        "ready": true,
+        "tier": "high",
+        "dpr": 1,
+        "drawCalls": 20,
+        "triangles": 110839,
+        "city": {
+          "id": "changsha",
+          "nameZh": "长沙",
+          "lastSwitchMs": null,
+          "buildings": 5564,
+          "bytes": 1009689,
+          "edgeMeters": 4000,
+          "poiCount": 14
+        },
+        "ao": {
+          "enabled": true,
+          "available": true,
+          "strength": 0.8,
+          "buildings": 5564,
+          "gridSize": 256,
+          "bytes": 71132,
+          "applied": true
+        },
+        "camera": {
+          "x": -4489.95990443558,
+          "y": 7497.118501196007,
+          "z": 7776.838678429529,
+          "targetX": 0,
+          "targetY": -588.4376121818771,
+          "targetZ": 0,
+          "distance": 12083.674004057673,
+          "pixelsPerMeter": 0.16130558824851982,
+          "clamped": false,
+          "raisedFromTerrain": false
+        },
+        "display": {
+          "active": true,
+          "clouds": 10,
+          "contactShadow": true,
+          "fov": 26,
+          "distance": 12083.674004057673,
+          "minDistance": 9183.59224308383,
+          "maxDistance": 14983.755765031516,
+          "roadTriangles": 19276,
+          "labels": {
+            "total": 14,
+            "visible": 13,
+            "landmark": 5,
+            "park": 0,
+            "bridge": 3,
+            "plaza": 2,
+            "water": 3
+          },
+          "lastSwitchMs": 16
+        },
+        "labels": {
+          "layer": "far",
+          "cap": 32,
+          "total": 17,
+          "visible": 7,
+          "enabled": false,
+          "landmark": 7,
+          "park": 0,
+          "bridge": 0,
+          "road": 0,
+          "district": 0
+        },
+        "lod": {
+          "nearTiles": 0,
+          "farTiles": 64,
+          "activeNear": 0,
+          "activeFar": 64,
+          "switched": 0,
+          "deferred": 0,
+          "bytes": 0,
+          "elapsedMs": 0,
+          "alphaTiles": 0,
+          "building": {
+            "enabled": true,
+            "level": "far",
+            "nearTiles": 0,
+            "farTiles": 64,
+            "activeNear": 0,
+            "activeFar": 64,
+            "nearTriangles": 0,
+            "farTriangles": 53870,
+            "nearDrawCalls": 0,
+            "farDrawCalls": 1,
+            "instancedBatches": 4,
+            "toggled": 0,
+            "deferred": 0,
+            "bytes": 0,
+            "alphaBytes": 0,
+            "rebuildBytes": 0,
+            "elapsedMs": 0.10000000009313226,
+            "lastSwitchMs": 1.099999999627471,
+            "lastSwitchFrameMs": 3.8999999999068677
+          }
+        },
+        "displayMode": true,
+        "aoEnabled": true,
+        "buildingLodEnabled": true,
+        "hudVisible": true,
+        "hudMetrics": "FPS 平均2.7帧时间 P50733.3 ms帧时间 P95749.9 ms帧时间 Max749.9 ms>100ms 卡顿帧2Draw call20 / 30三角形110.8k / 500k预算判定全部通过首屏可交互100552.2 ms采样窗口1s / 60sDPR1阴影贴图2048²标签可见7 / 32标签层级far · 地标7 园0 桥0 片0贴地路名1 次 draw · 单屏 0/70 · 图集 280KB拾取耗时—选中建筑—飞到 POI—LOD地形 0/64 · 建筑 近0/远64相机 XZ0, 0开卡耗时—建筑实例5564资产体积986 KB / 1024 KB图层道路 1751 / 公园 10DEM 分辨率33×33",
+        "displayUiHidden": false,
+        "displayLabelCount": 14
+      },
+      "responses": [
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/manifest.json",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/buildings.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r0_c1_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r2_c4_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r0_c3_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r5_c7_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r4_c7_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r6_c0_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r4_c2_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r5_c4_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r5_c2_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r2_c5_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r4_c5_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r4_c3_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r2_c3_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r5_c0_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r4_c0_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r0_c6_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r2_c7_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r4_c4_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r0_c0_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r1_c0_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r3_c7_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r1_c2_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r5_c5_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r4_c1_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r1_c3_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r1_c6_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r2_c1_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r5_c1_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r3_c5_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r0_c5_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r5_c3_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r0_c4_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r1_c1_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r5_c6_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r2_c2_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r3_c3_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r2_c6_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r3_c6_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r2_c0_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r3_c2_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r1_c4_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r4_c6_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r3_c4_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r3_c1_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/footprints.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r7_c5_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r6_c3_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r7_c4_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r7_c3_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r6_c7_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r3_c0_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r6_c1_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r6_c2_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r7_c6_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r6_c4_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r6_c5_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r7_c2_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r6_c6_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r1_c5_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r7_c1_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r0_c4_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r1_c7_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r1_c7_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r1_c3_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r0_c1_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r0_c0_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r0_c5_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r0_c2_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r1_c1_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r1_c5_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r7_c7_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r0_c2_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r0_c7_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r0_c6_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r1_c6_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r1_c0_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r1_c2_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r0_c7_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r7_c0_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r0_c3_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r1_c4_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r4_c0_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r2_c2_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r3_c1_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r3_c6_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r2_c6_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r3_c3_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r3_c0_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r4_c1_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r3_c5_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r2_c1_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r2_c4_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r2_c5_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r3_c2_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r3_c7_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r2_c0_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r3_c4_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r2_c7_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r2_c3_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r4_c2_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r4_c3_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r4_c5_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r4_c4_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r4_c7_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r5_c1_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r5_c0_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r5_c4_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r6_c7_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r7_c5_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r6_c4_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r7_c0_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r7_c1_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r7_c7_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r7_c4_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r5_c6_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r5_c3_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r7_c2_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r6_c5_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r6_c0_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/parks.json",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r5_c7_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/water.json",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r6_c2_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r5_c5_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r7_c3_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r5_c2_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r6_c3_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/pois.json",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r6_c6_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r6_c1_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r4_c6_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/dem/terrain_r7_c6_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/roads.json",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/changsha/ao.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/manifest.json",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/buildings.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/footprints.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r1_c4_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r1_c5_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r1_c2_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r1_c1_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r0_c0_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r0_c7_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r0_c1_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r0_c5_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r1_c0_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r1_c3_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r0_c3_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r0_c4_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r0_c2_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r0_c6_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r3_c3_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r2_c7_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r2_c2_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r1_c6_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r2_c1_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r2_c3_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r3_c2_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r3_c1_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r3_c0_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r2_c6_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r1_c7_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r2_c5_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r2_c0_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r2_c4_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r3_c4_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r0_c0_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r1_c1_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r7_c7_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r0_c1_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r0_c3_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r0_c5_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r4_c7_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r6_c0_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r3_c7_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r5_c5_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r3_c6_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r5_c2_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r4_c2_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r5_c4_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r6_c1_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r0_c4_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r1_c0_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r7_c4_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r7_c5_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r0_c7_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r5_c7_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r6_c2_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r7_c0_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r0_c6_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r3_c5_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r6_c3_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r0_c2_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r6_c7_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r7_c1_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r7_c6_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r4_c5_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r7_c2_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r4_c6_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r5_c1_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r5_c6_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r4_c1_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r4_c3_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r4_c4_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r5_c0_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r4_c0_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r6_c6_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r6_c4_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r7_c3_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r6_c5_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r5_c3_near.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r2_c7_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r1_c3_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r1_c7_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r2_c5_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r2_c6_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r2_c4_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r2_c0_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r2_c1_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r3_c0_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r1_c4_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r1_c2_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r1_c6_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r2_c2_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r1_c5_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r2_c3_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r5_c4_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r5_c3_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r5_c1_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r4_c3_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r4_c4_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r4_c1_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r3_c2_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r4_c0_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r5_c0_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r6_c1_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r4_c5_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r4_c2_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r3_c1_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r3_c3_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r3_c5_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r4_c7_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r3_c7_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r5_c5_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r3_c6_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r3_c4_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r7_c3_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r6_c7_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r7_c0_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r6_c6_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r7_c4_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r7_c1_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r6_c3_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r7_c2_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r6_c2_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r6_c5_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r6_c4_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/water.json",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/parks.json",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r4_c6_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/roads.json",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r7_c6_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r7_c5_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r5_c2_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r7_c7_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r5_c6_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r5_c7_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/dem/terrain_r6_c0_far.bin",
+          "status": 200
+        },
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/ao.bin",
+          "status": 200
+        }
+      ],
+      "off": {
+        "ready": true,
+        "tier": "high",
+        "dpr": 1,
+        "drawCalls": 20,
+        "triangles": 110839,
+        "city": {
+          "id": "changsha",
+          "nameZh": "长沙",
+          "lastSwitchMs": null,
+          "buildings": 5564,
+          "bytes": 1009689,
+          "edgeMeters": 4000,
+          "poiCount": 14
+        },
+        "ao": {
+          "enabled": false,
+          "available": true,
+          "strength": 0,
+          "buildings": 5564,
+          "gridSize": 256,
+          "bytes": 71132,
+          "applied": true
+        },
+        "camera": {
+          "x": -4489.95990443558,
+          "y": 7497.118501196007,
+          "z": 7776.838678429529,
+          "targetX": 0,
+          "targetY": -588.4376121818771,
+          "targetZ": 0,
+          "distance": 12083.674004057673,
+          "pixelsPerMeter": 0.16130558824851982,
+          "clamped": false,
+          "raisedFromTerrain": false
+        },
+        "display": {
+          "active": true,
+          "clouds": 10,
+          "contactShadow": true,
+          "fov": 26,
+          "distance": 12083.674004057673,
+          "minDistance": 9183.59224308383,
+          "maxDistance": 14983.755765031516,
+          "roadTriangles": 19276,
+          "labels": {
+            "total": 14,
+            "visible": 13,
+            "landmark": 5,
+            "park": 0,
+            "bridge": 3,
+            "plaza": 2,
+            "water": 3
+          },
+          "lastSwitchMs": 16
+        },
+        "labels": {
+          "layer": "far",
+          "cap": 32,
+          "total": 17,
+          "visible": 7,
+          "enabled": false,
+          "landmark": 7,
+          "park": 0,
+          "bridge": 0,
+          "road": 0,
+          "district": 0
+        },
+        "lod": {
+          "nearTiles": 0,
+          "farTiles": 64,
+          "activeNear": 0,
+          "activeFar": 64,
+          "switched": 0,
+          "deferred": 0,
+          "bytes": 0,
+          "elapsedMs": 0,
+          "alphaTiles": 0,
+          "building": {
+            "enabled": true,
+            "level": "far",
+            "nearTiles": 0,
+            "farTiles": 64,
+            "activeNear": 0,
+            "activeFar": 64,
+            "nearTriangles": 0,
+            "farTriangles": 53870,
+            "nearDrawCalls": 0,
+            "farDrawCalls": 1,
+            "instancedBatches": 4,
+            "toggled": 0,
+            "deferred": 0,
+            "bytes": 0,
+            "alphaBytes": 0,
+            "rebuildBytes": 0,
+            "elapsedMs": 0,
+            "lastSwitchMs": 1.099999999627471,
+            "lastSwitchFrameMs": 3.8999999999068677
+          }
+        },
+        "displayMode": true,
+        "aoEnabled": false,
+        "buildingLodEnabled": true,
+        "hudVisible": true,
+        "hudMetrics": "FPS 平均0.8帧时间 P501333.3 ms帧时间 P953466.5 ms帧时间 Max3466.5 ms>100ms 卡顿帧6Draw call20 / 30三角形110.8k / 500k预算判定全部通过首屏可交互100552.2 ms采样窗口9s / 60sDPR1阴影贴图2048²标签可见7 / 32标签层级far · 地标7 园0 桥0 片0贴地路名1 次 draw · 单屏 0/70 · 图集 280KB拾取耗时—选中建筑—飞到 POI—LOD地形 0/64 · 建筑 近0/远64相机 XZ0, 0开卡耗时—建筑实例5564资产体积986 KB / 1024 KB图层道路 1751 / 公园 10DEM 分辨率33×33",
+        "displayUiHidden": false,
+        "displayLabelCount": 14
+      }
+    },
+    "displaySwitch": {
+      "switchMs": 15917,
+      "afterSwitch": {
+        "ready": true,
+        "tier": "high",
+        "dpr": 1,
+        "drawCalls": 21,
+        "triangles": 61623,
+        "city": {
+          "id": "zhuzhou",
+          "nameZh": "株洲",
+          "lastSwitchMs": 15917,
+          "buildings": 1800,
+          "bytes": 356420,
+          "edgeMeters": 4000,
+          "poiCount": 13
+        },
+        "ao": {
+          "enabled": true,
+          "available": true,
+          "strength": 0.8,
+          "buildings": 1800,
+          "gridSize": 256,
+          "bytes": 67368,
+          "applied": true
+        },
+        "camera": {
+          "x": -4484.200740549827,
+          "y": 7480.418137766861,
+          "z": 7766.863513970289,
+          "targetX": 0,
+          "targetY": -594.7668267020102,
+          "targetZ": 0,
+          "distance": 12068.174565218,
+          "pixelsPerMeter": 0.161512756788057,
+          "clamped": false,
+          "raisedFromTerrain": false
+        },
+        "display": {
+          "active": true,
+          "clouds": 10,
+          "contactShadow": true,
+          "fov": 26,
+          "distance": 12068.174565218,
+          "minDistance": 9171.81266956568,
+          "maxDistance": 14964.53646087032,
+          "roadTriangles": 5600,
+          "labels": {
+            "total": 14,
+            "visible": 13,
+            "landmark": 1,
+            "park": 9,
+            "bridge": 2,
+            "plaza": 0,
+            "water": 1
+          },
+          "lastSwitchMs": 16
+        },
+        "labels": {
+          "layer": "far",
+          "cap": 32,
+          "total": 16,
+          "visible": 1,
+          "enabled": false,
+          "landmark": 1,
+          "park": 0,
+          "bridge": 0,
+          "road": 0,
+          "district": 0
+        },
+        "lod": {
+          "nearTiles": 0,
+          "farTiles": 64,
+          "activeNear": 0,
+          "activeFar": 64,
+          "switched": 0,
+          "deferred": 0,
+          "bytes": 393216,
+          "elapsedMs": 1.6000000000931323,
+          "alphaTiles": 64,
+          "building": {
+            "enabled": true,
+            "level": "far",
+            "nearTiles": 0,
+            "farTiles": 64,
+            "activeNear": 0,
+            "activeFar": 64,
+            "nearTriangles": 0,
+            "farTriangles": 1000,
+            "nearDrawCalls": 0,
+            "farDrawCalls": 1,
+            "instancedBatches": 5,
+            "toggled": 0,
+            "deferred": 0,
+            "bytes": 0,
+            "alphaBytes": 0,
+            "rebuildBytes": 0,
+            "elapsedMs": 0,
+            "lastSwitchMs": 0.20000000018626451,
+            "lastSwitchFrameMs": null
+          }
+        },
+        "displayMode": true,
+        "aoEnabled": true,
+        "buildingLodEnabled": true,
+        "hudVisible": true,
+        "hudMetrics": "FPS 平均0.8帧时间 P501333.3 ms帧时间 P952066.6 ms帧时间 Max3466.5 ms>100ms 卡顿帧21Draw call21 / 30三角形61.6k / 500k预算判定全部通过首屏可交互100552.2 ms采样窗口29s / 60sDPR1阴影贴图2048²标签可见1 / 32标签层级far · 地标1 园0 桥0 片0贴地路名1 次 draw · 单屏 0/55 · 图集 233KB拾取耗时—选中建筑—飞到 POI—LOD地形 0/64 · 建筑 近0/远64相机 XZ0, 0开卡耗时—建筑实例1800资产体积348 KB / 1024 KB图层道路 360 / 公园 10DEM 分辨率33×33",
+        "displayUiHidden": false,
+        "displayLabelCount": 14
+      }
+    },
+    "displayExit": {
+      "ready": true,
+      "tier": "high",
+      "dpr": 1,
+      "drawCalls": 25,
+      "triangles": 80827,
+      "city": {
+        "id": "zhuzhou",
+        "nameZh": "株洲",
+        "lastSwitchMs": 15917,
+        "buildings": 1800,
+        "bytes": 356420,
+        "edgeMeters": 4000,
+        "poiCount": 13
+      },
+      "ao": {
+        "enabled": true,
+        "available": true,
+        "strength": 0,
+        "buildings": 1800,
+        "gridSize": 256,
+        "bytes": 67368,
+        "applied": true
+      },
+      "camera": {
+        "x": 620,
+        "y": 515,
+        "z": 760.0000000000002,
+        "targetX": 0,
+        "targetY": 55,
+        "targetZ": 0,
+        "distance": 1083.3282051160675,
+        "pixelsPerMeter": 0.7979501992606282,
+        "clamped": false,
+        "raisedFromTerrain": false
+      },
+      "display": {
+        "active": false,
+        "clouds": 0,
+        "contactShadow": false,
+        "fov": 55,
+        "distance": 0,
+        "minDistance": 60,
+        "maxDistance": 3200,
+        "roadTriangles": 0,
+        "labels": {
+          "total": 14,
+          "visible": 13,
+          "landmark": 1,
+          "park": 9,
+          "bridge": 2,
+          "plaza": 0,
+          "water": 1
+        },
+        "lastSwitchMs": 4
+      },
+      "labels": {
+        "layer": "near",
+        "cap": 32,
+        "total": 16,
+        "visible": 10,
+        "enabled": true,
+        "landmark": 1,
+        "park": 7,
+        "bridge": 1,
+        "road": 0,
+        "district": 1
+      },
+      "lod": {
+        "nearTiles": 2,
+        "farTiles": 62,
+        "activeNear": 2,
+        "activeFar": 62,
+        "switched": 2,
+        "deferred": 0,
+        "bytes": 430080,
+        "elapsedMs": 0.6000000000931323,
+        "alphaTiles": 64,
+        "building": {
+          "enabled": true,
+          "level": "mixed",
+          "nearTiles": 2,
+          "farTiles": 62,
+          "activeNear": 4,
+          "activeFar": 62,
+          "nearTriangles": 198,
+          "farTriangles": 990,
+          "nearDrawCalls": 1,
+          "farDrawCalls": 1,
+          "instancedBatches": 5,
+          "toggled": 4,
+          "deferred": 0,
+          "bytes": 8352,
+          "alphaBytes": 6568,
+          "rebuildBytes": 14256,
+          "elapsedMs": 0.20000000018626451,
+          "lastSwitchMs": 0.20000000018626451,
+          "lastSwitchFrameMs": 25216.399999999907
+        }
+      },
+      "displayMode": false,
+      "aoEnabled": true,
+      "buildingLodEnabled": true,
+      "hudVisible": true,
+      "hudMetrics": "FPS 平均0.6帧时间 P501333.3 ms帧时间 P953466.5 ms帧时间 Max16749.3 ms>100ms 卡顿帧27Draw call21 / 30三角形61.6k / 500k预算判定全部通过首屏可交互100552.2 ms采样窗口52s / 60sDPR1阴影贴图2048²标签可见1 / 32标签层级far · 地标1 园0 桥0 片0贴地路名1 次 draw · 单屏 0/55 · 图集 233KB拾取耗时—选中建筑—飞到 POI—LOD地形 0/64 · 建筑 近0/远64相机 XZ0, 0开卡耗时—建筑实例1800资产体积348 KB / 1024 KB图层道路 360 / 公园 10DEM 分辨率33×33",
+      "displayUiHidden": true,
+      "displayLabelCount": 14
+    },
+    "standard": {
+      "url": "https://stanc0402-hub.github.io/webGL-3D-demo/?quality=high",
+      "snap": {
+        "ready": true,
+        "tier": "high",
+        "dpr": 1,
+        "drawCalls": 18,
+        "triangles": 59239,
+        "city": {
+          "id": "zhuzhou",
+          "nameZh": "株洲",
+          "lastSwitchMs": null,
+          "buildings": 1800,
+          "bytes": 356420,
+          "edgeMeters": 4000,
+          "poiCount": 13
+        },
+        "ao": {
+          "enabled": true,
+          "available": true,
+          "strength": 0,
+          "buildings": 1800,
+          "gridSize": 256,
+          "bytes": 67368,
+          "applied": true
+        },
+        "camera": {
+          "x": 620,
+          "y": 515,
+          "z": 760.0000000000002,
+          "targetX": 0,
+          "targetY": 55,
+          "targetZ": 0,
+          "distance": 1083.3282051160675,
+          "pixelsPerMeter": 0.7979501992606282,
+          "clamped": false,
+          "raisedFromTerrain": false
+        },
+        "display": {
+          "active": false,
+          "clouds": 0,
+          "contactShadow": false,
+          "fov": 55,
+          "distance": 0,
+          "minDistance": 60,
+          "maxDistance": 3200,
+          "roadTriangles": 0,
+          "labels": {
+            "total": 14,
+            "visible": 0,
+            "landmark": 0,
+            "park": 0,
+            "bridge": 0,
+            "plaza": 0,
+            "water": 0
+          },
+          "lastSwitchMs": null
+        },
+        "labels": {
+          "layer": "near",
+          "cap": 32,
+          "total": 16,
+          "visible": 10,
+          "enabled": true,
+          "landmark": 1,
+          "park": 7,
+          "bridge": 1,
+          "road": 0,
+          "district": 1
+        },
+        "lod": {
+          "nearTiles": 2,
+          "farTiles": 62,
+          "activeNear": 2,
+          "activeFar": 62,
+          "switched": 0,
+          "deferred": 0,
+          "bytes": 0,
+          "elapsedMs": 0.10000000009313226,
+          "alphaTiles": 0,
+          "building": {
+            "enabled": true,
+            "level": "mixed",
+            "nearTiles": 2,
+            "farTiles": 62,
+            "activeNear": 4,
+            "activeFar": 62,
+            "nearTriangles": 198,
+            "farTriangles": 990,
+            "nearDrawCalls": 1,
+            "farDrawCalls": 1,
+            "instancedBatches": 5,
+            "toggled": 0,
+            "deferred": 0,
+            "bytes": 0,
+            "alphaBytes": 0,
+            "rebuildBytes": 0,
+            "elapsedMs": 0.10000000009313226,
+            "lastSwitchMs": 0.8999999999068677,
+            "lastSwitchFrameMs": null
+          }
+        },
+        "displayMode": false,
+        "aoEnabled": true,
+        "buildingLodEnabled": true,
+        "hudVisible": true,
+        "hudMetrics": "FPS 平均2.4帧时间 P50700 ms帧时间 P95849.9 ms帧时间 Max849.9 ms>100ms 卡顿帧2Draw call18 / 30三角形59.2k / 500k预算判定全部通过首屏可交互100170.5 ms采样窗口1s / 60sDPR1阴影贴图2048²标签可见10 / 32标签层级near · 地标1 园7 桥1 片1贴地路名1 次 draw · 单屏 26/55 · 图集 233KB拾取耗时—选中建筑—飞到 POI—LOD地形 2/62 · 建筑 近4/远62相机 XZ0, 0开卡耗时—建筑实例1800资产体积348 KB / 1024 KB图层道路 360 / 公园 10DEM 分辨率33×33",
+        "displayUiHidden": true,
+        "displayLabelCount": 14
+      }
+    },
+    "lod0": {
+      "url": "https://stanc0402-hub.github.io/webGL-3D-demo/?quality=high&lod=0",
+      "snap": {
+        "ready": true,
+        "tier": "high",
+        "dpr": 1,
+        "drawCalls": 17,
+        "triangles": 59840,
+        "city": {
+          "id": "zhuzhou",
+          "nameZh": "株洲",
+          "lastSwitchMs": null,
+          "buildings": 1800,
+          "bytes": 356420,
+          "edgeMeters": 4000,
+          "poiCount": 13
+        },
+        "ao": {
+          "enabled": true,
+          "available": true,
+          "strength": 0,
+          "buildings": 1800,
+          "gridSize": 256,
+          "bytes": 67368,
+          "applied": true
+        },
+        "camera": {
+          "x": 620,
+          "y": 515,
+          "z": 760.0000000000002,
+          "targetX": 0,
+          "targetY": 55,
+          "targetZ": 0,
+          "distance": 1083.3282051160675,
+          "pixelsPerMeter": 0.7979501992606282,
+          "clamped": false,
+          "raisedFromTerrain": false
+        },
+        "display": {
+          "active": false,
+          "clouds": 0,
+          "contactShadow": false,
+          "fov": 55,
+          "distance": 0,
+          "minDistance": 60,
+          "maxDistance": 3200,
+          "roadTriangles": 0,
+          "labels": {
+            "total": 14,
+            "visible": 0,
+            "landmark": 0,
+            "park": 0,
+            "bridge": 0,
+            "plaza": 0,
+            "water": 0
+          },
+          "lastSwitchMs": null
+        },
+        "labels": {
+          "layer": "near",
+          "cap": 32,
+          "total": 16,
+          "visible": 10,
+          "enabled": true,
+          "landmark": 1,
+          "park": 7,
+          "bridge": 1,
+          "road": 0,
+          "district": 1
+        },
+        "lod": {
+          "nearTiles": 2,
+          "farTiles": 62,
+          "activeNear": 2,
+          "activeFar": 62,
+          "switched": 0,
+          "deferred": 0,
+          "bytes": 0,
+          "elapsedMs": 0,
+          "alphaTiles": 0,
+          "building": {
+            "enabled": false,
+            "level": "off",
+            "nearTiles": 64,
+            "farTiles": 0,
+            "activeNear": 64,
+            "activeFar": 0,
+            "nearTriangles": 1789,
+            "farTriangles": 0,
+            "nearDrawCalls": 1,
+            "farDrawCalls": 0,
+            "instancedBatches": 5,
+            "toggled": 0,
+            "deferred": 0,
+            "bytes": 0,
+            "alphaBytes": 0,
+            "rebuildBytes": 0,
+            "elapsedMs": 0.09999999962747097,
+            "lastSwitchMs": 0.6000000005587935,
+            "lastSwitchFrameMs": null
+          }
+        },
+        "displayMode": false,
+        "aoEnabled": true,
+        "buildingLodEnabled": false,
+        "hudVisible": true,
+        "hudMetrics": "FPS 平均0帧时间 P501083.3 ms帧时间 P951083.3 ms帧时间 Max1083.3 ms>100ms 卡顿帧1Draw call17 / 30三角形59.8k / 500k预算判定全部通过首屏可交互109335.9 ms采样窗口0s / 60sDPR1阴影贴图2048²标签可见10 / 32标签层级near · 地标1 园7 桥1 片1贴地路名1 次 draw · 单屏 26/55 · 图集 233KB拾取耗时—选中建筑—飞到 POI—LOD地形 2/62 · 建筑 近64/远0相机 XZ0, 0开卡耗时—建筑实例1800资产体积348 KB / 1024 KB图层道路 360 / 公园 10DEM 分辨率33×33",
+        "displayUiHidden": true,
+        "displayLabelCount": 14
+      }
+    }
+  },
+  "consoleErrors": [],
+  "pageErrors": [],
+  "checks": [
+    {
+      "name": "株洲 ao.bin 已加载（available, 67368B, applied）",
+      "ok": true,
+      "detail": {
+        "enabled": true,
+        "available": true,
+        "strength": 0.8,
+        "buildings": 1800,
+        "gridSize": 256,
+        "bytes": 67368,
+        "applied": true
+      }
+    },
+    {
+      "name": "株洲展示模式 uAOStrength=0.8 且 enabled",
+      "ok": true,
+      "detail": {
+        "enabled": true,
+        "strength": 0.8,
+        "display": true
+      }
+    },
+    {
+      "name": "株洲 ao.bin 网络请求 200",
+      "ok": true,
+      "detail": [
+        {
+          "url": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/zhuzhou/ao.bin",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "株洲关闭 AO 后 strength=0（同一会话同机位）",
+      "ok": true,
+      "detail": {
+        "strength": 0,
+        "enabled": false,
+        "camDelta": 0
+      }
+    },
+    {
+      "name": "株洲 draw call / 三角形不受 AO 开关影响",
+      "ok": true,
+      "detail": {
+        "on": {
+          "dc": 21,
+          "tri": 61623
+        },
+        "off": {
+          "dc": 21,
+          "tri": 61623
+        }
+      }
+    },
+    {
+      "name": "?ao=0 生效：enabled=false, strength=0, ao.bin 仍加载",
+      "ok": true,
+      "detail": {
+        "enabled": false,
+        "available": true,
+        "strength": 0,
+        "buildings": 1800,
+        "gridSize": 256,
+        "bytes": 67368,
+        "applied": true
+      }
+    },
+    {
+      "name": "?ao=0 与 AO on 机位一致",
+      "ok": true,
+      "detail": {
+        "onDistance": 12068.174565218,
+        "ao0Distance": 12068.174565218
+      }
+    },
+    {
+      "name": "长沙 ao.bin 已加载（available, 71132B, applied）",
+      "ok": true,
+      "detail": {
+        "enabled": true,
+        "available": true,
+        "strength": 0.8,
+        "buildings": 5564,
+        "gridSize": 256,
+        "bytes": 71132,
+        "applied": true
+      }
+    },
+    {
+      "name": "长沙展示模式 uAOStrength=0.8",
+      "ok": true,
+      "detail": {
+        "strength": 0.8
+      }
+    },
+    {
+      "name": "长沙关闭 AO 后 strength=0 且同机位",
+      "ok": true,
+      "detail": {
+        "strength": 0
+      }
+    },
+    {
+      "name": "长沙 draw call / 三角形不受 AO 开关影响",
+      "ok": true,
+      "detail": {
+        "on": {
+          "dc": 20,
+          "tri": 110839
+        },
+        "off": {
+          "dc": 20,
+          "tri": 110839
+        }
+      }
+    },
+    {
+      "name": "展示模式切城后仍在展示模式且 AO 随城市换为株洲数据",
+      "ok": true,
+      "detail": {
+        "city": "zhuzhou",
+        "bytes": 67368,
+        "strength": 0.8,
+        "labels": 14
+      }
+    },
+    {
+      "name": "退出展示模式：HUD 恢复、AO 强度归零、标签隐藏",
+      "ok": true,
+      "detail": {
+        "displayMode": false,
+        "hudVisible": true,
+        "strength": 0,
+        "displayUiHidden": true
+      }
+    },
+    {
+      "name": "退出后 HUD 指标有内容",
+      "ok": true,
+      "detail": "FPS 平均0.6帧时间 P501333.3 ms帧时间 P953466.5 ms帧时间 Max16749.3 ms>100ms 卡顿帧27Draw call21 / 30三角形61.6k / 500k预算判定全部通过首屏可交互100552"
+    },
+    {
+      "name": "标准模式 HUD 可见且指标非空",
+      "ok": true,
+      "detail": "FPS 平均2.4帧时间 P50700 ms帧时间 P95849.9 ms帧时间 Max849.9 ms>100ms 卡顿帧2Draw call18 / 30三角形59.2k / 500k预算判定全部通过首屏可交互100170.5 ms采样窗口1s / 60sDPR1阴影贴图2048²标签可见10 / 32标签层级ne"
+    },
+    {
+      "name": "标准模式 AO 强度为 0（观感不被 AO 改变）",
+      "ok": true,
+      "detail": {
+        "strength": 0,
+        "available": true,
+        "applied": true
+      }
+    },
+    {
+      "name": "?lod=0 关闭建筑 LOD 且 AO 仍为 0",
+      "ok": true,
+      "detail": {
+        "buildingLod": false,
+        "nearFar": {
+          "enabled": false,
+          "level": "off",
+          "nearTiles": 64,
+          "farTiles": 0,
+          "activeNear": 64,
+          "activeFar": 0,
+          "nearTriangles": 1789,
+          "farTriangles": 0,
+          "nearDrawCalls": 1,
+          "farDrawCalls": 0,
+          "instancedBatches": 5,
+          "toggled": 0,
+          "deferred": 0,
+          "bytes": 0,
+          "alphaBytes": 0,
+          "rebuildBytes": 0,
+          "elapsedMs": 0.09999999962747097,
+          "lastSwitchMs": 0.6000000005587935,
+          "lastSwitchFrameMs": null
+        },
+        "ao": 0
+      }
+    }
+  ],
+  "versions": {
+    "js": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/index-x39f2M3d.js",
+    "css": "https://stanc0402-hub.github.io/webGL-3D-demo/assets/index-BmDDfNDc.css",
+    "jsSha256Local": "2135d450ad5013af56919c7ff9a73c177c59d32dab68b99b6fce531f7e259140",
+    "cssSha256Local": "a21d140808d700eb3b5e1cf8ec63299b269b7734d89d85c745c33dd8912811fe"
+  },
+  "summary": {
+    "checks": 17,
+    "failed": [],
+    "consoleErrorCount": 0,
+    "pageErrorCount": 0
+  }
+}
