@@ -236,7 +236,33 @@ http://127.0.0.1:5173/?bench=1&mode=long&seconds=600&tier=high
 
 滚动 120 帧算 P95，连续 3 个窗口超过本档阈值（high 20ms / mid 25ms / low 33.3ms）自动降一档，**只降不升**；降档事件与手动切档一起写入基准 JSON 的 `tierEvents`（`source` 区分 `watchdog` / `manual` / `bench`），并在 HUD 状态栏提示一次。已经在 low 时不再降。**cycle 基准期间看门狗关闭**，否则自动降档会打乱分段计划。
 
-## 9. 测试
+## 9. 部署到 GitHub Pages
+
+目标地址：**https://stanc0402-hub.github.io/webGL-3D-demo/**（固定链接，两城共用）。
+
+首次部署需要在 GitHub 手动做一步：仓库 **Settings → Pages → Build and deployment → Source 选 “GitHub Actions”**。之后 push 到 `main` 即自动触发 `.github/workflows/deploy-pages.yml`：Node 22 → `npm ci` → `npm run build`（`VITE_BASE=/webGL-3D-demo/`）→ `actions/upload-pages-artifact` → `actions/deploy-pages`。分支保护 / fork 不享受本仓库的 Pages 权限。
+
+`VITE_BASE` 控制 Vite 的 base 与运行时资产前缀：
+
+| 场景 | 命令 | 实际资产路径 |
+| --- | --- | --- |
+| 本地 dev | `npm run dev`（默认 `/`） | `/assets/zhuzhou/...` |
+| 本地预览 Pages 子路径 | `VITE_BASE=/webGL-3D-demo/ npm run build` | `/webGL-3D-demo/assets/zhuzhou/...` |
+| GitHub Actions | workflow 内置 `VITE_BASE=/webGL-3D-demo/` | 同上 |
+
+`public/.nojekyll` 已提交，避免 Jekyll 处理带下划线的构建产物。所有运行时请求（manifest、buildings/footprints、DEM、POI、路名图集）都走 `import.meta.env.BASE_URL`，没有写死 `/assets/...`；`?city=zhuzhou|changsha`、`?bench=1` 在子路径下照常工作。
+
+本地验证子路径：
+
+```bash
+VITE_BASE=/webGL-3D-demo/ npm run build
+rm -rf /tmp/pages && mkdir -p /tmp/pages/webGL-3D-demo
+cp -r dist/. /tmp/pages/webGL-3D-demo/
+python3 -m http.server 4174 --directory /tmp/pages
+# 打开 http://127.0.0.1:4174/webGL-3D-demo/?city=zhuzhou
+```
+
+## 10. 测试
 
 ```bash
 npm test        # 222 个单测
@@ -261,7 +287,7 @@ npm run smoke   # Chromium：9 个用例（拖拽/切档、标签/路名/卡片/
 - `src/scene/roadNames.test.ts`：道路方向角翻转、按长度取折线中点、同名取最长、总量截断 200、单屏 60 与 AABB 重叠剔除、缩放淡入淡出区间、图集货架打包确定性 / UV 翻转 / 超限报错、贴地几何顶点（lift=1.6m）与索引数。
 - `tests/smoke.spec.ts`：真实资产加载、draw call < 30、1800 栋、两档 DEM 各 64 块、标签/开卡/相机边界、远层只聚焦、贴地路名 1 draw call / 单屏 ≤60 / 总量 ≤200 / 图集 ≤300KB、标签层开关不影响路名、切档后路名不变、远层路名淡出为 0、OSM footprint 100 锚点 / 663 源顶点 / 6936B / 1 draw call / 基座间隙 ≤0.2m、坡地贴合截图、切档后合并网格不丢、3D 点建筑高亮（拾取 ≤8ms）、点 POI 开卡、飞到 POI 终点误差 ≤5m、普通建筑卡字段、连续 20 次切换、基准 pose / cycle / long 短跑字段齐全（cycle 4 段顺序 + 切档耗时、long 桶 + heap 序列）、运行中手动切档写入 `tierEvents`、双城切换（长沙 5564 栋 / 10 公园 / 5387 footprint / 14 POI / low ≤150k / 切城 ≤1s，切回株洲 1800 栋且 DOM 标签数量与相机复位）、无 console error。
 
-## 10. 下一步
+## 11. 下一步
 
 1. 瓦片流式：双城资产实测株洲 289KB / 长沙 939KB、单瓦片最坏 2210B，远低于 120KB/瓦片预算，**仍不做**；继续扩城市或单城资产接近上限时再按相机距离调度。
 2. 贴地路名现在是 32m 世界字高、单色无描边；后续可补屏幕空间最小字号与沿路曲线的逐字弯曲（描边会突破 300KB 图集预算，需要换 SDF 或分块图集）。

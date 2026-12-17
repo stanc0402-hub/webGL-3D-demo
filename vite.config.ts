@@ -1,6 +1,8 @@
 import { defineConfig } from 'vitest/config';
 
 export default defineConfig({
+  // GitHub Pages 子路径由 VITE_BASE 控制，本地 dev / build 默认 '/'
+  base: process.env.VITE_BASE || '/',
   server: {
     host: '127.0.0.1',
     port: 5173,

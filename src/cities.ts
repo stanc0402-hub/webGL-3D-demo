@@ -37,7 +37,17 @@ export function cityOption(id: CityId): CityOption {
   return found;
 }
 
-/** 城市资产基路径：/assets/<assetDir>/ */
+/**
+ * 城市资产基路径：默认 `<BASE_URL>assets/<assetDir>/`。
+ * Vite 在 Pages 子路径下会把 BASE_URL 设为 `/webGL-3D-demo/`，
+ * 因此运行时代码里不能再出现写死的 `/assets/...`。
+ */
 export function cityAssetBase(id: CityId): string {
-  return `/assets/${cityOption(id).assetDir}/`;
+  return cityAssetBaseWith(import.meta.env.BASE_URL || '/', id);
+}
+
+/** 纯函数版本，便于单测覆盖子路径部署 */
+export function cityAssetBaseWith(base: string, id: CityId): string {
+  const prefix = base.endsWith('/') ? base : `${base}/`;
+  return `${prefix}assets/${cityOption(id).assetDir}/`;
 }

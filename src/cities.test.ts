@@ -5,6 +5,7 @@ import {
   CITY_OPTIONS,
   DEFAULT_CITY_ID,
   cityAssetBase,
+  cityAssetBaseWith,
   cityOption,
   isCityId,
   resolveCityId,
@@ -75,9 +76,16 @@ describe('城市路径解析', () => {
     expect(isCityId('cs')).toBe(false);
   });
 
-  it('资产基路径为 /assets/<assetDir>/', () => {
+  it('资产基路径为 <BASE_URL>assets/<assetDir>/，支持 Pages 子路径', () => {
     expect(cityAssetBase('zhuzhou')).toBe('/assets/zhuzhou/');
     expect(cityAssetBase('changsha')).toBe('/assets/changsha/');
+    expect(cityAssetBaseWith('/webGL-3D-demo/', 'zhuzhou')).toBe(
+      '/webGL-3D-demo/assets/zhuzhou/',
+    );
+    expect(cityAssetBaseWith('/webGL-3D-demo', 'changsha')).toBe(
+      '/webGL-3D-demo/assets/changsha/',
+    );
+    expect(cityAssetBaseWith('/', 'changsha')).toBe('/assets/changsha/');
     for (const city of CITY_OPTIONS) {
       expect(cityOption(city.id)).toBe(city);
       expect(city.assetDir).toBe(city.id);
