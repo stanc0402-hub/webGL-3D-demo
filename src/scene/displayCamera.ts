@@ -17,8 +17,7 @@ export const DISPLAY_VIEW = {
   /** 允许的小幅旋转范围（俯角），中心仍在 38–45° */
   minDepressionDeg: 32,
   maxDepressionDeg: 52,
-  /** 缩放距离相对默认机位的比例 */
-  minDistanceFactor: 0.76,
+  /** 远景端缩放上限：默认机位 ×1.24（保持原有全景构图） */
   maxDistanceFactor: 1.24,
   /** 角点必须落在 ±ndcMargin 内，四周留白 */
   ndcMargin: 0.95,
@@ -26,6 +25,38 @@ export const DISPLAY_VIEW = {
   minCameraAboveBottomM: 120,
   /** 透视远平面（展示模式临时放大，退出时恢复） */
   farPlane: 30000,
+} as const;
+
+/**
+ * 展示模式缩放区间与近景过渡（纯参数，可单测）。
+ *
+ * 远景端维持默认机位（4.5km 全景），近景端按建筑尺度放开到 500m：
+ * 26° FOV 下画面高约 230m、宽约 370m，能看清单体建筑的体块、窗格与 AO。
+ * 云、DOM 标签与方向光阴影都随距离收敛，避免贴到建筑前方遮挡。
+ */
+export const DISPLAY_ZOOM = {
+  /** 近景端最小相机距离（米） */
+  minDistanceMeters: 500,
+  /** 近景细节相位：3200m 开始、1000m 完全进入近景 */
+  detailStartMeters: 3200,
+  detailEndMeters: 1000,
+  /** 云朵淡出：detail 0.08 → 0.55 完全消失 */
+  cloudFadeStart: 0.08,
+  cloudFadeEnd: 0.55,
+  /** DOM 标签淡出：detail 0.12 → 0.62 完全消失 */
+  labelFadeStart: 0.12,
+  labelFadeEnd: 0.62,
+  /** 目标点抬升：缩放进度 q 在 [0, 0.55] 内从板下构图点抬到地表 */
+  targetLiftEnd: 0.55,
+  /** 方向光阴影开启距离（米），≥该值只保留板下接触阴影 */
+  shadowStartMeters: 1600,
+  /** 近景光照：方向光略增强、环境光略降，让体块阴影在特写下可读（全景仍用展示模式原值） */
+  sunIntensityCloseup: 0.95,
+  hemiIntensityCloseup: 1.95,
+  /** 建筑 LOD 近档半径随视距放大：1.5× 距离，夹在 700–2400m */
+  buildingNearFactor: 1.5,
+  buildingNearMinM: 700,
+  buildingNearMaxM: 2400,
 } as const;
 
 export interface Vec3 {
@@ -66,6 +97,65 @@ const DEG = Math.PI / 180;
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
+}
+
+function clamp01(value: number): number {
+  return clamp(Number.isFinite(value) ? value : 0, 0, 1);
+}
+
+/** 与 GLSL smoothstep 一致：value ≤ edge0 → 0，≥ edge1 → 1 */
+export function smoothstep(edge0: number, edge1: number, value: number): number {
+  if (edge1 <= edge0) return value >= edge1 ? 1 : 0;
+  const t = clamp01((value - edge0) / (edge1 - edge0));
+  return t * t * (3 - 2 * t);
+}
+
+/** 展示模式缩放夹紧区间：近景 500m，远景保持默认机位 ×1.24 */
+export function displayDistanceLimits(baseDistance: number): { min: number; max: number } {
+  const safeBase =
+    Number.isFinite(baseDistance) && baseDistance > 0 ? baseDistance : DISPLAY_VIEW.farPlane;
+  const min = Math.min(DISPLAY_ZOOM.minDistanceMeters, safeBase);
+  const max = Math.max(min, safeBase * DISPLAY_VIEW.maxDistanceFactor);
+  return { min, max };
+}
+
+/**
+ * 近景细节相位：全景 0 → 1000m 及以内 1。
+ * 窗格、阴影、云 / 标签淡出都以它为唯一驱动，保证缩放过程连续。
+ */
+export function displayDetail(distance: number): number {
+  if (!Number.isFinite(distance)) return 0;
+  return 1 - smoothstep(DISPLAY_ZOOM.detailEndMeters, DISPLAY_ZOOM.detailStartMeters, distance);
+}
+
+/** 云朵不透明度系数：近景归零，避免挡在建筑前 */
+export function displayCloudFade(detail: number): number {
+  return 1 - smoothstep(DISPLAY_ZOOM.cloudFadeStart, DISPLAY_ZOOM.cloudFadeEnd, detail);
+}
+
+/** DOM 标签不透明度系数：近景归零，给建筑细节让位 */
+export function displayLabelFade(detail: number): number {
+  return 1 - smoothstep(DISPLAY_ZOOM.labelFadeStart, DISPLAY_ZOOM.labelFadeEnd, detail);
+}
+
+/**
+ * 构图目标点抬升权重：全景时沿用 displayPose 的垂直居中目标（在板下），
+ * 推近过程中把目标抬到地表，否则 500m 处相机会看向地下。
+ */
+export function displayTargetLift(baseDistance: number, distance: number): number {
+  const span = Math.max(1e-6, baseDistance - DISPLAY_ZOOM.minDistanceMeters);
+  const progress = clamp01((baseDistance - distance) / span);
+  return smoothstep(0, DISPLAY_ZOOM.targetLiftEnd, progress);
+}
+
+/** 建筑 LOD 近档半径：近景放大到 1.5× 视距，保证画面内都是近档 */
+export function displayBuildingNearRadius(distance: number): number {
+  if (!Number.isFinite(distance)) return DISPLAY_ZOOM.buildingNearMinM;
+  return clamp(
+    distance * DISPLAY_ZOOM.buildingNearFactor,
+    DISPLAY_ZOOM.buildingNearMinM,
+    DISPLAY_ZOOM.buildingNearMaxM,
+  );
 }
 
 /** 相机相对目标的单位偏移方向（y 向上，x 东，z 南） */
@@ -241,7 +331,10 @@ export function displayPose(input: DisplayPoseInput): DisplayPose {
   };
 }
 
-/** 旋转 / 缩放夹紧：俯角与距离都限制在小幅范围，且相机始终高于板底净空 */
+/**
+ * 旋转 / 缩放夹紧：俯角限制在小幅范围，距离近景 500m / 远景默认机位 ×1.24，
+ * 且相机始终高于板底净空。
+ */
 export function clampDisplayOrbit(
   distance: number,
   depressionDeg: number,
@@ -249,10 +342,11 @@ export function clampDisplayOrbit(
   targetY: number,
   bottomY = -200,
 ): { distance: number; depressionDeg: number; cameraAboveBottom: boolean } {
+  const limits = displayDistanceLimits(baseDistance);
   const clampedDistance = clamp(
     Number.isFinite(distance) ? distance : baseDistance,
-    baseDistance * DISPLAY_VIEW.minDistanceFactor,
-    baseDistance * DISPLAY_VIEW.maxDistanceFactor,
+    limits.min,
+    limits.max,
   );
   const clampedDepression = clamp(
     Number.isFinite(depressionDeg) ? depressionDeg : DISPLAY_VIEW.depressionDeg,

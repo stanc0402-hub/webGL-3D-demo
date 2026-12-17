@@ -168,6 +168,8 @@ export interface PerfApi {
   readonly isBenchRunning: boolean;
   /** 进入 / 退出展示模式，返回切换后的状态 */
   setDisplayMode(active: boolean): boolean;
+  /** 展示模式沿当前视线推拉到指定距离（夹在 500m–默认机位×1.24），返回实际距离 */
+  setDisplayDistance(distance: number): number;
   isDisplayMode(): boolean;
   /** 展示模式标签清单（图标类别 + 名称 + ENU），供冒烟断言 */
   getDisplayLabels(): {

@@ -1,9 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import {
   DISPLAY_VIEW,
+  DISPLAY_ZOOM,
   boardCorners,
   clampDisplayOrbit,
+  displayBuildingNearRadius,
+  displayCloudFade,
+  displayDetail,
+  displayDistanceLimits,
+  displayLabelFade,
   displayPose,
+  displayTargetLift,
   displayViewDirection,
   fitDisplayDistance,
   projectToNdc,
@@ -73,10 +80,16 @@ describe('整块 4.5km 沙盘入画', () => {
 });
 
 describe('旋转 / 缩放夹紧', () => {
-  it('缩放过近 / 过远都被拉回小幅范围', () => {
+  it('近景端放开到 500m，远景端仍是默认机位 ×1.24', () => {
     const base = displayPose(BASE).distance;
+    const limits = displayDistanceLimits(base);
+    expect(limits.min).toBe(DISPLAY_ZOOM.minDistanceMeters);
+    expect(limits.min).toBeLessThan(1000);
+    expect(limits.max).toBeCloseTo(base * DISPLAY_VIEW.maxDistanceFactor, 6);
+
     const near = clampDisplayOrbit(100, DISPLAY_VIEW.depressionDeg, base, -45, BASE.bottomY);
-    expect(near.distance).toBeCloseTo(base * DISPLAY_VIEW.minDistanceFactor, 6);
+    expect(near.distance).toBeCloseTo(DISPLAY_ZOOM.minDistanceMeters, 6);
+    expect(near.cameraAboveBottom).toBe(true);
 
     const far = clampDisplayOrbit(99999, DISPLAY_VIEW.depressionDeg, base, -45, BASE.bottomY);
     expect(far.distance).toBeCloseTo(base * DISPLAY_VIEW.maxDistanceFactor, 6);
@@ -91,5 +104,48 @@ describe('旋转 / 缩放夹紧', () => {
     const high = clampDisplayOrbit(base, 89, base, -45, BASE.bottomY);
     expect(high.depressionDeg).toBe(DISPLAY_VIEW.maxDepressionDeg);
     expect(high.cameraAboveBottom).toBe(true);
+  });
+});
+
+describe('展示缩放相位', () => {
+  const base = displayPose(BASE).distance;
+
+  it('全景 detail=0，近景 detail=1，单调递增', () => {
+    expect(displayDetail(base)).toBe(0);
+    expect(displayDetail(DISPLAY_VIEW.farPlane)).toBe(0);
+    expect(displayDetail(DISPLAY_ZOOM.minDistanceMeters)).toBe(1);
+    expect(displayDetail(DISPLAY_ZOOM.detailEndMeters)).toBe(1);
+    expect(displayDetail(Number.NaN)).toBe(0);
+
+    let previous = -1;
+    for (let distance = base; distance >= DISPLAY_ZOOM.minDistanceMeters; distance -= 250) {
+      const detail = displayDetail(distance);
+      expect(detail).toBeGreaterThanOrEqual(previous);
+      previous = detail;
+    }
+  });
+
+  it('云在近景完全淡出、标签在近景隐藏，全景都保持 1', () => {
+    expect(displayCloudFade(0)).toBe(1);
+    expect(displayLabelFade(0)).toBe(1);
+    expect(displayCloudFade(1)).toBe(0);
+    expect(displayLabelFade(1)).toBe(0);
+    expect(displayCloudFade(0.4)).toBeGreaterThan(0);
+    expect(displayLabelFade(0.4)).toBeGreaterThan(0);
+  });
+
+  it('目标点抬升：全景权重 0，推近到 40% 以内完全抬到地表', () => {
+    expect(displayTargetLift(base, base)).toBe(0);
+    expect(displayTargetLift(base, base * 1.2)).toBe(0);
+    expect(displayTargetLift(base, base * 0.4)).toBe(1);
+    expect(displayTargetLift(base, DISPLAY_ZOOM.minDistanceMeters)).toBe(1);
+  });
+
+  it('建筑 LOD 近档半径随视距放大，夹在 700–2400m', () => {
+    expect(displayBuildingNearRadius(DISPLAY_ZOOM.minDistanceMeters)).toBeGreaterThan(600);
+    // 500m 视距下画面高约 230m、宽约 370m，近档半径必须覆盖整个画面
+    expect(displayBuildingNearRadius(DISPLAY_ZOOM.minDistanceMeters)).toBeGreaterThan(500);
+    expect(displayBuildingNearRadius(10)).toBe(700);
+    expect(displayBuildingNearRadius(10_000)).toBe(2400);
   });
 });

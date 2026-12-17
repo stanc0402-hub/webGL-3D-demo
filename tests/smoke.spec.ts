@@ -1225,6 +1225,150 @@ test('M2 展示模式：两城进出、切城保持、云 / 标签 / 相机恢�
   expect(consoleErrors).toEqual([]);
 });
 
+test('M3 展示模式推近：滚轮到 500m 特写 / 云与标签收敛 / 近档 LOD / 预算', async ({ page }) => {
+  const consoleErrors: string[] = [];
+  page.on('console', (message) => {
+    if (message.type() === 'error') consoleErrors.push(message.text());
+  });
+  page.on('pageerror', (error) => consoleErrors.push(`pageerror: ${error.message}`));
+
+  await page.goto('/?view=display&city=zhuzhou&quality=high');
+  await page.waitForFunction(() => window.__PERF_API__?.ready === true, undefined, {
+    timeout: 120000,
+  });
+  await page.waitForTimeout(900);
+
+  const waitFrames = async (count: number): Promise<void> => {
+    const start = await page.evaluate(() => window.__PERF_API__!.getReport().frames);
+    await page
+      .waitForFunction(
+        ([frames, need]) => window.__PERF_API__!.getReport().frames >= frames + need,
+        [start, count],
+        { timeout: 60_000 },
+      )
+      .catch(() => undefined);
+  };
+
+  const panorama = await page.evaluate(() => window.__PERF_API__!.getReport());
+  console.log('[smoke] 展示推近 全景', {
+    distance: panorama.camera.distance,
+    min: panorama.display.minDistance,
+    max: panorama.display.maxDistance,
+    labels: panorama.display.labels.visible,
+    clouds: panorama.display.cloudOpacity,
+    drawCalls: panorama.drawCalls,
+  });
+  expect(panorama.display.minDistance).toBe(500);
+  // 远景端构图不变：默认机位仍在 12km 量级、标签 / 云满配、方向光阴影关闭
+  expect(panorama.camera.distance).toBeGreaterThan(9000);
+  expect(panorama.display.labels.visible).toBeGreaterThanOrEqual(10);
+  expect(panorama.display.cloudOpacity).toBeGreaterThan(0.9);
+  expect(panorama.display.shadows).toBe(false);
+
+  // 1) 真实滚轮路径：一路推到 500m 下限（大 delta 减少软光栅下的输入等待）
+  await page.mouse.move(720, 450);
+  for (let i = 0; i < 9; i += 1) await page.mouse.wheel(0, -1000);
+  await page.waitForFunction(
+    () => window.__PERF_API__!.getReport().display.detail > 0.99,
+    undefined,
+    { timeout: 60_000 },
+  );
+  await waitFrames(3);
+
+  const close = await page.evaluate(() => window.__PERF_API__!.getReport());
+  console.log('[smoke] 展示推近 500m', {
+    distance: close.camera.distance,
+    targetY: close.camera.targetY,
+    cameraY: close.camera.y,
+    display: close.display,
+    lod: close.lod.building,
+    drawCalls: close.drawCalls,
+    triangles: close.triangles,
+  });
+  expect(close.camera.distance).toBeCloseTo(500, 0);
+  expect(close.display.detail).toBeGreaterThan(0.99);
+  expect(close.display.windows).toBe(true);
+  expect(close.display.shadows).toBe(true);
+  expect(close.display.cloudOpacity).toBe(0);
+  expect(close.display.labels.visible).toBe(0);
+  // 目标点已从板下抬到地表，相机不会看向地下
+  expect(close.camera.targetY).toBeGreaterThan(0);
+  expect(close.camera.y).toBeGreaterThan(close.camera.targetY);
+  // 近景自动切近档
+  expect(close.lod.building.nearTiles).toBeGreaterThan(0);
+  expect(close.drawCalls).toBeLessThanOrEqual(30);
+  expect(close.triangles).toBeLessThanOrEqual(500_000);
+  await page.screenshot({ path: resolve(OUT_DIR, 'm3-display-close-zhuzhou.png') });
+
+  // 2) 连续采样：detail / 目标点 / 云 / 阴影都随距离单调、无 NaN
+  const sweep = await page.evaluate(() => {
+    const api = window.__PERF_API__!;
+    const rows: {
+      requested: number;
+      distance: number;
+      detail: number;
+      targetY: number;
+      clouds: number;
+      shadows: boolean;
+    }[] = [];
+    for (const distance of [12068, 9000, 7000, 5000, 3000, 2200, 1600, 1200, 800, 500]) {
+      api.setDisplayDistance(distance);
+      const report = api.getReport();
+      rows.push({
+        requested: distance,
+        distance: report.display.distance,
+        detail: report.display.detail,
+        targetY: report.camera.targetY,
+        clouds: report.display.cloudOpacity,
+        shadows: report.display.shadows,
+      });
+    }
+    return rows;
+  });
+  for (let i = 1; i < sweep.length; i += 1) {
+    const previous = sweep[i - 1];
+    const current = sweep[i];
+    expect(Number.isFinite(current.distance)).toBe(true);
+    expect(current.distance).toBeLessThan(previous.distance);
+    expect(current.detail).toBeGreaterThanOrEqual(previous.detail);
+    expect(current.targetY).toBeGreaterThanOrEqual(previous.targetY - 0.01);
+    expect(current.clouds).toBeLessThanOrEqual(previous.clouds + 1e-9);
+    // 阴影只会在近景打开一次，不会随缩放反复跳
+    if (previous.shadows) expect(current.shadows).toBe(true);
+  }
+  expect(sweep[0].shadows).toBe(false);
+  expect(sweep[sweep.length - 1].shadows).toBe(true);
+
+  // 3) 中间档：离建筑更近但标签仍保留；回全景后展示视觉完整恢复
+  await page.evaluate(() => window.__PERF_API__!.setDisplayDistance(2600));
+  await waitFrames(3);
+  const mid = await page.evaluate(() => window.__PERF_API__!.getReport());
+  console.log('[smoke] 展示推近 中间档', {
+    distance: mid.camera.distance,
+    detail: mid.display.detail,
+    labels: mid.display.labels.visible,
+    clouds: mid.display.cloudOpacity,
+    drawCalls: mid.drawCalls,
+  });
+  expect(mid.camera.distance).toBeGreaterThan(2000);
+  expect(mid.display.labels.visible).toBeGreaterThan(0);
+  expect(mid.display.cloudOpacity).toBeLessThan(0.95);
+  expect(mid.drawCalls).toBeLessThanOrEqual(30);
+  await page.screenshot({ path: resolve(OUT_DIR, 'm3-display-mid-zhuzhou.png') });
+
+  await page.evaluate(() => window.__PERF_API__!.setDisplayDistance(12068));
+  await waitFrames(3);
+  const restored = await page.evaluate(() => window.__PERF_API__!.getReport());
+  expect(restored.camera.distance).toBeGreaterThan(9000);
+  expect(restored.display.detail).toBe(0);
+  expect(restored.display.cloudOpacity).toBeGreaterThan(0.9);
+  expect(restored.display.labels.visible).toBeGreaterThanOrEqual(10);
+  expect(restored.display.shadows).toBe(false);
+  await page.screenshot({ path: resolve(OUT_DIR, 'm3-display-panorama-zhuzhou.png') });
+
+  expect(consoleErrors).toEqual([]);
+});
+
 test('M2 建筑 LOD：两城缩放切档、预算与过渡、展示模式远档', async ({ page }) => {
   const consoleErrors: string[] = [];
   page.on('console', (message) => {
