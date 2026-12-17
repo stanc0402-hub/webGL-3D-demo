@@ -323,6 +323,14 @@ export class LabelLayer {
 
   setSpecs(specs: readonly LabelSpec[]): void {
     this.specs = specs;
+    // 切城 / 数据重载：先移除新清单里不存在的旧 DOM 标签，避免残留
+    const ids = new Set(specs.map((spec) => spec.id));
+    for (const [id, element] of this.elements) {
+      if (ids.has(id)) continue;
+      element.remove();
+      this.elements.delete(id);
+      this.opacities.delete(id);
+    }
     for (const spec of specs) {
       if (this.elements.has(spec.id)) continue;
 

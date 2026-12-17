@@ -6,6 +6,7 @@ import {
   type BuildingChunk,
   type BuildingRecord,
   type DemLevel,
+  type FootprintChunk,
   type ParkFeature,
   type RoadFeature,
   type WaterLayer,
@@ -16,6 +17,12 @@ import { applyCameraConstraints, clampHorizontal } from './cameraBounds';
 import { createDioramaBase, type DioramaBase } from './dioramaBase';
 import { createFacadeMaterials } from './facadeMaterial';
 import { FLY_DURATION_MS, flightError, flightProgress, flightSample, type FlightPlan } from './flight';
+import {
+  buildOsmGeometry,
+  DSM_URBAN_OFFSET_M,
+  fitRectangle,
+  type OsmGeometry,
+} from './footprints';
 import { BUILDING_STYLES, LIGHTING, PALETTE, WATER_LEVEL_M } from './palette';
 import {
   brightenColor,
@@ -114,6 +121,47 @@ const EMPTY_ROAD_NAME_STATS: RoadNameStats = {
   atlasCached: false,
 };
 
+/** OSM footprint 贴合统计（HUD / 冒烟 / 性能报告用） */
+export interface FootprintStats {
+  /** OSM 锚点数（合并网格里的建筑数） */
+  count: number;
+  /** footprints.bin 里的源顶点数 */
+  sourceVertices: number;
+  /** 合并网格实际顶点数（每个面独立顶点，用于硬边法线） */
+  meshVertices: number;
+  triangles: number;
+  /** footprints.bin 文件字节 */
+  bytes: number;
+  /** 合并网格固定 1 个 draw call */
+  drawCalls: number;
+  /** 采样到的最大局部高差，米 */
+  maxReliefM: number;
+  /** 高差最大的建筑，冒烟截图用它定位坡地 */
+  slopeBuildingId: number | null;
+  slopeEast: number;
+  slopeNorth: number;
+  slopeReliefM: number;
+  /** 基座高于最低采样点的最大间隙（应 ≈ 0） */
+  maxGapM: number;
+  dsmOffsetM: number;
+}
+
+const EMPTY_FOOTPRINT_STATS: FootprintStats = {
+  count: 0,
+  sourceVertices: 0,
+  meshVertices: 0,
+  triangles: 0,
+  bytes: 0,
+  drawCalls: 0,
+  maxReliefM: 0,
+  slopeBuildingId: null,
+  slopeEast: 0,
+  slopeNorth: 0,
+  slopeReliefM: 0,
+  maxGapM: 0,
+  dsmOffsetM: DSM_URBAN_OFFSET_M,
+};
+
 export interface SceneBundle {
   renderer: THREE.WebGLRenderer;
   scene: THREE.Scene;
@@ -126,7 +174,9 @@ export interface SceneBundle {
   /** 强制地形单档（low 档锁远档），null 恢复按距离调度 */
   forceTerrainLevel(level: DemLevel | null): void;
   getTerrainStats(): TerrainLodStats;
-  setBuildings(chunk: BuildingChunk): void;
+  setBuildings(chunk: BuildingChunk, footprints?: FootprintChunk): void;
+  /** OSM 真实 footprint 合并网格的统计 */
+  getFootprintStats(): FootprintStats;
   /** 屏幕坐标拾取建筑（先 500m 瓦片 AABB 粗筛，再 InstancedMesh raycast） */
   pickBuilding(clientX: number, clientY: number): number | null;
   /** 最近一次拾取耗时（粗筛 + raycast），毫秒 */
@@ -152,6 +202,8 @@ export interface SceneBundle {
     excludeNames?: readonly string[],
   ): Promise<RoadNameStats>;
   getRoadNameStats(): RoadNameStats;
+  /** 立即移除贴地路名层（切城时先清旧城市，再异步烘焙新城） */
+  clearRoadNames(): void;
   /** 当前烘焙的路名清单（只读） */
   getRoadNameLabels(): { id: string; name: string; east: number; north: number; angle: number; weight: number }[];
   setWater(water: WaterLayer): void;
@@ -310,23 +362,43 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
    * 启动期一次性烘焙：57 个唯一路名剔除桥名后 55 条 → 2048 图集 → 1 个合并网格。
    * 之后缩放 / 切档 / 开关 DOM 标签都只影响顶点 alpha，不重建几何。
    */
-  async function setRoadNames(
-    roads: readonly RoadFeature[],
-    excludeNames: readonly string[] = [],
-  ): Promise<RoadNameStats> {
+  function clearRoadNames(): void {
     if (roadNameLayer) {
       scene.remove(roadNameLayer.mesh);
       roadNameLayer.dispose();
       roadNameLayer = null;
     }
+    roadNameLabels = [];
     roadNameAtlasInfo = { width: 0, height: 0, bytes: 0, buildMs: 0, cached: false };
+  }
 
-    const labels = selectRoadNameLabels(roads, { excludeNames });
-    if (labels.length === 0) return { ...EMPTY_ROAD_NAME_STATS };
+  async function setRoadNames(
+    roads: readonly RoadFeature[],
+    excludeNames: readonly string[] = [],
+  ): Promise<RoadNameStats> {
+    clearRoadNames();
 
-    const atlas = await loadOrBuildRoadNameAtlas(
-      labels.map((label) => ({ id: label.id, text: label.name })),
-    );
+    // 长沙带名道路远多于株洲：2048×768 图集放不下 200 条时，按优先级递减重选，
+    // 保证「总量 ≤200」的同时图集不溢出；最终条数以 RoadNameStats.total 为准。
+    const caps = [200, 160, 120, 90, 70, 50, 35];
+    let labels = selectRoadNameLabels(roads, { excludeNames, cap: caps[0] });
+    let atlas: Awaited<ReturnType<typeof loadOrBuildRoadNameAtlas>> | null = null;
+    for (let index = 0; index < caps.length; index += 1) {
+      labels = selectRoadNameLabels(roads, { excludeNames, cap: caps[index] });
+      if (labels.length === 0) break;
+      try {
+        atlas = await loadOrBuildRoadNameAtlas(
+          labels.map((label) => ({ id: label.id, text: label.name })),
+        );
+        break;
+      } catch (error) {
+        if (index === caps.length - 1) throw error;
+        console.info(
+          `[road-names] 图集放不下 ${labels.length} 条，按优先级降到 ${caps[index + 1]} 条重试`,
+        );
+      }
+    }
+    if (!atlas || labels.length === 0) return { ...EMPTY_ROAD_NAME_STATS };
     roadNameAtlasInfo = {
       width: atlas.width,
       height: atlas.height,
@@ -632,6 +704,22 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
   let currentProfile: QualityProfile | null = null;
   let highlightEnabled = true;
   let highlightedBuildingId: number | null = null;
+  /** OSM 真实 footprint：全部锚点合并成 1 个 Mesh / 1 个 draw call */
+  let osmMesh: THREE.Mesh | null = null;
+  let osmData: OsmGeometry | null = null;
+  let osmCount = 0;
+  let footprintStats: FootprintStats = { ...EMPTY_FOOTPRINT_STATS };
+
+  function disposeOsm(): void {
+    if (osmMesh) {
+      scene.remove(osmMesh);
+      osmMesh.geometry.dispose();
+      osmMesh = null;
+    }
+    osmData = null;
+    osmCount = 0;
+    footprintStats = { ...EMPTY_FOOTPRINT_STATS };
+  }
 
   function disposeBuildings(): void {
     for (const group of buildingGroups) {
@@ -643,11 +731,14 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
     instanceLookup.clear();
     pickTiles = [];
     highlightedBuildingId = null;
+    disposeOsm();
   }
 
-  function setBuildings(chunk: BuildingChunk): void {
+  function setBuildings(chunk: BuildingChunk, footprints?: FootprintChunk): void {
     disposeBuildings();
     buildingRecords = chunk.records;
+    const footprintIds = new Set<number>(footprints?.records.map((item) => item.buildingId) ?? []);
+    osmCount = footprintIds.size;
 
     // 地标：原点附近最高的一栋，单独用 landmark 材质（第 5 个批次）
     let landmarkIndex = -1;
@@ -668,11 +759,15 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
       id: number;
       record: BuildingRecord;
       baseY: number;
+      groundY: number;
+      topY: number;
     }
 
     const grouped: BuildingEntry[][] = [];
     chunk.records.forEach((record, index) => {
       if ((record.flags & BUILDING_FLAGS.UNDERGROUND) !== 0) return;
+      // OSM 锚点走真实 footprint 合并网格，不再进 InstancedMesh
+      if (footprintIds.has(index)) return;
       const materialIndex =
         index === landmarkIndex
           ? buildingMaterials.length - 1
@@ -683,11 +778,14 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
               depth: record.depth,
               height: record.height,
             });
-      // 建筑落在真实地形上，略微下沉 1m 以免坡地悬空
+      // 地形贴合：四角 + 中心采样，基座取最低点，墙体向下延伸出裙边
+      const fit = fitRectangle(record, heightAt);
       (grouped[materialIndex] ??= []).push({
         id: index,
         record,
-        baseY: heightAt(record.x, record.z) - 1,
+        baseY: fit.baseY,
+        groundY: fit.groundY,
+        topY: fit.topY,
       });
     });
 
@@ -708,14 +806,14 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
       const baseColors = new Float32Array(entries.length * 3);
 
       entries.forEach((entry, index) => {
-        const { record, baseY } = entry;
-        baseYs[index] = baseY;
+        const { record, baseY, groundY, topY } = entry;
+        baseYs[index] = groundY;
         ids[index] = entry.id;
         instanceLookup.set(entry.id, { group: buildingGroups.length, instance: index });
 
         dummy.position.set(record.x, baseY, record.z);
         dummy.rotation.set(0, record.rotation, 0);
-        dummy.scale.set(record.width, record.height + 1, record.depth);
+        dummy.scale.set(record.width, topY - baseY, record.depth);
         dummy.updateMatrix();
         mesh.setMatrixAt(index, dummy.matrix);
         const [r, g, b] = buildingTint({
@@ -738,23 +836,55 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
       buildingGroups.push({ mesh, total: entries.length, ids, baseColors });
     });
 
+    // OSM 锚点：真实多边形 + 裙边合并成 1 个 Mesh，复用立面窗格材质
+    if (footprints && footprints.records.length > 0) {
+      const data = buildOsmGeometry(footprints.records, chunk.records, heightAt);
+      const geometry = new THREE.BufferGeometry();
+      geometry.setAttribute('position', new THREE.BufferAttribute(data.positions, 3));
+      geometry.setAttribute('normal', new THREE.BufferAttribute(data.normals, 3));
+      geometry.setAttribute('color', new THREE.BufferAttribute(data.colors, 3));
+      geometry.setAttribute('aBaseY', new THREE.BufferAttribute(data.baseYs, 1));
+      geometry.setIndex(new THREE.BufferAttribute(data.indices, 1));
+      geometry.computeBoundingSphere();
+
+      const mesh = new THREE.Mesh(geometry, buildingMaterials[0]);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      mesh.matrixAutoUpdate = false;
+      mesh.name = 'osm-footprints';
+      scene.add(mesh);
+
+      osmMesh = mesh;
+      osmData = data;
+      footprintStats = {
+        count: data.stats.buildings,
+        sourceVertices: footprints.vertexCount,
+        meshVertices: data.stats.vertices,
+        triangles: data.stats.triangles,
+        bytes: footprints.byteLength,
+        drawCalls: 1,
+        maxReliefM: Math.max(0, data.stats.maxReliefM),
+        slopeBuildingId: data.stats.slopeBuildingId,
+        slopeEast: data.stats.slopeEast,
+        slopeNorth: data.stats.slopeNorth,
+        slopeReliefM: data.stats.slopeReliefM,
+        maxGapM: data.stats.maxGapM,
+        dsmOffsetM: DSM_URBAN_OFFSET_M,
+      };
+    }
+
     // 500m 瓦片 AABB 粗筛索引（与地形 LOD 瓦片同尺寸）
     pickTiles = buildPickTiles(
-      buildingGroups.flatMap((group) =>
-        group.ids.map((id) => {
-          const record = chunk.records[id];
-          return {
-            id,
-            x: record.x,
-            z: record.z,
-            width: record.width,
-            depth: record.depth,
-            height: record.height,
-            rotation: record.rotation,
-            baseY: heightAt(record.x, record.z) - 1,
-          };
-        }),
-      ),
+      chunk.records.map((record, id) => ({
+        id,
+        x: record.x,
+        z: record.z,
+        width: record.width,
+        depth: record.depth,
+        height: record.height,
+        rotation: record.rotation,
+        baseY: heightAt(record.x, record.z) - 1,
+      })),
     );
 
     applyInstanceLimit();
@@ -779,13 +909,35 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
     if (group.mesh.instanceColor) group.mesh.instanceColor.needsUpdate = true;
   }
 
+  /** OSM 合并网格的高亮：只改该栋对应的顶点色区间，不重建几何 */
+  function writeOsmColor(buildingId: number, boosted: boolean): void {
+    if (!osmMesh || !osmData) return;
+    const range = osmData.vertexRanges.get(buildingId);
+    if (!range) return;
+    const attribute = osmMesh.geometry.getAttribute('color') as THREE.BufferAttribute;
+    const array = attribute.array as Float32Array;
+    const base = osmData.baseColors;
+    for (let offset = range.start * 3; offset < (range.start + range.count) * 3; offset += 3) {
+      const color = boosted
+        ? brightenColor({ r: base[offset], g: base[offset + 1], b: base[offset + 2] })
+        : { r: base[offset], g: base[offset + 1], b: base[offset + 2] };
+      array[offset] = color.r;
+      array[offset + 1] = color.g;
+      array[offset + 2] = color.b;
+    }
+    attribute.needsUpdate = true;
+  }
+
   function applyHighlightColor(buildingId: number | null, boosted: boolean): void {
     if (buildingId === null) return;
     const location = instanceLookup.get(buildingId);
-    if (!location) return;
-    const group = buildingGroups[location.group];
-    if (!group) return;
-    writeInstanceColor(group, location.instance, boosted);
+    if (location) {
+      const group = buildingGroups[location.group];
+      if (!group) return;
+      writeInstanceColor(group, location.instance, boosted);
+      return;
+    }
+    writeOsmColor(buildingId, boosted);
   }
 
   function setHighlight(buildingId: number | null): void {
@@ -802,8 +954,8 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
   }
 
   /**
-   * 屏幕拾取：像素 → NDC → 射线 → 500m 瓦片 AABB 粗筛 → InstancedMesh raycast。
-   * 飞行中直接返回 null（拾取暂停），耗时记录在 lastPickMs 供 HUD / 冒烟断言。
+   * 屏幕拾取：像素 → NDC → 射线 → 500m 瓦片 AABB 粗筛 → InstancedMesh / OSM 合并网格 raycast。
+   * OSM 网格用 faceIndex → buildingId 映射命中；耗时记录在 lastPickMs 供 HUD / 冒烟断言。
    */
   function pickBuilding(clientX: number, clientY: number): number | null {
     if (isFlying()) return null;
@@ -822,11 +974,19 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
     let result: number | null = null;
 
     if (pickCandidates.size > 0) {
-      const meshes = buildingGroups
+      const meshes: THREE.Object3D[] = buildingGroups
         .filter((group) => group.mesh.count > 0)
         .map((group) => group.mesh);
+      if (osmMesh) meshes.push(osmMesh);
       const hits = pickRaycaster.intersectObjects(meshes, false);
       for (const hit of hits) {
+        if (hit.object === osmMesh) {
+          const id = osmData?.triangleBuildingIds[hit.faceIndex ?? -1];
+          // 合并网格的三角形按建筑顺序排列，映射不到时视为未命中
+          if (id === undefined || !pickCandidates.has(id)) continue;
+          result = id;
+          break;
+        }
         const group = buildingGroups.find((item) => item.mesh === hit.object);
         if (!group) continue;
         const id = resolveInstanceId(hit.instanceId, group.ids, group.mesh.count);
@@ -843,10 +1003,15 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
   function applyInstanceLimit(): void {
     if (!currentProfile) return;
     const total = buildingGroups.reduce((sum, group) => sum + group.total, 0);
+    // OSM 合并网格固定常驻；若它本身已超过档位预算（长沙 5387 > 1800），
+    // 剩余少量程序化建筑（177 栋）全部保留，避免数据口径里“有楼但没画”。
+    let budget =
+      osmCount >= currentProfile.maxBuildings
+        ? total
+        : Math.max(0, currentProfile.maxBuildings - osmCount);
     if (total === 0) return;
 
-    const factor = Math.min(1, currentProfile.maxBuildings / total);
-    let budget = currentProfile.maxBuildings;
+    const factor = Math.min(1, budget / total);
     // 从后往前分配，保证地标批次（最后一组）永远至少留 1 栋，
     // 其余批次按比例取整后再受剩余预算约束，合计不会超过 maxBuildings
     for (let i = buildingGroups.length - 1; i >= 0; i -= 1) {
@@ -1243,6 +1408,7 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
     },
     setRoadNames,
     getRoadNameStats,
+    clearRoadNames,
     getRoadNameLabels: () => roadNameLabels,
     setRoads(items) {
       roadsData = items;
@@ -1264,8 +1430,9 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
     resize,
     render,
     dispose,
+    getFootprintStats: () => footprintStats,
     getRenderedBuildingCount: () =>
-      buildingGroups.reduce((sum, group) => sum + group.mesh.count, 0),
+      osmCount + buildingGroups.reduce((sum, group) => sum + group.mesh.count, 0),
     setBuildingLod,
     getBuildingLod: () => buildingLod,
   };

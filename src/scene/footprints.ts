@@ -1,0 +1,386 @@
+import type { BuildingRecord, FootprintRecord } from '../assets/schema';
+import { buildingTint } from './buildingStyles';
+
+/**
+ * OSM 真实 footprint → 合并立面几何 + 地形贴合（纯函数，便于单测）。
+ *
+ * 坐标系：场景 x=东、y=高程、z=南；footprints.bin 里存的是相对记录中心的局部 (x,z)。
+ * 环已由构建脚本归一化为「俯视顺时针（x/z 面积 < 0）」，因此 x/z 平面里
+ * 三角形 (a,b,c) 的法线朝 +Y，可直接做屋顶；墙体沿边的外法线为 (-dz, 0, dx)。
+ */
+
+/** Copernicus GLO-30 是 DSM：建成区屋顶/树冠会把地面抬高，按 3m 经验值折回 */
+export const DSM_URBAN_OFFSET_M = 3;
+
+/** 裙边：max(2m, 3×局部高差)，封顶 12m */
+export const SKIRT_MIN_M = 2;
+export const SKIRT_RELIEF_FACTOR = 3;
+export const SKIRT_MAX_M = 12;
+
+export interface Point2 {
+  x: number;
+  z: number;
+}
+
+/** 有符号面积 ×2（x/z 平面，>0 为逆时针） */
+export function signedArea2(points: readonly Point2[]): number {
+  let area = 0;
+  for (let i = 0; i < points.length; i += 1) {
+    const a = points[i];
+    const b = points[(i + 1) % points.length];
+    area += a.x * b.z - b.x * a.z;
+  }
+  return area;
+}
+
+/** 去掉连续重复点与闭合重复点；不足 3 点抛错 */
+export function cleanRing(vertices: Float32Array): Point2[] {
+  const points: Point2[] = [];
+  for (let i = 0; i < vertices.length; i += 2) {
+    const x = vertices[i];
+    const z = vertices[i + 1];
+    if (!Number.isFinite(x) || !Number.isFinite(z)) throw new Error('footprint 顶点含 NaN');
+    const last = points[points.length - 1];
+    if (last && Math.abs(last.x - x) < 1e-9 && Math.abs(last.z - z) < 1e-9) continue;
+    points.push({ x, z });
+  }
+  if (points.length > 1) {
+    const first = points[0];
+    const last = points[points.length - 1];
+    if (Math.abs(first.x - last.x) < 1e-9 && Math.abs(first.z - last.z) < 1e-9) points.pop();
+  }
+  if (points.length < 3) throw new Error(`footprint 顶点数 ${points.length} < 3`);
+  return points;
+}
+
+/** 归一化为俯视顺时针（面积 < 0），保证屋顶法线朝 +Y */
+export function normalizeRingCw(vertices: Float32Array): Point2[] {
+  const points = cleanRing(vertices);
+  return signedArea2(points) > 0 ? points.reverse() : points;
+}
+
+function cross2(a: Point2, b: Point2, c: Point2): number {
+  return (b.x - a.x) * (c.z - a.z) - (b.z - a.z) * (c.x - a.x);
+}
+
+function pointInTriangle(p: Point2, a: Point2, b: Point2, c: Point2): boolean {
+  const d1 = cross2(a, b, p);
+  const d2 = cross2(b, c, p);
+  const d3 = cross2(c, a, p);
+  return d1 <= 0 && d2 <= 0 && d3 <= 0;
+}
+
+/**
+ * 耳切三角化（简单多边形，无洞）。环必须是俯视顺时针（面积 < 0）。
+ * 返回的下标指向 `normalizeRingCw(vertices)` 的环（与建墙时用的环一致），
+ * 顺序保持环的绕向 → 屋顶法线 +Y。
+ */
+export function triangulateFootprint(vertices: Float32Array): number[] {
+  const points = normalizeRingCw(vertices);
+  if (signedArea2(points) === 0) throw new Error('footprint 面积为 0');
+
+  const remaining = points.map((_, index) => index);
+  const triangles: number[] = [];
+  let guard = 0;
+
+  while (remaining.length > 3) {
+    if (guard > points.length * points.length) throw new Error('footprint 三角化失败');
+    let clipped = false;
+    for (let i = 0; i < remaining.length; i += 1) {
+      const ia = remaining[(i + remaining.length - 1) % remaining.length];
+      const ib = remaining[i];
+      const ic = remaining[(i + 1) % remaining.length];
+      const a = points[ia];
+      const b = points[ib];
+      const c = points[ic];
+      if (cross2(a, b, c) >= -1e-9) continue; // 顺时针环的凸耳
+      let contains = false;
+      for (const other of remaining) {
+        if (other === ia || other === ib || other === ic) continue;
+        if (pointInTriangle(points[other], a, b, c)) {
+          contains = true;
+          break;
+        }
+      }
+      if (contains) continue;
+      triangles.push(ia, ib, ic);
+      remaining.splice(i, 1);
+      clipped = true;
+      break;
+    }
+    guard += 1;
+    if (!clipped) throw new Error('footprint 三角化找不到耳');
+  }
+  triangles.push(remaining[0], remaining[1], remaining[2]);
+  return triangles;
+}
+
+/** 裙边高度：3×局部高差，至少 2m，最多 12m */
+export function skirtHeight(reliefM: number): number {
+  if (!Number.isFinite(reliefM)) return SKIRT_MIN_M;
+  return Math.min(SKIRT_MAX_M, Math.max(SKIRT_MIN_M, reliefM * SKIRT_RELIEF_FACTOR));
+}
+
+export interface HeightFit {
+  /** 采样到的最低地面（已做 DSM 修正） */
+  groundY: number;
+  /** 局部高差 */
+  reliefM: number;
+  /** 墙体底（地面向下裙边） */
+  baseY: number;
+  /** 屋顶 */
+  topY: number;
+  skirtM: number;
+  /** 基座相对最低采样点的间隙，正常应为 0（负数表示嵌入地面） */
+  gapM: number;
+}
+
+/** 由一组采样高程得到贴合参数：基座取最小高程，裙边向下 */
+export function fitHeights(samples: readonly number[], height: number): HeightFit {
+  if (samples.length === 0) {
+    return {
+      groundY: 0,
+      reliefM: 0,
+      baseY: -SKIRT_MIN_M,
+      topY: height,
+      skirtM: SKIRT_MIN_M,
+      gapM: 0,
+    };
+  }
+  let min = Number.POSITIVE_INFINITY;
+  let max = Number.NEGATIVE_INFINITY;
+  for (const value of samples) {
+    if (value < min) min = value;
+    if (value > max) max = value;
+  }
+  const reliefM = max - min;
+  const skirtM = skirtHeight(reliefM);
+  const groundY = min;
+  return {
+    groundY,
+    reliefM,
+    baseY: groundY - skirtM,
+    topY: groundY + height,
+    skirtM,
+    gapM: Math.max(0, groundY - min),
+  };
+}
+
+/** OSM footprint：采样每个顶点 + 顶点平均中心 */
+export function fitFootprint(
+  vertices: Float32Array,
+  centerX: number,
+  centerZ: number,
+  height: number,
+  heightAt: (x: number, z: number) => number,
+  dsmOffset = DSM_URBAN_OFFSET_M,
+): HeightFit & { samples: number[] } {
+  const samples: number[] = [];
+  let sx = 0;
+  let sz = 0;
+  for (let i = 0; i < vertices.length; i += 2) {
+    const x = centerX + vertices[i];
+    const z = centerZ + vertices[i + 1];
+    samples.push(heightAt(x, z));
+    sx += x;
+    sz += z;
+  }
+  const count = vertices.length / 2;
+  samples.push(heightAt(sx / count, sz / count));
+  const corrected = samples.map((value) => value - dsmOffset);
+  return { ...fitHeights(corrected, height), samples };
+}
+
+/** 程序化矩形：四角 + 中心（考虑绕 Y 旋转） */
+export function fitRectangle(
+  record: BuildingRecord,
+  heightAt: (x: number, z: number) => number,
+  dsmOffset = DSM_URBAN_OFFSET_M,
+): HeightFit & { samples: number[] } {
+  const cos = Math.cos(record.rotation);
+  const sin = Math.sin(record.rotation);
+  const halfW = record.width / 2;
+  const halfD = record.depth / 2;
+  const corners: Array<[number, number]> = [
+    [-halfW, -halfD],
+    [halfW, -halfD],
+    [halfW, halfD],
+    [-halfW, halfD],
+    [0, 0],
+  ];
+  const samples = corners.map(([dx, dz]) => {
+    const x = record.x + dx * cos + dz * sin;
+    const z = record.z - dx * sin + dz * cos;
+    return heightAt(x, z) - dsmOffset;
+  });
+  return { ...fitHeights(samples, record.height), samples };
+}
+
+export interface OsmFootprintStats {
+  buildings: number;
+  vertices: number;
+  triangles: number;
+  /** 采样到的最大局部高差 */
+  maxReliefM: number;
+  /** 高差最大的 OSM 建筑，冒烟截图用它定位 */
+  slopeBuildingId: number | null;
+  slopeEast: number;
+  slopeNorth: number;
+  slopeReliefM: number;
+  /** 全部 OSM 建筑里基座高于最低采样点的最大间隙（应 ≤ 0.2m） */
+  maxGapM: number;
+}
+
+export interface OsmGeometry {
+  positions: Float32Array;
+  normals: Float32Array;
+  colors: Float32Array;
+  baseYs: Float32Array;
+  indices: Uint32Array;
+  /** 每个三角形 → buildingId（拾取用） */
+  triangleBuildingIds: Uint32Array;
+  /** buildingId → 顶点区间（高亮时改顶点色） */
+  vertexRanges: Map<number, { start: number; count: number }>;
+  baseColors: Float32Array;
+  stats: OsmFootprintStats;
+}
+
+/**
+ * 把 OSM footprint 合并成一个 BufferGeometry 的数据：
+ * 屋顶（三角化）+ 墙体（含向下裙边），每个面独立顶点以获得硬边法线。
+ * 顶点色 = 逐栋色调 × 「底暗顶亮」，与 InstancedMesh 的观感一致。
+ */
+export function buildOsmGeometry(
+  footprints: readonly FootprintRecord[],
+  records: readonly BuildingRecord[],
+  heightAt: (x: number, z: number) => number,
+  dsmOffset = DSM_URBAN_OFFSET_M,
+): OsmGeometry {
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const colors: number[] = [];
+  const baseYs: number[] = [];
+  const indices: number[] = [];
+  const triangleBuildingIds: number[] = [];
+  const vertexRanges = new Map<number, { start: number; count: number }>();
+  let maxReliefM = -1;
+  let slopeBuildingId: number | null = null;
+  let slopeEast = 0;
+  let slopeNorth = 0;
+  let slopeReliefM = 0;
+  let maxGapM = 0;
+  let triangleCount = 0;
+
+  for (const footprint of footprints) {
+    const record = records[footprint.buildingId];
+    if (!record) continue;
+    const ring = normalizeRingCw(footprint.vertices);
+    const fit = fitFootprint(
+      footprint.vertices,
+      record.x,
+      record.z,
+      record.height,
+      heightAt,
+      dsmOffset,
+    );
+    maxGapM = Math.max(maxGapM, fit.gapM);
+    if (fit.reliefM > maxReliefM) {
+      maxReliefM = fit.reliefM;
+      slopeBuildingId = footprint.buildingId;
+      slopeEast = record.x;
+      slopeNorth = -record.z;
+      slopeReliefM = fit.reliefM;
+    }
+
+    const [tr, tg, tb] = buildingTint(record);
+    const vertexStart = positions.length / 3;
+    const baseY = fit.groundY;
+    const wallBottom = fit.baseY;
+    const topY = fit.topY;
+
+    const shadeAt = (y: number): number => {
+      const t = Math.max(0, Math.min(1, (y - fit.groundY) / Math.max(record.height, 1)));
+      return 0.92 + 0.1 * t;
+    };
+    const pushVertex = (
+      x: number,
+      y: number,
+      z: number,
+      nx: number,
+      ny: number,
+      nz: number,
+    ): number => {
+      positions.push(x, y, z);
+      normals.push(nx, ny, nz);
+      const shade = shadeAt(y);
+      colors.push(tr * shade, tg * shade, tb * shade);
+      baseYs.push(baseY);
+      return positions.length / 3 - 1;
+    };
+
+    // 墙体 + 向下裙边：每个环边一个四边形
+    for (let i = 0; i < ring.length; i += 1) {
+      const a = ring[i];
+      const b = ring[(i + 1) % ring.length];
+      const ax = record.x + a.x;
+      const az = record.z + a.z;
+      const bx = record.x + b.x;
+      const bz = record.z + b.z;
+      const dx = bx - ax;
+      const dz = bz - az;
+      const length = Math.hypot(dx, dz);
+      if (length < 1e-6) continue;
+      const nx = -dz / length;
+      const nz = dx / length;
+
+      const i0 = pushVertex(ax, wallBottom, az, nx, 0, nz);
+      const i1 = pushVertex(bx, wallBottom, bz, nx, 0, nz);
+      const i2 = pushVertex(ax, topY, az, nx, 0, nz);
+      const i3 = pushVertex(bx, topY, bz, nx, 0, nz);
+      indices.push(i0, i1, i2, i1, i3, i2);
+      triangleBuildingIds.push(footprint.buildingId, footprint.buildingId);
+      triangleCount += 2;
+    }
+
+    // 屋顶：三角化（顺时针环 → +Y）
+    const roofTriangles = triangulateFootprint(footprint.vertices);
+    for (let i = 0; i < roofTriangles.length; i += 3) {
+      const a = ring[roofTriangles[i]];
+      const b = ring[roofTriangles[i + 1]];
+      const c = ring[roofTriangles[i + 2]];
+      const ia = pushVertex(record.x + a.x, topY, record.z + a.z, 0, 1, 0);
+      const ib = pushVertex(record.x + b.x, topY, record.z + b.z, 0, 1, 0);
+      const ic = pushVertex(record.x + c.x, topY, record.z + c.z, 0, 1, 0);
+      indices.push(ia, ib, ic);
+      triangleBuildingIds.push(footprint.buildingId);
+      triangleCount += 1;
+    }
+
+    vertexRanges.set(footprint.buildingId, {
+      start: vertexStart,
+      count: positions.length / 3 - vertexStart,
+    });
+  }
+
+  return {
+    positions: new Float32Array(positions),
+    normals: new Float32Array(normals),
+    colors: new Float32Array(colors),
+    baseYs: new Float32Array(baseYs),
+    indices: new Uint32Array(indices),
+    triangleBuildingIds: new Uint32Array(triangleBuildingIds),
+    vertexRanges,
+    baseColors: new Float32Array(colors),
+    stats: {
+      buildings: footprints.length,
+      vertices: positions.length / 3,
+      triangles: triangleCount,
+      maxReliefM,
+      slopeBuildingId,
+      slopeEast,
+      slopeNorth,
+      slopeReliefM,
+      maxGapM,
+    },
+  };
+}

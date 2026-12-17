@@ -1,6 +1,6 @@
 import type { AssetSummary, BuildingRecord, DemLevel } from '../assets/schema';
 import type { QualityProfile, QualityTier } from '../quality/quality';
-import type { RoadNameStats } from '../scene/createScene';
+import type { FootprintStats, RoadNameStats } from '../scene/createScene';
 import type { TerrainLodStats } from '../scene/terrainLodMesh';
 import type { LabelStats } from '../ui/labels';
 import type { BenchResult } from './bench';
@@ -56,6 +56,17 @@ export interface PoiInfo {
   north: number;
 }
 
+/** 当前城市与切换耗时 */
+export interface CitySnapshot {
+  id: string;
+  nameZh: string;
+  lastSwitchMs: number | null;
+  buildings: number;
+  bytes: number;
+  edgeMeters: number;
+  poiCount: number;
+}
+
 /** 脚本可读的完整快照：帧时间统计 + 质量档位 + 资产概况 + 标签 / LOD / 相机 + 拾取 / 飞行 */
 export interface PerfSnapshot extends PerfReport {
   tier: QualityTier;
@@ -64,9 +75,12 @@ export interface PerfSnapshot extends PerfReport {
   labelMax: number;
   renderedBuildings: number;
   assets: AssetSummary;
+  city: CitySnapshot;
   labels: LabelStats;
   /** 贴地路名：1 个合并网格 + 2048 图集 */
   roadNames: RoadNameStats;
+  /** OSM 真实 footprint 合并网格与地形贴合统计 */
+  footprints: FootprintStats;
   lod: TerrainLodStats & { buildingLevel: DemLevel };
   camera: CameraSnapshot;
   card: {
@@ -116,6 +130,9 @@ export interface PerfApi {
   }[];
   /** POI 轻量信息（含关联建筑下标） */
   getPois(): PoiInfo[];
+  /** 运行时切城：重新加载 manifest、重建全部图层并复位相机，返回耗时 ms */
+  setCity(city: string): Promise<number>;
+  getCityId(): string;
   getBuildingRecord(buildingId: number): BuildingRecord | null;
   /** ENU → 屏幕像素，冒烟用它定位可点击的建筑 */
   projectToScreen(

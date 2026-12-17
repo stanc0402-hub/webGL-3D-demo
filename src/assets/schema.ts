@@ -92,6 +92,45 @@ export interface BuildingChunk {
   osmCount: number;
 }
 
+/* ------------------------------------------------------------------ *
+ * OSM footprint（footprints.bin）
+ * ------------------------------------------------------------------ */
+
+/** 魔数 ASCII 'FPT1' */
+export const FOOTPRINT_MAGIC = 0x46505431;
+export const FOOTPRINT_VERSION = 1;
+export const FOOTPRINT_HEADER_BYTES = 32;
+export const FOOTPRINT_RECORD_BYTES = 16;
+
+/**
+ * footprints.bin 布局（全部小端序）：
+ *
+ * 头 32B：magic u32 | version u16 | count u16 | vertexTotal u32 |
+ *         recordOffset u32 | vertexOffset u32 | reserved u32 ×3
+ * 记录 count × 16B：buildingId u32 | vertexCount u16 | materialId u16 |
+ *                   height f32 | flags u16 | reserved u16
+ * 顶点 vertexTotal × 8B：localX f32 | localZ f32
+ *
+ * 顶点是相对 buildings.bin 同下标记录 (x,z) 的局部场景坐标（x=东，z=南），
+ * 环按逆时针（俯视）存储，运行时用耳切法三角化。
+ */
+export interface FootprintRecord {
+  /** 对应 buildings.bin 排序后的记录下标 */
+  buildingId: number;
+  /** 局部顶点 [x0,z0,x1,z1,...]（米） */
+  vertices: Float32Array;
+  height: number;
+  materialId: number;
+  flags: number;
+}
+
+export interface FootprintChunk {
+  count: number;
+  vertexCount: number;
+  byteLength: number;
+  records: FootprintRecord[];
+}
+
 /** DEM 层级：近档 33×33、远档 17×17 */
 export type DemLevel = 'near' | 'far';
 
@@ -182,7 +221,7 @@ export interface AssetFileMeta {
   path: string;
   bytes: number;
   sha256: string;
-  kind: 'buildings' | 'dem-tile' | 'parks' | 'roads' | 'water';
+  kind: 'buildings' | 'footprints' | 'pois' | 'dem-tile' | 'parks' | 'roads' | 'water';
   count?: number;
   recordBytes?: number;
   level?: DemLevel;
@@ -209,8 +248,23 @@ export interface DatasetMeta {
 }
 
 /** public/assets/manifest.json */
+export interface CityManifestMeta {
+  id: string;
+  nameZh: string;
+  nameEn: string;
+  center: { lon: number; lat: number; height: number };
+  edgeMeters: number;
+  tile: { sizeMeters: number; tilesPerSide: number; nearNodes: number; farNodes: number };
+  density: { buildings: number; clusters: number; parks: number };
+  rules: { cluster: string; park: string };
+  poiFile: string | null;
+  crs: string;
+  attribution: string;
+}
+
 export interface AssetManifest {
   version: number;
+  city: CityManifestMeta | null;
   dataset: DatasetMeta;
   terrain: { tiles: DemTileMeta[] };
   assets: AssetFileMeta[];

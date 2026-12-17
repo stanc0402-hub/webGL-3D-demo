@@ -6,8 +6,15 @@ import {
   type BuildingRecord,
   type DemLevel,
 } from './assets/schema';
+import {
+  CITY_OPTIONS,
+  cityOption,
+  resolveCityId,
+  type CityId,
+} from './cities';
 import { createEnuFrame } from './geo/enu';
 import { installPerfApi, type PerfApi, type PerfSnapshot } from './perf/api';
+import { buildPoisFromFile } from './poi/poiFile';
 import { buildPoiBuildingMap, buildPois, type Poi } from './poi/pois';
 import {
   BENCH_POSES,
@@ -93,9 +100,13 @@ function summarize(assets: LoadedAssets, tier: QualityTier): AssetSummary {
   };
 }
 
-function describeStatus(profile: QualityProfile, assets: AssetSummary): string {
+function describeStatus(
+  profile: QualityProfile,
+  assets: AssetSummary,
+  cityName = '株洲',
+): string {
   const dem = assets.dem[profile.demLevel];
-  return `真实数据 · ${assets.buildingCount} 建筑 · 道路 ${assets.layers.roads} · DEM ${dem.gridSize}×${dem.gridSize} · ${profile.tier}`;
+  return `${cityName} · 真实数据 · ${assets.buildingCount} 建筑 · 道路 ${assets.layers.roads} · DEM ${dem.gridSize}×${dem.gridSize} · ${profile.tier}`;
 }
 
 /** 读取 WebGL renderer / vendor（Chrome 上能看到 SwiftShader） */
@@ -147,35 +158,48 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
     : resolveInitialTier({ search: window.location.search, storage, nav: navigator });
   const quality = new QualityController(initialTier);
 
+  let cityId: CityId = resolveCityId(search.get('city'));
   const sceneBundle: SceneBundle = createScene(canvas);
   const monitor = new PerfMonitor({ windowMs: WINDOW_MS });
   const watchdog = new AdaptiveTierWatchdog(quality.tier);
 
-  // 真实资产：public/assets 由 scripts/build-assets.mjs 生成
-  const loaded = await loadAssets();
-  const assetSummary = summarize(loaded, quality.tier);
+  // 真实资产：public/assets/<city>/ 由 scripts/build-assets.mjs 生成
+  let loaded: LoadedAssets = await loadAssets(cityId);
+  let assetSummary = summarize(loaded, quality.tier);
   assetSummary.activeDemLevel = quality.profile.demLevel;
 
   sceneBundle.setTerrain(loaded.terrain);
-  sceneBundle.setBuildings(loaded.buildings);
+  sceneBundle.setBuildings(loaded.buildings, loaded.footprints);
   sceneBundle.setParks(loaded.parks.items);
   sceneBundle.setRoads(loaded.roads.items);
   sceneBundle.setWater(loaded.water);
 
   // 详情卡经纬度换算使用数据集原点，与构建脚本保持一致
-  const enuFrame = createEnuFrame(loaded.manifest.dataset.origin);
+  let enuFrame = createEnuFrame(loaded.manifest.dataset.origin);
 
   // M1 第一批 POI：神农城 + 10 个公园 + roads.json 里有名字的桥（120m 内有建筑才做拾取联动）
-  const pois = buildPois({
-    parks: loaded.parks,
-    roads: loaded.roads,
-    buildings: loaded.buildings.records,
-    frame: enuFrame,
-    heightAt: (x, z) => sceneBundle.heightAt(x, z),
-    landmarkBuildingId: sceneBundle.getLandmarkBuildingId(),
-  });
-  const poisById = new Map(pois.map((poi) => [poi.id, poi]));
-  const poiByBuildingId = buildPoiBuildingMap(pois);
+  let pois: Poi[] = buildPoisForCity(loaded);
+  let poisById = new Map(pois.map((poi) => [poi.id, poi]));
+  let poiByBuildingId = buildPoiBuildingMap(pois);
+
+  function buildPoisForCity(assets: LoadedAssets): Poi[] {
+    if (assets.poiFile && assets.poiFile.length > 0) {
+      return buildPoisFromFile(
+        assets.poiFile,
+        enuFrame,
+        (x, z) => sceneBundle.heightAt(x, z),
+        assets.buildings.records,
+      );
+    }
+    return buildPois({
+      parks: assets.parks,
+      roads: assets.roads,
+      buildings: assets.buildings.records,
+      frame: enuFrame,
+      heightAt: (x, z) => sceneBundle.heightAt(x, z),
+      landmarkBuildingId: sceneBundle.getLandmarkBuildingId(),
+    });
+  }
 
   // 路名烘焙：57 个唯一名称剔除 2 个桥名后烘焙 55 条 → 2048 图集 → 1 个合并网格
   const roadNameStats = await sceneBundle.setRoadNames(
@@ -198,6 +222,104 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
 
   const card = createDetailCard(cardRoot);
   let activeLabelId: string | null = null;
+
+  /** 用一批已加载资产重建地形 / 建筑 / 图层 / POI / 标签；路名异步烘焙不阻塞切城 */
+  async function applyCityAssets(assets: LoadedAssets): Promise<void> {
+    loaded = assets;
+    cityId = assets.cityId;
+    enuFrame = createEnuFrame(assets.manifest.dataset.origin);
+
+    sceneBundle.setTerrain(assets.terrain);
+    sceneBundle.setBuildings(assets.buildings, assets.footprints);
+    sceneBundle.setParks(assets.parks.items);
+    sceneBundle.setRoads(assets.roads.items);
+    sceneBundle.setWater(assets.water);
+
+    pois = buildPoisForCity(assets);
+    poisById = new Map(pois.map((poi) => [poi.id, poi]));
+    poiByBuildingId = buildPoiBuildingMap(pois);
+
+    sceneBundle.clearRoadNames();
+    rebuildRoadNamesAsync(assets, pois.map((poi) => poi.titleZh));
+
+    labels.setSpecs(buildLabelSpecs(assets, pois));
+    labels.setCap(quality.tier === 'low' ? LABEL_CAP.low : LABEL_CAP.default);
+    labels.setFocus(null);
+    activeLabelId = null;
+
+    assetSummary = summarize(assets, quality.tier);
+    assetSummary.activeDemLevel = quality.profile.demLevel;
+  }
+
+  let roadNameToken = 0;
+  let roadNameQueue: Promise<void> = Promise.resolve();
+
+  /** 路名图集首次烘焙要 2–4s（软件 canvas PNG），放到切城之后异步做，保证切城 ≤1s */
+  function rebuildRoadNamesAsync(assets: LoadedAssets, excludeNames: readonly string[]): void {
+    const token = (roadNameToken += 1);
+    roadNameQueue = roadNameQueue.then(async () => {
+      if (token !== roadNameToken) return;
+      try {
+        const stats = await sceneBundle.setRoadNames(assets.roads.items, excludeNames);
+        if (token !== roadNameToken) {
+          sceneBundle.clearRoadNames();
+          return;
+        }
+        console.info(`[road-names:${assets.cityId}]`, stats);
+        hud.update(getSnapshot());
+      } catch (error) {
+        console.error('[road-names]', error);
+      }
+    });
+  }
+
+  let citySwitching = false;
+  let lastCitySwitchMs: number | null = null;
+
+  /** 运行时切城：重新加载 manifest → 重建全部图层 → 复位相机；旧对象由各 setter 释放 */
+  async function switchCity(
+    nextCity: CityId,
+    options: { updateUrl?: boolean } = {},
+  ): Promise<number> {
+    if (citySwitching) throw new Error('城市切换正在进行中');
+    if (benchRunning) throw new Error('基准采集期间不能切换城市');
+    if (nextCity === cityId) return lastCitySwitchMs ?? 0;
+
+    const startedAt = performance.now();
+    citySwitching = true;
+    try {
+      hud.setStatus(`切换到${cityOption(nextCity).nameZh}：加载资产…`);
+      const assets = await loadAssets(nextCity);
+
+      // 先清交互与旧城市 DOM，再替换场景对象
+      closeAll();
+      card.close();
+      sceneBundle.cancelFlight();
+      sceneBundle.cancelFocus();
+      sceneBundle.setHighlight(null);
+      labels.setSpecs([]);
+
+      await applyCityAssets(assets);
+      sceneBundle.applyQuality(quality.profile);
+      sceneBundle.resetView();
+      // 三档着色器已在冷启动预热过，切城只需换几何/纹理，不再重复预热（真机 <1s 的关键）
+
+      lastCitySwitchMs = Math.round(performance.now() - startedAt);
+      if (options.updateUrl !== false) {
+        const url = new URL(window.location.href);
+        url.searchParams.set('city', nextCity);
+        history.replaceState(null, '', url);
+      }
+      hud.setCity(nextCity);
+      hud.setStatus(
+        `${describeStatus(quality.profile, assetSummary, cityOption(nextCity).nameZh)} · 切城 ${lastCitySwitchMs}ms`,
+      );
+      hud.update(getSnapshot());
+      return lastCitySwitchMs;
+    } finally {
+      citySwitching = false;
+    }
+  }
 
   function currentPoiId(): string | null {
     return activeLabelId !== null && poisById.has(activeLabelId) ? activeLabelId : null;
@@ -575,6 +697,15 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
   }
 
   const hud: Hud = createHud({
+    cities: CITY_OPTIONS,
+    initialCity: cityId,
+    onCityChange: (next: string) => {
+      if (next === cityId) return;
+      void switchCity(next as CityId).catch((error: unknown) => {
+        console.error('[city-switch]', error);
+        hud.setStatus(`切城失败：${error instanceof Error ? error.message : String(error)}`);
+      });
+    },
     onQualityChange: (tier: QualityTier) => {
       changeTierManually(tier);
     },
@@ -599,7 +730,7 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
     labels.setCap(profile.tier === 'low' ? LABEL_CAP.low : LABEL_CAP.default);
     sceneBundle.applyQuality(profile);
     hud.setTier(profile.tier);
-    hud.setStatus(describeStatus(profile, assetSummary));
+    hud.setStatus(describeStatus(profile, assetSummary, cityOption(cityId).nameZh));
     persistTier(storage, profile.tier);
   });
 
@@ -656,6 +787,16 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
       labelMax: quality.profile.labelMax,
       renderedBuildings: sceneBundle.getRenderedBuildingCount(),
       assets: assetSummary,
+      city: {
+        id: cityId,
+        nameZh: cityOption(cityId).nameZh,
+        lastSwitchMs: lastCitySwitchMs,
+        buildings: assetSummary.buildingCount,
+        bytes: assetSummary.totalBytes,
+        edgeMeters: loaded.manifest.city?.edgeMeters ?? 4000,
+        poiCount: pois.length,
+      },
+      footprints: sceneBundle.getFootprintStats(),
       labels: labels.getStats(),
       roadNames: sceneBundle.getRoadNameStats(),
       lod: { ...sceneBundle.getTerrainStats(), buildingLevel: sceneBundle.getBuildingLod() },
@@ -852,6 +993,12 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
     get isBenchRunning(): boolean {
       // 预编译 / 预热还没结束、或已经采完，都不算“采集中”
       return benchRunning && benchStartAt !== null;
+    },
+    setCity(id: string): Promise<number> {
+      return switchCity(id as CityId);
+    },
+    getCityId(): string {
+      return cityId;
     },
   };
   installPerfApi(api);
