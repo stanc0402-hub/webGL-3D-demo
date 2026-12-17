@@ -1065,3 +1065,162 @@ test('M2 多城市：切到长沙再切回株洲，≤1s 且无残留', async ({
   expect(search).toContain('city=zhuzhou');
   expect(consoleErrors).toEqual([]);
 });
+
+test('M2 展示模式：两城进出、切城保持、云 / 标签 / 相机恢复', async ({ page }) => {
+  const consoleErrors: string[] = [];
+  page.on('console', (message) => {
+    if (message.type() === 'error') consoleErrors.push(message.text());
+  });
+  page.on('pageerror', (error) => consoleErrors.push(`pageerror: ${error.message}`));
+
+  // 1) URL 进入展示模式（与 ?city= 兼容）
+  await page.goto('/?view=display&city=zhuzhou&quality=high');
+  await page.waitForFunction(() => window.__PERF_API__?.ready === true, undefined, {
+    timeout: 120_000,
+  });
+  await page.waitForTimeout(900);
+
+  const zh = await page.evaluate(() => window.__PERF_API__!.getReport());
+  console.log('[smoke] 展示模式 株洲', {
+    display: zh.display,
+    drawCalls: zh.drawCalls,
+    triangles: zh.triangles,
+    camera: zh.camera,
+  });
+
+  expect(zh.display.active).toBe(true);
+  expect(zh.display.clouds).toBeGreaterThanOrEqual(8);
+  expect(zh.display.clouds).toBeLessThanOrEqual(12);
+  expect(zh.display.contactShadow).toBe(true);
+  expect(zh.display.fov).toBeGreaterThanOrEqual(22);
+  expect(zh.display.fov).toBeLessThanOrEqual(28);
+  // 近正交机位：距离远大于标准模式，且被夹在展示缩放区间内
+  expect(zh.camera.distance).toBeGreaterThan(3000);
+  expect(zh.camera.distance).toBeGreaterThanOrEqual(zh.display.minDistance);
+  expect(zh.camera.distance).toBeLessThanOrEqual(zh.display.maxDistance);
+  expect(zh.camera.y).toBeGreaterThan(0);
+  expect(zh.drawCalls).toBeLessThanOrEqual(30);
+  expect(zh.city.id).toBe('zhuzhou');
+
+  // 展示标签：10–14 个，圆形图标都是内联 SVG，不出现道路 kind
+  expect(zh.display.labels.total).toBeGreaterThanOrEqual(10);
+  expect(zh.display.labels.total).toBeLessThanOrEqual(14);
+  expect(zh.display.labels.visible).toBeGreaterThanOrEqual(10);
+  const zhLabelKinds = await page.evaluate(() =>
+    [...document.querySelectorAll('#display-labels .display-label')].map((el) => ({
+      kind: (el as HTMLElement).dataset.kind,
+      hasIcon: Boolean(el.querySelector('.display-label__icon svg')),
+    })),
+  );
+  expect(zhLabelKinds.length).toBe(zh.display.labels.total);
+  expect(zhLabelKinds.every((item) => item.hasIcon)).toBe(true);
+  expect(zhLabelKinds.every((item) => item.kind !== 'road')).toBe(true);
+  expect(zhLabelKinds.map((item) => item.kind)).toContain('water');
+
+  // 常驻性能 HUD / 档位 / 城市切换全部隐藏，只留标题、退出与不显眼的城市切换
+  await expect(page.locator('#hud')).toBeHidden();
+  await expect(page.locator('#display-ui')).toBeVisible();
+  expect(await page.locator('#display-title-zh').textContent()).toBe('株洲');
+  expect(await page.locator('#display-title-en').textContent()).toBe('Zhuzhou');
+  await expect(page.locator('#display-exit')).toBeVisible();
+  await expect(page.locator('#display-city-select')).toBeVisible();
+  expect(new URL(page.url()).searchParams.get('view')).toBe('display');
+  await page.screenshot({ path: resolve(OUT_DIR, 'm2-display-zhuzhou.png') });
+
+  // 小幅旋转 / 缩放夹紧：滚轮到极限也不越界，拖拽不会转到板下
+  await page.mouse.move(720, 450);
+  for (let i = 0; i < 10; i += 1) await page.mouse.wheel(0, 400);
+  await page.waitForTimeout(300);
+  const zoomOut = await page.evaluate(() => window.__PERF_API__!.getReport());
+  expect(zoomOut.camera.distance).toBeLessThanOrEqual(zh.display.maxDistance + 2);
+  for (let i = 0; i < 14; i += 1) await page.mouse.wheel(0, -400);
+  await page.waitForTimeout(300);
+  const zoomIn = await page.evaluate(() => window.__PERF_API__!.getReport());
+  expect(zoomIn.camera.distance).toBeGreaterThanOrEqual(zh.display.minDistance - 2);
+
+  await page.mouse.move(720, 450);
+  await page.mouse.down();
+  await page.mouse.move(720, 80, { steps: 12 });
+  await page.mouse.up();
+  await page.waitForTimeout(400);
+  const rotated = await page.evaluate(() => window.__PERF_API__!.getReport());
+  expect(rotated.camera.y).toBeGreaterThan(0);
+  expect(rotated.display.active).toBe(true);
+
+  // 复位到展示机位，便于后续切城截图
+  await page.evaluate(() => window.__PERF_API__!.resetView());
+  await page.waitForTimeout(400);
+
+  // 2) 切城后仍保持展示模式，云数量不变、旧城标签不残留
+  const displaySwitchMs = await page.evaluate(() => window.__PERF_API__!.setCity('changsha'));
+  console.log('[smoke] 展示模式切城耗时', displaySwitchMs);
+  expect(displaySwitchMs).toBeLessThanOrEqual(1_000);
+  expect(zh.display.lastSwitchMs ?? 9999).toBeLessThanOrEqual(1_000);
+  await page.waitForFunction(
+    () => window.__PERF_API__!.getReport().city.id === 'changsha',
+    undefined,
+    { timeout: 60_000 },
+  );
+  await page.waitForTimeout(900);
+
+  const cs = await page.evaluate(() => window.__PERF_API__!.getReport());
+  console.log('[smoke] 展示模式 长沙', {
+    display: cs.display,
+    drawCalls: cs.drawCalls,
+    triangles: cs.triangles,
+    camera: cs.camera,
+  });
+
+  expect(cs.display.active).toBe(true);
+  expect(cs.display.clouds).toBe(zh.display.clouds);
+  expect(cs.display.contactShadow).toBe(true);
+  expect(cs.drawCalls).toBeLessThanOrEqual(30);
+  expect(cs.display.labels.total).toBeGreaterThanOrEqual(10);
+  expect(cs.display.labels.total).toBeLessThanOrEqual(14);
+  expect(cs.display.labels.visible).toBeGreaterThanOrEqual(10);
+  const kinds = cs.display.labels;
+  expect(kinds.plaza + kinds.water + kinds.park + kinds.bridge + kinds.landmark).toBeGreaterThan(0);
+  expect(await page.locator('#display-title-zh').textContent()).toBe('长沙');
+  expect(await page.locator('#display-title-en').textContent()).toBe('Changsha');
+  expect(await page.locator('#display-city-select').inputValue()).toBe('changsha');
+  expect(await page.locator('#display-labels [data-label-id="park-1"]').count()).toBe(0);
+  expect(await page.locator('#display-labels .display-label').count()).toBe(cs.display.labels.total);
+  // 切城后镜头仍装满整块 4.5km 沙盘
+  expect(cs.camera.distance).toBeGreaterThan(3000);
+  expect(cs.camera.distance).toBeLessThanOrEqual(cs.display.maxDistance);
+  await page.screenshot({ path: resolve(OUT_DIR, 'm2-display-changsha.png') });
+
+  // 3) 退出：HUD / 标签 / FOV / URL 全部恢复
+  await page.locator('#display-exit').click();
+  await page.waitForTimeout(700);
+  const exited = await page.evaluate(() => window.__PERF_API__!.getReport());
+  expect(exited.display.active).toBe(false);
+  expect(exited.display.clouds).toBe(0);
+  expect(exited.display.contactShadow).toBe(false);
+  expect(exited.display.fov).toBe(55);
+  expect(exited.labels.enabled).toBe(true);
+  await expect(page.locator('#hud')).toBeVisible();
+  await expect(page.locator('#display-ui')).toBeHidden();
+  expect(new URL(page.url()).searchParams.has('view')).toBe(false);
+  // 相机回到标准初始机位
+  expect(exited.camera.x).toBeCloseTo(620, 0);
+  expect(exited.camera.y).toBeCloseTo(515, 0);
+  expect(exited.camera.z).toBeCloseTo(760, 0);
+
+  // 4) HUD 按钮进入 / Esc 退出，来回切换无残留
+  await page.locator('#display-toggle').click();
+  await expect
+    .poll(() => page.evaluate(() => window.__PERF_API__!.isDisplayMode()), { timeout: 10_000 })
+    .toBe(true);
+  expect(new URL(page.url()).searchParams.get('view')).toBe('display');
+  await page.keyboard.press('Escape');
+  await expect
+    .poll(() => page.evaluate(() => window.__PERF_API__!.isDisplayMode()), { timeout: 10_000 })
+    .toBe(false);
+  const final = await page.evaluate(() => window.__PERF_API__!.getReport());
+  expect(final.display.clouds).toBe(0);
+  expect(final.display.fov).toBe(55);
+  await expect(page.locator('#hud')).toBeVisible();
+
+  expect(consoleErrors).toEqual([]);
+});

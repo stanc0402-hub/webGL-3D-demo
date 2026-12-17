@@ -18,6 +18,8 @@ export interface HudOptions {
   onToggleHighlight: () => void;
   /** DOM 标签层开关（贴地路名不受影响） */
   onToggleLabels: () => void;
+  /** 进入 / 退出展示模式 */
+  onToggleDisplay: () => void;
 }
 
 export interface Hud {
@@ -167,6 +169,7 @@ export function createHud(options: HudOptions): Hud {
   const resetButton = document.querySelector<HTMLButtonElement>('#view-reset');
   const highlightButton = document.querySelector<HTMLButtonElement>('#highlight-toggle');
   const labelButton = document.querySelector<HTMLButtonElement>('#label-toggle');
+  const displayButton = document.querySelector<HTMLButtonElement>('#display-toggle');
   const citySelect = document.querySelector<HTMLSelectElement>('#city-select');
   const valueEls = new Map<string, HTMLElement>();
 
@@ -216,6 +219,9 @@ export function createHud(options: HudOptions): Hud {
 
   const handleLabelToggle = (): void => options.onToggleLabels();
   labelButton?.addEventListener('click', handleLabelToggle);
+
+  const handleDisplayToggle = (): void => options.onToggleDisplay();
+  displayButton?.addEventListener('click', handleDisplayToggle);
 
   const handleCityChange = (): void => {
     if (citySelect?.value) options.onCityChange?.(citySelect.value);
@@ -287,6 +293,7 @@ export function createHud(options: HudOptions): Hud {
       resetButton?.removeEventListener('click', handleReset);
       highlightButton?.removeEventListener('click', handleHighlightToggle);
       labelButton?.removeEventListener('click', handleLabelToggle);
+      displayButton?.removeEventListener('click', handleDisplayToggle);
       citySelect?.removeEventListener('change', handleCityChange);
     },
   };

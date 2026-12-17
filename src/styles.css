@@ -544,3 +544,230 @@ html[data-app-ready='1'] .boot-mask {
   color: #c0392b;
   font-weight: 600;
 }
+
+/* ----------------------------- 展示模式 ----------------------------- */
+
+/* 展示模式：奶油色背景，canvas 透明，直接透出这层底色 */
+html[data-display='1'] body {
+  background:
+    radial-gradient(120% 90% at 50% 6%, #fffaf0 0%, rgba(255, 250, 240, 0) 62%),
+    linear-gradient(180deg, #f9f3e6 0%, #f6eedf 46%, #f1e6d3 100%);
+}
+
+/* 展示模式只留标题、退出与不显眼的城市切换 */
+html[data-display='1'] #hud,
+html[data-display='1'] #detail-card,
+html[data-display='1'] .label-layer,
+html[data-display='1'] #bench-panel {
+  display: none !important;
+}
+
+.hud__display {
+  margin-top: 6px;
+  border-color: rgba(47, 125, 82, 0.35);
+  color: #20503a;
+}
+
+.hud__display:hover {
+  border-color: var(--accent);
+  background: rgba(47, 125, 82, 0.08);
+}
+
+.display {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 5;
+}
+
+.display[hidden] {
+  display: none;
+}
+
+.display__title {
+  position: absolute;
+  top: 30px;
+  left: 34px;
+  padding: 14px 20px 13px;
+  border: 1px solid rgba(93, 77, 55, 0.16);
+  border-radius: 14px;
+  background: rgba(255, 251, 242, 0.78);
+  box-shadow: 0 10px 30px rgba(93, 77, 55, 0.1);
+  backdrop-filter: blur(6px);
+}
+
+.display__eyebrow {
+  margin: 0 0 6px;
+  color: #9a8a70;
+  font-size: 10px;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+}
+
+.display__zh {
+  margin: 0;
+  color: #3c3328;
+  font-size: 26px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  line-height: 1.1;
+}
+
+.display__en {
+  margin: 4px 0 0;
+  color: #8d7c63;
+  font-size: 12px;
+  letter-spacing: 0.22em;
+  text-transform: uppercase;
+}
+
+.display__city {
+  position: absolute;
+  top: 34px;
+  right: 34px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: 999px;
+  background: rgba(255, 251, 242, 0.55);
+  border: 1px solid rgba(93, 77, 55, 0.12);
+  opacity: 0.6;
+  transition: opacity 160ms ease;
+  pointer-events: auto;
+}
+
+.display__city:hover {
+  opacity: 1;
+}
+
+.display__city-label {
+  color: #9a8a70;
+  font-size: 10px;
+  letter-spacing: 0.12em;
+}
+
+.display__city-select {
+  border: none;
+  background: transparent;
+  color: #6d5f49;
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.display__city-select:focus-visible {
+  outline: 1px solid rgba(93, 77, 55, 0.4);
+  border-radius: 4px;
+}
+
+.display__exit {
+  position: absolute;
+  right: 32px;
+  bottom: 28px;
+  padding: 7px 16px;
+  border: 1px solid rgba(93, 77, 55, 0.22);
+  border-radius: 999px;
+  background: rgba(255, 251, 242, 0.8);
+  color: #6d5f49;
+  font: inherit;
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  cursor: pointer;
+  pointer-events: auto;
+  box-shadow: 0 6px 18px rgba(93, 77, 55, 0.1);
+}
+
+.display__exit:hover {
+  color: #3c3328;
+  border-color: rgba(93, 77, 55, 0.42);
+}
+
+/* 展示标签：圆形图标 + 胶囊 + 引线 + 圆点 */
+.display-labels {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.display-labels[hidden] {
+  display: none;
+}
+
+.display-label {
+  position: absolute;
+  top: 0;
+  left: 0;
+  opacity: 0;
+  transition: opacity 220ms ease;
+  will-change: transform, opacity;
+  --dc: #7a8b6a;
+}
+
+.display-label[data-kind='landmark'] { --dc: #c0593f; }
+.display-label[data-kind='park'] { --dc: #6f9a52; }
+.display-label[data-kind='bridge'] { --dc: #4f83a4; }
+.display-label[data-kind='plaza'] { --dc: #b0823f; }
+.display-label[data-kind='water'] { --dc: #4b93b8; }
+
+.display-label__dot {
+  position: absolute;
+  left: -3px;
+  top: -3px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--dc);
+  box-shadow: 0 0 0 2px rgba(255, 252, 245, 0.9);
+}
+
+.display-label__leader {
+  position: absolute;
+  left: 0;
+  top: calc(-34px - var(--lift, 0px));
+  width: 1px;
+  height: calc(32px + var(--lift, 0px));
+  background: linear-gradient(to top, rgba(93, 77, 55, 0.06), rgba(93, 77, 55, 0.42));
+}
+
+.display-label__capsule {
+  position: absolute;
+  left: 0;
+  top: calc(-36px - var(--lift, 0px));
+  transform: translate(-50%, -100%);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 11px 3px 4px;
+  border: 1px solid rgba(93, 77, 55, 0.16);
+  border-radius: 999px;
+  background: rgba(255, 252, 246, 0.94);
+  box-shadow: 0 4px 14px rgba(93, 77, 55, 0.14);
+  color: #3c3328;
+  font-size: 12px;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.display-label__icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--dc);
+  color: #fffdf7;
+  flex: 0 0 auto;
+}
+
+.display-label__icon svg {
+  width: 14px;
+  height: 14px;
+  display: block;
+}
+
+.display-label__name {
+  padding-right: 2px;
+}

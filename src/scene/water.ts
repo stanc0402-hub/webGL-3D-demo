@@ -122,7 +122,10 @@ void main() {
     ( vWaterWorld.x - uMapOrigin.x ) / uMapSize,
     ( uMapOrigin.y + vWaterWorld.z ) / uMapSize
   );
-  float encoded = texture2D( uHeightMap, clamp( uv, 0.0, 1.0 ) ).r;
+  // 数据里的河湖多边形会超出 4km 方框（如湘江、咸嘉湖）：
+  // 超出高度图范围直接裁掉，避免展示模式全览时水面悬空在沙盘外
+  if ( uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 ) discard;
+  float encoded = texture2D( uHeightMap, uv ).r;
   float terrainHeight = uHeightMin + encoded * ( uHeightMax - uHeightMin );
   float depth = uWaterLevel - terrainHeight;
 

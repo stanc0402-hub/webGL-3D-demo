@@ -48,9 +48,13 @@ export function clampHorizontal(value: number, limit = CAMERA_LIMIT_M): number {
 }
 
 /** 缩放距离夹到 [min, max] */
-export function clampDistance(distance: number): number {
-  if (!Number.isFinite(distance)) return ZOOM_LIMITS.min;
-  return Math.min(ZOOM_LIMITS.max, Math.max(ZOOM_LIMITS.min, distance));
+export function clampDistance(
+  distance: number,
+  min: number = ZOOM_LIMITS.min,
+  max: number = ZOOM_LIMITS.max,
+): number {
+  if (!Number.isFinite(distance)) return min;
+  return Math.min(max, Math.max(min, distance));
 }
 
 /**
@@ -79,24 +83,40 @@ export function clampCamera<T extends Vec2Like>(camera: T, limit = CAMERA_LIMIT_
 /**
  * 完整约束：先夹目标与相机水平范围，再按缩放距离把相机拉回合理区间，
  * 最后保证相机不低于地形 + 净空。heightAt 用场景坐标（x=东, z=南）。
+ *
+ * 展示模式的机位在 4.5km 沙盘之外（相机水平坐标约 ±4km），
+ * 因此通过 `skipHorizontal` 关掉 ±1900m 夹取，并用 `minDistance/maxDistance`
+ * 替代标准的 60–3200m 缩放范围；其余逻辑保持一致。
  */
 export function applyCameraConstraints(
   camera: Vec3Like,
   target: Vec3Like,
   heightAt: (x: number, z: number) => number,
-  options: { limit?: number; clearance?: number } = {},
+  options: {
+    limit?: number;
+    clearance?: number;
+    minDistance?: number;
+    maxDistance?: number;
+    /** 展示模式：不做 ±1900m 水平夹取 */
+    skipHorizontal?: boolean;
+  } = {},
 ): ClampReport {
   const limit = options.limit ?? CAMERA_LIMIT_M;
   const clearance = options.clearance ?? MIN_TERRAIN_CLEARANCE_M;
+  const skipHorizontal = options.skipHorizontal ?? false;
 
-  const clampedTarget = clampTarget(target, limit);
-  const clampedCamera = clampCamera(camera, limit);
+  const clampedTarget = skipHorizontal ? false : clampTarget(target, limit);
+  const clampedCamera = skipHorizontal ? false : clampCamera(camera, limit);
 
   const offsetX = camera.x - target.x;
   const offsetZ = camera.z - target.z;
   const offsetY = camera.y - target.y;
   const distance = Math.hypot(offsetX, offsetY, offsetZ);
-  const limited = clampDistance(distance);
+  const limited = clampDistance(
+    distance,
+    options.minDistance ?? ZOOM_LIMITS.min,
+    options.maxDistance ?? ZOOM_LIMITS.max,
+  );
 
   if (distance > 1e-6 && Math.abs(limited - distance) > 1e-6) {
     const scale = limited / distance;
@@ -104,7 +124,7 @@ export function applyCameraConstraints(
     camera.y = target.y + offsetY * scale;
     camera.z = target.z + offsetZ * scale;
     // 缩放后水平方向可能再次越界，二次夹取
-    clampCamera(camera, limit);
+    if (!skipHorizontal) clampCamera(camera, limit);
   }
 
   const ground = heightAt(camera.x, camera.z) + clearance;

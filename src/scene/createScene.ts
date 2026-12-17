@@ -14,7 +14,11 @@ import {
 import type { TerrainField } from '../assets/terrain';
 import { resolveDpr, type QualityProfile, type QualityTier } from '../quality/quality';
 import { applyCameraConstraints, clampHorizontal } from './cameraBounds';
+import { clipSegmentToBox } from './clip';
+import { CloudField } from './clouds';
 import { createDioramaBase, type DioramaBase } from './dioramaBase';
+import { createContactShadow, type ContactShadow } from './dioramaShadow';
+import { DISPLAY_VIEW, displayPose, type DisplayPoseInput } from './displayCamera';
 import { createFacadeMaterials } from './facadeMaterial';
 import { FLY_DURATION_MS, flightError, flightProgress, flightSample, type FlightPlan } from './flight';
 import {
@@ -23,7 +27,7 @@ import {
   fitRectangle,
   type OsmGeometry,
 } from './footprints';
-import { BUILDING_STYLES, LIGHTING, PALETTE, WATER_LEVEL_M } from './palette';
+import { BUILDING_STYLES, DIORAMA, DISPLAY, LIGHTING, PALETTE, WATER_LEVEL_M } from './palette';
 import {
   brightenColor,
   buildPickTiles,
@@ -34,6 +38,7 @@ import {
 } from './picking';
 import { loadOrBuildRoadNameAtlas } from './roadNameAtlas';
 import { RoadNameLayer, type RoadNameLayerStats } from './roadNameLayer';
+import { buildRoadRibbonGeometry } from './roadRibbon';
 import { selectRoadNameLabels } from './roadNames';
 import { snapShadowCenter } from './shadowSnap';
 import { createTerrainMaterial, type TerrainMaterial } from './terrainMaterial';
@@ -65,6 +70,8 @@ export interface CameraState {
   targetY: number;
   targetZ: number;
   distance: number;
+  /** 当前透视相机 FOV（展示模式 26°，标准模式 55°） */
+  fov: number;
   /** 屏幕像素 / 米（目标平面），标签分层依据 */
   pixelsPerMeter: number;
   width: number;
@@ -73,6 +80,21 @@ export interface CameraState {
   clamped: boolean;
   /** 本帧是否被地形顶起 */
   raisedFromTerrain: boolean;
+}
+
+/** 展示模式场景状态（HUD 隐藏时给脚本 / 冒烟读取） */
+export interface DisplaySceneState {
+  active: boolean;
+  /** 云朵组数（仅展示模式） */
+  clouds: number;
+  contactShadow: boolean;
+  fov: number;
+  /** 默认机位到目标的距离（展示模式） */
+  distance: number;
+  minDistance: number;
+  maxDistance: number;
+  /** 展示模式道路带三角形数（描边 + 核心合并 1 个 draw call） */
+  roadTriangles: number;
 }
 
 export interface ScreenPoint {
@@ -218,10 +240,13 @@ export interface SceneBundle {
   /** 镜头平移聚焦到指定 ENU 坐标，缩放层级不变 */
   focusOn(east: number, north: number): void;
   cancelFocus(): void;
-  /** 复位到初始机位 */
+  /** 复位到初始机位（展示模式下复位到展示机位） */
   resetView(): void;
   /** 直接设置视点（QA / 评审截图用）：目标 ENU 坐标 + 缩放距离 */
   setView(east: number, north: number, distance: number): void;
+  /** 进入 / 退出展示模式：切换机位、配色、光照、云与板下阴影，返回切换后的状态 */
+  setDisplayMode(active: boolean): DisplaySceneState;
+  getDisplayState(): DisplaySceneState;
   getCameraState(): CameraState;
   /** 世界坐标投影到屏幕像素（标签层用） */
   projectToScreen(east: number, north: number, height?: number): ScreenPoint;
@@ -250,6 +275,11 @@ function toPoints(flat: number[]): THREE.Vector2[] {
     points.pop();
   }
   return points;
+}
+
+/** 道路名含「桥」的折线走拱桥色，其余是普通道路 */
+function isBridgeRoad(road: RoadFeature): boolean {
+  return road.name?.includes('桥') ?? false;
 }
 
 export function createScene(canvas: HTMLCanvasElement): SceneBundle {
@@ -328,6 +358,29 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
   let terrainMaterial: TerrainMaterial | null = null;
   let diorama: DioramaBase | null = null;
   let poiRing: THREE.Mesh | null = null;
+
+  /* --------------------------- 展示模式 --------------------------- */
+
+  let displayActive = false;
+  let displayDistance = 0;
+  let displayClouds: CloudField | null = null;
+  let displayShadow: ContactShadow | null = null;
+  let displayRoadMesh: THREE.Mesh | null = null;
+  let displayRoadMaterial: THREE.MeshBasicMaterial | null = null;
+  let displayRoadTriangles = 0;
+  /** 进入展示模式前的标准机位 / 控制参数，退出时逐项还原 */
+  let displaySaved: {
+    position: THREE.Vector3;
+    target: THREE.Vector3;
+    fov: number;
+    near: number;
+    far: number;
+    minDistance: number;
+    maxDistance: number;
+    minPolarAngle: number;
+    maxPolarAngle: number;
+    enablePan: boolean;
+  } | null = null;
 
   /* --------------------------- 图层 --------------------------- */
 
@@ -542,31 +595,40 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
 
     const positions: number[] = [];
     const colors: number[] = [];
-    const roadColor = new THREE.Color(PALETTE.road);
-    const bridgeColor = new THREE.Color(PALETTE.roadBridge);
-    const waterColor = new THREE.Color(PALETTE.waterLine);
+    const roadColor = new THREE.Color(displayActive ? DISPLAY.roadCore : PALETTE.road);
+    const bridgeColor = new THREE.Color(displayActive ? DISPLAY.roadBridge : PALETTE.roadBridge);
+    const waterColor = new THREE.Color(displayActive ? DISPLAY.waterLine : PALETTE.waterLine);
 
     const push = (paths: readonly number[][], yOffset: number, color: THREE.Color): void => {
       for (const path of paths) {
         const points = toPoints(path);
         for (let i = 0; i + 1 < points.length; i += 1) {
-          const a = points[i];
-          const b = points[i + 1];
-          positions.push(a.x, heightAt(a.x, a.y) + yOffset, -a.y);
-          positions.push(b.x, heightAt(b.x, b.y) + yOffset, -b.y);
+          // 水系（湘江 / 咸嘉湖）会超出 4km 方框：线段先裁到地形范围，避免岸线飘出沙盘
+          const clipped = clipSegmentToBox(
+            points[i].x,
+            points[i].y,
+            points[i + 1].x,
+            points[i + 1].y,
+            DIORAMA.halfExtent,
+          );
+          if (!clipped) continue;
+          positions.push(clipped.ax, heightAt(clipped.ax, clipped.az) + yOffset, -clipped.az);
+          positions.push(clipped.bx, heightAt(clipped.bx, clipped.bz) + yOffset, -clipped.bz);
           colors.push(color.r, color.g, color.b, color.r, color.g, color.b);
         }
       }
     };
 
-    const isBridge = (road: RoadFeature): boolean => road.name?.includes('桥') ?? false;
+    // 展示模式的普通道路改由带宽几何绘制（暖橙 + 奶油描边），线段层只留桥与水岸线
+    if (!displayActive) {
+      push(
+        roadsData.filter((road) => !isBridgeRoad(road)).map((road) => road.path),
+        0.7,
+        roadColor,
+      );
+    }
     push(
-      roadsData.filter((road) => !isBridge(road)).map((road) => road.path),
-      0.7,
-      roadColor,
-    );
-    push(
-      roadsData.filter((road) => isBridge(road)).map((road) => road.path),
+      roadsData.filter((road) => isBridgeRoad(road)).map((road) => road.path),
       0.75,
       bridgeColor,
     );
@@ -589,11 +651,90 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
     scene.add(staticLines);
   }
 
+  /**
+   * 展示模式道路带：奶油描边 + 暖橙核心合并在 1 个几何 / 1 个 draw call。
+   * 标准模式不创建，退出时直接释放。
+   */
+  function rebuildDisplayRoads(): void {
+    if (displayRoadMesh) {
+      scene.remove(displayRoadMesh);
+      displayRoadMesh.geometry.dispose();
+      displayRoadMesh = null;
+    }
+    displayRoadTriangles = 0;
+    if (!displayActive || roadsData.length === 0) return;
+
+    const casing = new THREE.Color(DISPLAY.roadCasing);
+    const core = new THREE.Color(DISPLAY.roadCore);
+    const data = buildRoadRibbonGeometry(
+      roadsData.filter((road) => !isBridgeRoad(road)).map((road) => road.path),
+      heightAt,
+      [
+        { width: 26, yOffset: 0.9, color: [casing.r, casing.g, casing.b] },
+        { width: 14, yOffset: 1.15, color: [core.r, core.g, core.b] },
+      ],
+    );
+    if (data.triangles === 0) return;
+
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.BufferAttribute(data.positions, 3));
+    geometry.setAttribute('color', new THREE.BufferAttribute(data.colors, 3));
+    geometry.setIndex(new THREE.BufferAttribute(data.indices, 1));
+    geometry.computeBoundingSphere();
+
+    if (!displayRoadMaterial) {
+      displayRoadMaterial = new THREE.MeshBasicMaterial({
+        vertexColors: true,
+        side: THREE.DoubleSide,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
+      });
+    }
+    displayRoadMesh = new THREE.Mesh(geometry, displayRoadMaterial);
+    displayRoadMesh.name = 'display-road-ribbons';
+    displayRoadMesh.matrixAutoUpdate = false;
+    displayRoadMesh.renderOrder = 1;
+    scene.add(displayRoadMesh);
+    displayRoadTriangles = data.triangles;
+  }
+
   function rebuildAllLayers(): void {
     rebuildParks();
     rebuildWater();
     rebuildStaticLines();
+    rebuildDisplayRoads();
     markShadowDirty();
+  }
+
+  /** 展示模式配色：地形 / 公园 / 水系 / 灯光整体切到插画调色板 */
+  function applyDisplayLook(): void {
+    if (terrainMaterial) {
+      const low = displayActive ? DISPLAY.terrainLow : PALETTE.terrainLow;
+      const mid = displayActive ? DISPLAY.terrainMid : PALETTE.terrainMid;
+      const high = displayActive ? DISPLAY.terrainHigh : PALETTE.terrainHigh;
+      terrainMaterial.uniforms.uTerrainLow.value.set(low);
+      terrainMaterial.uniforms.uTerrainMid.value.set(mid);
+      terrainMaterial.uniforms.uTerrainHigh.value.set(high);
+    }
+    if (waterMaterial) {
+      waterMaterial.uniforms.uDeepColor.value.set(
+        displayActive ? DISPLAY.waterDeep : PALETTE.waterDeep,
+      );
+      waterMaterial.uniforms.uShallowColor.value.set(
+        displayActive ? DISPLAY.water : PALETTE.water,
+      );
+      waterMaterial.uniforms.uFoamColor.value.set(displayActive ? DISPLAY.foam : PALETTE.foam);
+    }
+    parkMaterial.color.set(displayActive ? DISPLAY.park : PALETTE.park);
+
+    // 展示模式：压低方向光、抬高环境光、关闭方向光阴影，避免硬投影
+    sun.intensity = displayActive ? DISPLAY.sunIntensity : LIGHTING.sunIntensity;
+    hemi.intensity = displayActive ? DISPLAY.hemiIntensity : LIGHTING.hemiIntensity;
+    hemi.color.set(displayActive ? DISPLAY.hemiSky : LIGHTING.hemiSky);
+    hemi.groundColor.set(displayActive ? DISPLAY.hemiGround : LIGHTING.hemiGround);
+    if (displayActive) sun.castShadow = false;
+    else if (currentProfile) sun.castShadow = currentProfile.shadowEnabled;
   }
 
   function setTerrain(fields: Record<DemLevel, TerrainField>): void {
@@ -652,6 +793,7 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
     poiRing.position.set(0, heightAt(0, 0) + 0.9, 0);
 
     // 新材质需要立刻套用当前档位（窗格开关 / 水面简化 / 阴影）
+    applyDisplayLook();
     if (currentProfile) applyQuality(currentProfile);
 
     rebuildAllLayers();
@@ -1043,17 +1185,20 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
     currentProfile = profile;
     renderer.setPixelRatio(resolveDpr(profile.tier, globalThis.devicePixelRatio));
 
-    sun.castShadow = profile.shadowEnabled;
+    sun.castShadow = profile.shadowEnabled && !displayActive;
     setShadowMapSize(profile.shadowMapSize);
     sun.shadow.radius = profile.shadowRadius;
 
-    // 窗格：high/mid 用程序化窗格，low 退化成顶点色 + 单层暗窗带（不重编译 shader）
-    const windowsEnabled = profile.tier !== 'low';
+    // 窗格：high/mid 用程序化窗格，low 退化成顶点色 + 单层暗窗带（不重编译 shader）；
+    // 展示模式统一关窗格，让建筑回到低对比的米白体块
+    const windowsEnabled = profile.tier !== 'low' && !displayActive;
     for (const uniforms of facadeUniforms) {
       uniforms.uWindowsEnabled.value = windowsEnabled ? 1 : 0;
     }
     if (waterMaterial) {
-      waterMaterial.uniforms.uSimplify.value = profile.tier === 'low' ? 1 : 0;
+      // 展示模式按全览距离简化水面：关掉高频法线扰动，避免远距离摩尔纹
+      waterMaterial.uniforms.uSimplify.value =
+        profile.tier === 'low' || displayActive ? 1 : 0;
     }
 
     applyInstanceLimit();
@@ -1206,6 +1351,10 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
   function resetView(): void {
     cancelFlight();
     focusPoint = null;
+    if (displayActive) {
+      applyDisplayPose();
+      return;
+    }
     camera.position.copy(initialCameraPosition);
     controls.target.copy(initialTarget);
     controls.update();
@@ -1223,6 +1372,144 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
     applyCameraConstraints(camera.position, controls.target, heightAt);
   }
 
+  /* ----------------------- 展示模式 ----------------------- */
+
+  /** 展示模式入画参数：板顶取当前 DEM 最高点，板底取 DIORAMA.baseY */
+  function displayFitInput(): DisplayPoseInput {
+    return {
+      aspect: viewport.width / Math.max(1, viewport.height),
+      halfExtent: DIORAMA.outerHalfExtent,
+      topY: terrainField?.maxHeight ?? 110,
+      bottomY: DIORAMA.baseY,
+      fovDeg: DISPLAY_VIEW.fovDeg,
+    };
+  }
+
+  /** 清掉 OrbitControls 的阻尼残量：切模式时避免相机继续漂移几帧 */
+  function clearOrbitDamping(): void {
+    const damping = controls.enableDamping;
+    controls.enableDamping = false;
+    controls.update();
+    controls.enableDamping = damping;
+  }
+
+  /** 默认展示机位：整块 4.5km 入画，FOV 26°、俯角 42°、方位 -30° */
+  function applyDisplayPose(): void {
+    const pose = displayPose(displayFitInput());
+    displayDistance = pose.distance;
+    camera.fov = pose.fovDeg;
+    camera.near = 1;
+    camera.far = Math.max(DISPLAY_VIEW.farPlane, pose.distance * 2.5);
+    camera.updateProjectionMatrix();
+
+    controls.target.set(pose.targetX, pose.targetY, pose.targetZ);
+    camera.position.set(pose.x, pose.y, pose.z);
+    controls.minDistance = pose.distance * DISPLAY_VIEW.minDistanceFactor;
+    controls.maxDistance = pose.distance * DISPLAY_VIEW.maxDistanceFactor;
+    // 俯角 32–52° 对应极角 38–58°：既能小幅旋转，也不会转到板下
+    controls.minPolarAngle = ((90 - DISPLAY_VIEW.maxDepressionDeg) * Math.PI) / 180;
+    controls.maxPolarAngle = ((90 - DISPLAY_VIEW.minDepressionDeg) * Math.PI) / 180;
+    clearOrbitDamping();
+    lastClamp = applyCameraConstraints(camera.position, controls.target, heightAt, {
+      skipHorizontal: true,
+      minDistance: controls.minDistance,
+      maxDistance: controls.maxDistance,
+      clearance: 40,
+    });
+  }
+
+  function disposeDisplayExtras(): void {
+    if (displayClouds) {
+      scene.remove(displayClouds.mesh);
+      displayClouds.dispose();
+      displayClouds = null;
+    }
+    if (displayShadow) {
+      scene.remove(displayShadow.mesh);
+      displayShadow.dispose();
+      displayShadow = null;
+    }
+  }
+
+  function setDisplayMode(active: boolean): DisplaySceneState {
+    if (active === displayActive) return getDisplayState();
+    if (active) {
+      displaySaved = {
+        position: camera.position.clone(),
+        target: controls.target.clone(),
+        fov: camera.fov,
+        near: camera.near,
+        far: camera.far,
+        minDistance: controls.minDistance,
+        maxDistance: controls.maxDistance,
+        minPolarAngle: controls.minPolarAngle,
+        maxPolarAngle: controls.maxPolarAngle,
+        enablePan: controls.enablePan,
+      };
+      displayActive = true;
+      controls.enablePan = false;
+      applyDisplayLook();
+      if (currentProfile) applyQuality(currentProfile);
+      rebuildAllLayers();
+      applyDisplayPose();
+
+      if (!displayClouds) {
+        displayClouds = new CloudField();
+        scene.add(displayClouds.mesh);
+        displayClouds.update(performance.now() * 0.001, camera);
+      }
+      if (!displayShadow) {
+        displayShadow = createContactShadow({
+          size: DIORAMA.outerHalfExtent * 3.4,
+          y: DIORAMA.baseY - 26,
+          opacity: 0.9,
+        });
+        scene.add(displayShadow.mesh);
+      }
+      markShadowDirty();
+    } else {
+      displayActive = false;
+      disposeDisplayExtras();
+      applyDisplayLook();
+      if (currentProfile) applyQuality(currentProfile);
+      rebuildAllLayers();
+
+      const saved = displaySaved;
+      if (saved) {
+        camera.position.copy(saved.position);
+        controls.target.copy(saved.target);
+        camera.fov = saved.fov;
+        camera.near = saved.near;
+        camera.far = saved.far;
+        camera.updateProjectionMatrix();
+        controls.minDistance = saved.minDistance;
+        controls.maxDistance = saved.maxDistance;
+        controls.minPolarAngle = saved.minPolarAngle;
+        controls.maxPolarAngle = saved.maxPolarAngle;
+        controls.enablePan = saved.enablePan;
+        clearOrbitDamping();
+        lastClamp = applyCameraConstraints(camera.position, controls.target, heightAt);
+        displaySaved = null;
+      }
+      displayDistance = 0;
+      markShadowDirty();
+    }
+    return getDisplayState();
+  }
+
+  function getDisplayState(): DisplaySceneState {
+    return {
+      active: displayActive,
+      clouds: displayClouds?.count ?? 0,
+      contactShadow: displayShadow !== null,
+      fov: camera.fov,
+      distance: displayDistance,
+      minDistance: controls.minDistance,
+      maxDistance: controls.maxDistance,
+      roadTriangles: displayRoadTriangles,
+    };
+  }
+
   function getCameraState(): CameraState {
     const distance = camera.position.distanceTo(controls.target);
     const fovRad = (camera.fov * Math.PI) / 180;
@@ -1237,6 +1524,7 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
       targetY: controls.target.y,
       targetZ: controls.target.z,
       distance,
+      fov: camera.fov,
       pixelsPerMeter,
       width: viewport.width,
       height: viewport.height,
@@ -1280,6 +1568,8 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
 
     camera.aspect = width / height;
     camera.updateProjectionMatrix();
+    // 画幅变化后重新计算展示机位距离，保证整块沙盘仍在画面内
+    if (displayActive) applyDisplayPose();
   }
 
   /* ----------------------- 阴影 texel snapping ----------------------- */
@@ -1323,7 +1613,14 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
       controls.update();
       stepFocus();
     }
-    lastClamp = applyCameraConstraints(camera.position, controls.target, heightAt);
+    lastClamp = displayActive
+      ? applyCameraConstraints(camera.position, controls.target, heightAt, {
+          skipHorizontal: true,
+          minDistance: controls.minDistance,
+          maxDistance: controls.maxDistance,
+          clearance: 40,
+        })
+      : applyCameraConstraints(camera.position, controls.target, heightAt);
     if (roadNameLayer) {
       const cameraState = getCameraState();
       roadNameLayer.update({
@@ -1337,12 +1634,21 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
     updateShadowCamera();
     if (terrainLod) terrainStats = terrainLod.update(camera.position);
     if (waterMaterial) waterMaterial.uniforms.uTime.value = performance.now() * 0.001;
+    if (displayClouds) displayClouds.update(performance.now() * 0.001, camera);
     renderer.render(scene, camera);
   }
 
   function dispose(): void {
     controls.dispose();
     disposeBuildings();
+    disposeDisplayExtras();
+    if (displayRoadMesh) {
+      scene.remove(displayRoadMesh);
+      displayRoadMesh.geometry.dispose();
+      displayRoadMesh = null;
+    }
+    displayRoadMaterial?.dispose();
+    displayRoadMaterial = null;
     if (roadNameLayer) {
       scene.remove(roadNameLayer.mesh);
       roadNameLayer.dispose();
@@ -1413,6 +1719,7 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
     setRoads(items) {
       roadsData = items;
       rebuildStaticLines();
+      rebuildDisplayRoads();
     },
     setWater(water) {
       waterData = water;
@@ -1425,6 +1732,8 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
     cancelFocus,
     resetView,
     setView,
+    setDisplayMode,
+    getDisplayState,
     getCameraState,
     projectToScreen,
     resize,

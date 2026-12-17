@@ -37,10 +37,50 @@ export const PALETTE = {
   waterLine: 0x4f8fb4,
   /** POI 红环 */
   poi: 0xd0473d,
-  /** 圆角厚板侧壁地质层 */
-  rockA: 0xb3a691,
-  rockB: 0x998c76,
+  /** 圆角厚板侧壁地质层：草皮 / 棕色土层 / 深色岩层 */
+  strataGrass: 0x94bf62,
+  strataSoil: 0xae7b4c,
+  strataSoilDeep: 0x8c5f3c,
+  strataRock: 0x7b6756,
+  strataRockDeep: 0x55463b,
   wallTop: 0x8b9a76,
+} as const;
+
+/**
+ * 展示模式（悬浮插画沙盘）专用色板与光照参数。
+ *
+ * 目标是把 4km 真实沙盘做成参考图那种手绘插画气质：
+ * 地形亮绿、道路暖橙带奶油描边、水系浅蓝深岸线、建筑米白低对比，
+ * 背景奶油色、弱化方向光阴影，只保留柔和环境光。
+ */
+export const DISPLAY = {
+  /** 页面背景（CSS 同步；canvas 透明，直接透出 body 底色） */
+  backgroundCss: '#f7f0e1',
+  background: 0xf7f0e1,
+  /** 手绘绿：比标准模式更亮、更暖 */
+  terrainLow: 0xa9cf6b,
+  terrainMid: 0xbdd97b,
+  terrainHigh: 0xd3e59a,
+  /** 公园比地形再深一点，保证能读出来 */
+  park: 0x9ec864,
+  /** 水系：浅蓝水体 + 深色岸线 */
+  water: 0x93cde8,
+  waterDeep: 0x5ea9d3,
+  foam: 0x2f6f92,
+  /** 道路：暖橙核心 + 奶油描边（两层合并成 1 个 draw call） */
+  roadCasing: 0xfff4de,
+  roadCore: 0xe59a59,
+  roadBridge: 0xc75f47,
+  waterLine: 0x3c7f9e,
+  /** 光照：压低方向光、抬高环境光，避免硬投影破坏插画感 */
+  sunIntensity: 0.62,
+  hemiIntensity: 2.05,
+  hemiSky: 0xfff7e8,
+  hemiGround: 0xe9dcc2,
+  /** 板下接触阴影颜色（canvas 径向渐变） */
+  contactShadow: 'rgba(92, 74, 52, 0.5)',
+  /** 云朵：柔软白、略暖 */
+  cloud: 0xfffdf8,
 } as const;
 
 /** 水面固定高程（米）：高于三块水面多边形的最低点，低于绝大多数岸线 */
@@ -90,8 +130,8 @@ export const DIORAMA = {
   cornerRadius: 260,
   /** 板沿比地形边界低多少米（形成一圈缓坡台面） */
   apronDrop: 1.5,
-  /** 侧壁底部高程（厚板总厚约 220m，保证在俯视轮廓上能读到侧壁） */
-  baseY: -170,
+  /** 侧壁底部高程（展示模式要求板深 -180～-220m） */
+  baseY: -200,
   /** 地质层条纹间距（米） */
   strataSpacing: 11,
   /** 顶面与侧壁颜色过渡高度（米） */
