@@ -1,0 +1,1172 @@
+diff --git a/README.md b/README.md
+index 931872c..9214b1e 100644
+--- a/README.md
++++ b/README.md
+@@ -205,7 +205,7 @@ npm run assets:build -- --city all --data-root /path/to/shared
+ 
+ ### 基准模式 `?bench=1`
+ 
+-三种模式共用同一套面板与 JSON 导出（`version: m0-bench-3`）：
++七种模式共用同一套面板与 JSON 导出（`version: m0-bench-4`）：
+ 
+ ```
+ # pose（默认）：三固定机位，M0 baseline
+@@ -216,41 +216,57 @@ http://127.0.0.1:5173/?bench=1&mode=cycle&seconds=180
+ 
+ # long：固定机位 + 固定档位长跑，10 分钟
+ http://127.0.0.1:5173/?bench=1&mode=long&seconds=600&tier=high
++
++# entry：URL 直进 high / mid / low，固定机位 60s
++http://127.0.0.1:5173/?bench=1&mode=entry&tier=high&seconds=60
++
++# manual：固定机位，采集期间手动点 HUD 切档，按事件切段
++http://127.0.0.1:5173/?bench=1&mode=manual&tier=high&seconds=75
++
++# switch：固定机位，low ↔ high 反复切档，6 段 × 15s
++http://127.0.0.1:5173/?bench=1&mode=switch&tier=low&seconds=90
++
++# display：标准 → 展示全景 → 500m → 全景 → 标准，5 段 × 15s
++http://127.0.0.1:5173/?bench=1&mode=display&tier=high&seconds=75
+ ```
+ 
+ - **pose**：自动按 3 个固定机位巡航：近 340m → 中 1250m → 远 2900m；每个机位先静止（阴影贴图复用），再用 3–4s 平滑移动。
+ - **cycle**：总时长均分 4 段（180s → 每段 45s），档位固定 high → mid → low → high；每段重跑一遍「近 → 中 → 远」机位，段首 2s 为切档稳定窗口（`settleMs`），切档当帧也算 warmup。每段单独输出 steady P50/P95/P99/max、>100ms 帧、平均 draw call / 三角形，以及该段切档的 `applyMs`（`quality.set` 同步耗时）与 `firstFrameMs`（切档后首帧）。**cycle 期间关闭看门狗**，档位只由分段计划控制。
+ - **long**：固定中距离机位（1250m）与固定档位，测 10 分钟内是否漂移。每 10s 采一次 `performance.memory.usedJSHeapSize` 形成 `heapSeries`，结束时给出首尾差与线性斜率（MB/min）；每 60s 一个 P95 桶（`buckets`），并比较首尾桶得到 `drift`（末桶 P95 超首桶 15% 且 >2ms 判漂移）。桶内同时记录最长帧与 >100ms 帧数。
++- **entry**：固定中距离机位，`tier` 直接从 URL 生效（high / mid / low 各跑一次），60s；用来复核 `firstInteractiveMs` 新口径 —— 导航开始 → 资产加载 + 三档预热后的第一帧，数值应 ≥ `prewarmMs`。看门狗保持开启。
++- **manual**：固定中距离机位，采集期间由操作者点 HUD 的 high / mid / low（或 `__PERF_API__.setQuality`）；按实际切档事件切段，每段带 `switch.applyMs` / `firstFrameMs`，`tierEvents` 全部为 `manual`。看门狗关闭。
++- **switch**：固定机位，脚本按 low → high → low → high → low → high 六段自动切档（90s → 每段 15s，段首 2s 稳定）；专门量低档 ↔ 高档反复切换。看门狗关闭。
++- **display**：脚本按「标准 → 展示全景 → 推近 500m → 回到全景 → 退出展示」五段执行（75s → 每段 15s）；分段带 `label` 与 `transitionMs`（进入 / 退出 / 推拉的同步耗时）。看门狗关闭。
+ - 采集期间**暂停 DOM 标签重排与 HUD 的 400ms 刷新**，只有基准面板每 0.5s 更新一次进度，避免把测量工具算进帧时间。
+ - 冷启动：开场先 `renderer.compileAsync(scene, camera)` + 三档各静默渲染一帧（`sceneBundle.prewarm`），把首帧编译、阴影贴图分配、DPR 缓冲重建提前付掉；加载遮罩（`#boot-mask`，挂在 `html[data-app-ready]` 上）等预热完成才撤。
+ - 切档：近/远两套地形几何在 `setTerrain` 时就全部建好，阴影贴图按尺寸缓存 render target，low 档只切 `uWindowsEnabled` uniform、可见性和实例上限 —— 切档不重建 DEM、不重新生成几何。
+-- 结果（`m0-bench-3`）：
+-  - `mode`（`pose` / `cycle` / `long`）；
+-  - `stats.raw`（全部帧）与 `stats.steady`（排除启动预热帧 + 切档首帧 + cycle settle，默认 warmup 120 帧）两份统计，**预算用 steady 对**；
++- 结果（`m0-bench-4`）：
++  - `mode`（`pose` / `cycle` / `long` / `entry` / `manual` / `switch` / `display`）；
++  - `stats.raw`（全部帧）与 `stats.steady`（排除启动预热帧 + 切档首帧 + cycle / switch settle，默认 warmup 120 帧）两份统计，**预算用 steady 对**；
+   - `stats.warmup` 单独记录被排除的帧数、总耗时、最长帧（首帧编译尖峰留档但不进 P95）；
+   - `tier` / `tierAtStart` / `tierAtEnd`、`framesMs` + 逐帧 `framesTier`；
+-  - `segments`（cycle）：每段 `tier` / `startMs` / `settleMs` / `stats` / `rendererStats` / `switch.applyMs` / `switch.firstFrameMs`；
++  - `segments`（cycle / switch / manual / display）：每段 `tier` / `startMs` / `settleMs` / `stats` / `rendererStats` / `switch.applyMs` / `switch.firstFrameMs`；display 段额外带 `label` 与 `transitionMs`；
+   - `buckets`（long）：每 60s 一个 `{startMs, endMs, stats, rendererStats}`；`drift` 给出首尾桶 P95、差值、比值与是否漂移；
+   - `heapSeries` / `heapSummary`（所有模式都会采样，首尾差 + 斜率 MB/min）；
+-  - `tierEvents`：手动切档（`source: manual`）、看门狗降档（`watchdog`）、cycle 自动切档（`bench`）都记录，带触发时的 `windowP95`；
++  - `tierEvents`：手动切档（`source: manual`）、看门狗降档（`watchdog`）、cycle / switch 自动切档（`bench`）都记录，带触发时的 `windowP95`；
+   - `watchdogEnabled`、`viewport`（CSS 宽高、canvas 物理宽高、实际渲染 DPR）+ `devicePixelRatio`；
+-  - `budget`（steady 峰值对 draw call ≤30 / 三角形 / 资产体积）、`prewarmMs`、`heapUsedMB`、GPU vendor/renderer、首屏可交互、`note`（按实际 renderer 生成，软件光栅才提示不可作验收依据）。
++  - `budget`（steady 峰值对 draw call ≤30 / 三角形 / 资产体积）、`prewarmMs`、`heapUsedMB`、GPU vendor/renderer、`firstInteractiveMs`（资产 + 预热后首帧）、`note`（按实际 renderer 生成，软件光栅才提示不可作验收依据）。
+ - 沙箱 / 低帧率环境可以用 `?warmup=N` 缩短预热窗口，保证 steady 仍有样本。
+ - 两个出口：面板「复制 JSON」（剪贴板）与「下载 JSON」（`m0-bench-<mode>-<tier>-<ts>.json`）；脚本出口 `window.__PERF_API__.getBenchResult()`。
+ 
+ ### 真机基准怎么跑（macOS）
+ 
+ 1. 套完补丁后 `npm install && npm run dev`。
+-2. 切档路径：打开 `http://localhost:5173/?bench=1&mode=cycle&seconds=180`，跑完下载 JSON。
++2. 打开 `http://localhost:5173/?bench=1&mode=cycle&seconds=180`，跑完下载 JSON。
+ 3. 长跑：打开 `http://localhost:5173/?bench=1&mode=long&seconds=600&tier=high`，窗口保持前台，不要切标签页或改窗口大小；跑完下载 JSON。
+-4. 基线（可选）：`?bench=1&tier=high|mid|low` 各跑一次 60s，用于和 M0 数据对比。
++4. 自动降档 / 切档复核：按 [handoff/bench-操作说明.md](handoff/bench-操作说明.md) 的六条 URL 依次跑 entry ×3、manual、switch、display，合计约 7–8 分钟；每条跑完用面板「下载 JSON」导出并改名。
+ 5. 把 JSON 发我，并附机器型号 / 芯片 / 浏览器版本。
+ 
+ > sandbox 里没有 GPU（SwiftShader 软件光栅），P95 在 1–2s 量级，只能用于**同环境前后对比**，不能作为真机验收依据。
+ 
+ ### 自适应看门狗
+ 
+-滚动 120 帧算 P95，连续 3 个窗口超过本档阈值（high 20ms / mid 25ms / low 33.3ms）自动降一档，**只降不升**；降档事件与手动切档一起写入基准 JSON 的 `tierEvents`（`source` 区分 `watchdog` / `manual` / `bench`），并在 HUD 状态栏提示一次。已经在 low 时不再降。**cycle 基准期间看门狗关闭**，否则自动降档会打乱分段计划。
++滚动 120 帧算 P95，连续 3 个窗口超过本档阈值（high 20ms / mid 25ms / low 33.3ms）自动降一档，**只降不升**；降档事件与手动切档一起写入基准 JSON 的 `tierEvents`（`source` 区分 `watchdog` / `manual` / `bench`），并在 HUD 状态栏提示一次。已经在 low 时不再降。**cycle / switch / manual / display 基准期间看门狗关闭**，否则自动降档会打乱分段计划；entry 保持开启，方便观察 URL 直进高档后是否被降档。
+ 
+ ## 9. 部署到 GitHub Pages
+ 
+@@ -281,8 +297,8 @@ python3 -m http.server 4174 --directory /tmp/pages
+ ## 10. 测试
+ 
+ ```bash
+-npm test        # 289 个单测
+-npm run smoke   # Chromium：12 个用例（拖拽/切档、标签/路名/卡片/边界、基准三机位短跑、基准 cycle 短跑、基准 long 短跑、手动切档事件、M2 坡地贴合、M1 拾取闭环、M2 双城切换、M2 展示模式、M2 建筑 LOD、M2 建筑 LOD 关闭对照）
++npm test        # 302 个单测
++npm run smoke   # Chromium：16 个用例（拖拽/切档、标签/路名/卡片/边界、基准三机位 / cycle / long 短跑、基准 entry / switch / display / manual 短跑、手动切档事件、M2 坡地贴合、M1 拾取闭环、M2 双城切换、M2 展示模式、M2 建筑 LOD、M2 建筑 LOD 关闭对照）
+ ```
+ 
+ - `src/geo/enu.test.ts`：ENU 正反算、往返 < 1cm、EPSG:3857 反例。
+@@ -298,7 +314,7 @@ npm run smoke   # Chromium：12 个用例（拖拽/切档、标签/路名/卡片
+ - `src/scene/picking.test.ts`：屏幕坐标 → NDC、500m 瓦片 AABB 粗筛、instanceId → 记录下标、高亮提亮与开关。
+ - `src/scene/footprints.test.ts`：顺时针 / 逆时针 / 凹多边形三角化与绕向、裙边高度封顶、基座取最低采样点、DSM 3m 修正、矩形四角 + 中心采样、合并几何三角形 → buildingId 映射、基座间隙 ≤0.2m、坡度最大建筑定位。
+ - `src/scene/flight.test.ts`：600ms 缓动、起止点、终点误差、飞行中缩放距离不变。
+-- `src/perf/bench.test.ts`：P50/P95/P99、卡顿计数、raw/steady 拆分与预热排除、结果装配（画布/DPR/逐帧档位/预算判定）、固定机位时间线、cycle 分段边界与档位顺序、切档首帧排除与 applyMs、long 60s 桶划分 / P95 漂移判定 / heap 斜率。
++- `src/perf/bench.test.ts`：P50/P95/P99、卡顿计数、raw/steady 拆分与预热排除、结果装配（画布/DPR/逐帧档位/预算判定）、固定机位时间线、cycle 分段边界与档位顺序、切档首帧排除与 applyMs、long 60s 桶划分 / P95 漂移判定 / heap 斜率、switch 六段计划、manual 按事件切段、display 五阶段标签与 transitionMs。
+ - `src/perf/tierEvents.test.ts`：手动切档、看门狗降档与 cycle 自动切档都落事件，`source` / `windowP95` 字段正确。
+ - `src/perf/watchdog.test.ts`：滚动窗口、连续 3 窗口降档、只降不升、low 地板、reset。
+ - `src/perf/budget.test.ts`：draw call ≤30、high/mid ≤500k、low ≤150k、资产 ≤1MB。
+diff --git "a/handoff/bench-\346\223\215\344\275\234\350\257\264\346\230\216.md" "b/handoff/bench-\346\223\215\344\275\234\350\257\264\346\230\216.md"
+new file mode 100644
+index 0000000..5fb3aa1
+--- /dev/null
++++ "b/handoff/bench-\346\223\215\344\275\234\350\257\264\346\230\216.md"
+@@ -0,0 +1,84 @@
++# 自动降档 / 切档真机复核 · 操作说明（M1 Max + Safari 18.6 / Edge 159）
++
++目标机型：MacBook Pro 2021（M1 Max / 64G），窗口固定 **1440×900**，浏览器 Safari 18.6 与 Edge 159（Chromium 159）。
++本页六条全部跑完约 **7–8 分钟**（不含浏览器冷启动），合计 < 10 分钟。只补齐此前没覆盖的场景，`pose / cycle / long` 的行为与 JSON 字段保持不变。
++
++## 0. 准备（只做一次）
++
++```bash
++cd /path/to/webGL-3D-demo
++npm ci
++npm run dev          # 保持终端不关，地址 http://localhost:5173
++```
++
++1. 浏览器窗口拉到 **1440×900**（不是屏幕分辨率；用开发者工具的设备工具栏或手动拖到该尺寸），之后全程不要改窗口大小、不要切标签页、不要最小化。
++2. 接电源、关闭其他占 GPU 的应用；浏览器只留一个标签页。
++3. 打开任意 bench URL 后，确认面板 GPU 一行是 `Apple M1 Max` / `ANGLE Metal`，**不能是 SwiftShader**；若是 SwiftShader，说明浏览器没走硬件加速，数据无效。
++4. JSON 导出位置：每条跑完后，右侧「基准模式」面板底部点 **「下载 JSON」**（Safari 若只预览不下载，再点 **「复制 JSON」** 存文本）。默认文件名 `m0-bench-<mode>-<tier>-<时间戳>.json`，请按下面第 2 节改名。
++5. 建议先在桌面建一个空文件夹 `bench-2026/`，六份 JSON 都放进去。
++
++## 1. 六条场景（按顺序跑）
++
++> 通用：打开 URL → 等待加载遮罩消失、面板开始走百分比 → 期间不要操作 → 面板状态变「完成」且两个按钮可点 → 下载 JSON → 关闭标签页，再开下一条。
++
++| # | 场景 | 完整 URL | 需要做的操作 | 时长 |
++|---|------|----------|--------------|------|
++| 1 | URL 直进 high | `http://localhost:5173/?bench=1&mode=entry&tier=high&seconds=60` | 无操作，等完成 | 60s |
++| 2 | URL 直进 mid | `http://localhost:5173/?bench=1&mode=entry&tier=mid&seconds=60` | 无操作，等完成 | 60s |
++| 3 | URL 直进 low | `http://localhost:5173/?bench=1&mode=entry&tier=low&seconds=60` | 无操作，等完成 | 60s |
++| 4 | 手动切档 | `http://localhost:5173/?bench=1&mode=manual&tier=high&seconds=75` | 面板进度约 **25%** 点 HUD 的 `mid`，**50%** 点 `low`，**75%** 点 `high` | 75s |
++| 5 | 低档→高档反复切 | `http://localhost:5173/?bench=1&mode=switch&tier=low&seconds=90` | 无操作；脚本自动 low→high→low→high→low→high | 90s |
++| 6 | 展示模式进入 / 退出 + 缩放 | `http://localhost:5173/?bench=1&mode=display&tier=high&seconds=75` | 无操作；脚本自动进入展示（约 20%）、推近 500m（40%）、回全景（60%）、退出（80%） | 75s |
++
++注意：
++
++- **第 4 条**只点 HUD 右侧「质量档位」三个按钮，不要点画面、不要点「复位视角」；点早了/点晚了不影响 JSON 结构，分段时间会按实际点击时刻切。
++- **第 5 / 6 条**会关闭自适应看门狗，档位/相机由脚本控制；期间不要手动点档位或「展示模式」按钮。
++- **第 1–3 条**看门狗保持开启，若高档被自动降档，`tierEvents` 里会出现 `source=watchdog`，这是有效结果，照常导出。
++- `?view=display` 与 `?bench=1` 同时出现时 bench 优先；不要手工拼 `view=display`。
++
++## 2. 文件命名（导出后立刻改名）
++
++`m1-mbp2021-<浏览器>-<场景>-<档位>.json`
++
++| # | Safari 18.6 文件名 | Edge 159 文件名 |
++|---|--------------------|-----------------|
++| 1 | `m1-mbp2021-safari186-entry-high.json` | `m1-mbp2021-edge159-entry-high.json` |
++| 2 | `m1-mbp2021-safari186-entry-mid.json` | `m1-mbp2021-edge159-entry-mid.json` |
++| 3 | `m1-mbp2021-safari186-entry-low.json` | `m1-mbp2021-edge159-entry-low.json` |
++| 4 | `m1-mbp2021-safari186-manual-high.json` | `m1-mbp2021-edge159-manual-high.json` |
++| 5 | `m1-mbp2021-safari186-switch-low.json` | `m1-mbp2021-edge159-switch-low.json` |
++| 6 | `m1-mbp2021-safari186-display-high.json` | `m1-mbp2021-edge159-display-high.json` |
++
++两个浏览器各跑一遍，共 12 份；同一浏览器六份放同一文件夹，最后整包回传。
++
++## 3. 跑完怎么检查（10 秒版）
++
++每个 JSON 先看这几个字段：
++
++- `version` = `m0-bench-4`、`mode` 与场景一致、`durationSeconds` 与 URL 一致；
++- `tier / tierAtStart / tierAtEnd`：entry 三条的 `tier` / `tierAtStart` 应分别等于 URL 的 high / mid / low（若 `tierAtEnd` 更低且 `tierEvents` 出现 `watchdog`，属有效自动降档结果）；manual 应为 high 起、high 收；switch 的 `tierAtStart` 为 low；
++- `firstInteractiveMs` 为数字且 **≥ `prewarmMs`**（新口径：导航开始 → 资产加载 + 三档预热后的首帧）；
++- `stats.raw.frames > 0`、`stats.steady.frames > 0`，`framesMs.length === framesTier.length`；
++- `softwareRasterizer` 应为 `false`，`note` 写「硬件渲染」；若 `true`，该份作废重跑；
++- `watchdogEnabled`：entry 为 `true`，manual / switch / display 为 `false`。
++- Safari 不提供 `performance.memory`，`heapSeries` 为空、`heapSummary` 为 `null` 属正常；Edge 应有数值。两类浏览器都请保留 `userAgent`。
++
++分场景：
++
++| 场景 | 重点字段 | 期望 |
++|------|----------|------|
++| entry | `firstInteractiveMs` / `prewarmMs` / `tierAtStart` / `tierAtEnd` | 首帧时间 ≥ 预热耗时；`tierAtStart` 等于 URL；若出现 watchdog 降档，`tierAtEnd` 更低也算有效 |
++| manual | `segments[].switch.applyMs`、`segments[].switch.firstFrameMs`、`tierEvents` | 4 段 high/mid/low/high；3 条 `source=manual`；每段带 applyMs |
++| switch | `segments[].switch.applyMs` / `firstFrameMs` | 6 段 low/high 交替；5 次切档都有 applyMs；`source=bench` 5 条 |
++| display | `segments[].label` / `segments[].transitionMs` | 5 段依次为 `standard-before`、`display-panorama`、`display-closeup-500m`、`display-panorama-return`、`standard-after`；后四段有 transitionMs |
++
++## 4. 已知项怎么回答
++
++- **Edge 切档 11–22ms**：看 `switch` 的 `segments[1..5].switch.applyMs`（同步切档耗时）和 `firstFrameMs`（切档后首帧）；`manual` 的 3 段可交叉验证。若 Safari/Edge 明显超出 11–22ms，把对应两段数字和 `userAgent` 一起回传。
++- **Safari 第 9 桶一次 103ms**：该结论来自原有 10 分钟 long 跑，不在本次 10 分钟套餐内。需要复核旧结论时再单独跑一次 `http://localhost:5173/?bench=1&mode=long&seconds=600&tier=high`，看 `buckets[8].stats.max`（9 号桶，540–600s）与 `.longFrames`；long 模式本次未改动。
++- `firstInteractiveMs` 若异常小（接近 `prewarmMs`）或为 `null`，先确认跑的是本补丁版本（面板显示「首帧（资产+预热后）」），再检查是否在加载完成前刷新过页面。
++
++## 5. 回传
++
++把 `bench-2026/` 整个文件夹（12 份 JSON）+ 机器型号 / 芯片 / 浏览器完整版本号发回。性能结论以真机 JSON 为准；本补丁在 SwiftShader 下的自测只验证「六条都能跑完、字段齐全」，数字不作依据。
+diff --git a/src/app.ts b/src/app.ts
+index 43f0844..419f220 100644
+--- a/src/app.ts
++++ b/src/app.ts
+@@ -20,12 +20,15 @@ import {
+   BENCH_POSES,
+   BenchTimeline,
+   DEFAULT_WARMUP_FRAMES,
++  DISPLAY_BENCH_CLOSEUP_METERS,
+   LONG_BENCH_POSE,
+   LONG_BUCKET_MS,
+   LONG_HEAP_INTERVAL_MS,
++  SWITCH_TIERS,
+   buildBenchResult,
+   buildBuckets,
+   buildCyclePlan,
++  buildDisplayPlan,
+   cycleSegmentAt,
+   parseBenchMode,
+   type BenchFrame,
+@@ -144,9 +147,20 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
+   // 展示模式入口：?view=display；基准采集优先，二者同时出现时忽略展示
+   const initialDisplay = !benchEnabled && parseDisplayView(window.location.search);
+   const benchMode: BenchMode = parseBenchMode(search.get('mode'));
+-  // cycle 默认 180s（4×45s），long 默认 600s（10 个 60s 桶），pose 保持 60s
++  // cycle 默认 180s（4×45s），long 默认 600s（10 个 60s 桶）；
++  // 真机复核新增的 entry / manual / switch / display 都控制在 60–90s，六次合计 <10 分钟
+   const benchDefaultSeconds =
+-    benchMode === 'cycle' ? 180 : benchMode === 'long' ? 600 : 60;
++    benchMode === 'cycle'
++      ? 180
++      : benchMode === 'long'
++        ? 600
++        : benchMode === 'manual'
++          ? 75
++          : benchMode === 'switch'
++            ? 90
++            : benchMode === 'display'
++              ? 75
++              : 60;
+   const benchSeconds = Math.min(
+     600,
+     Math.max(1, Number(search.get('seconds')) || benchDefaultSeconds),
+@@ -509,6 +523,24 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
+   const benchTimeline = new BenchTimeline({ seconds: benchSeconds });
+   // cycle：总时长均分 4 段，每段重跑一遍「近 → 中 → 远」机位，便于横向比较三档
+   const cyclePlan = benchMode === 'cycle' ? buildCyclePlan({ seconds: benchSeconds }) : [];
++  // switch：总时长均分 6 段，固定机位跑 low ↔ high，专门量切档耗时
++  const switchPlan =
++    benchMode === 'switch'
++      ? buildCyclePlan({ seconds: benchSeconds, tiers: SWITCH_TIERS })
++      : [];
++  // display：标准 → 全景 → 500m → 全景 → 标准，五段等分
++  const displayPlan =
++    benchMode === 'display'
++      ? buildDisplayPlan({ seconds: benchSeconds, tier: initialTier })
++      : [];
++  const benchSegmentPlan =
++    benchMode === 'cycle'
++      ? cyclePlan
++      : benchMode === 'switch'
++        ? switchPlan
++        : benchMode === 'display'
++          ? displayPlan
++          : [];
+   const cyclePoseTimeline = new BenchTimeline({
+     seconds:
+       cyclePlan.length > 0
+@@ -517,6 +549,8 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
+   });
+   const benchFrames: BenchFrame[] = [];
+   const benchSwitches: BenchSwitchTiming[] = [];
++  /** display 场景每段的进入 / 退出 / 推拉同步耗时，下标与 displayPlan 一致 */
++  const benchPhaseTransitions: (number | null)[] = [];
+   const benchHeapSamples: HeapSample[] = [];
+   // 手动切档 + 看门狗降档 + cycle 自动切档统一记在这里，采集开始时清空
+   const tierLog = new TierChangeLog();
+@@ -532,6 +566,10 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
+   let lastFrameTimestamp: number | null = null;
+   let lastPanelUpdateAt = 0;
+   let hudPaused = false;
++  /** display 场景：已执行的阶段下标；-1 表示还没进入任何展示阶段 */
++  let benchDisplayPhase = -1;
++  /** display 场景进入展示模式时的默认机位距离（本机 1440×900 约 12068m） */
++  let benchDisplayBaseDistance: number | null = null;
+ 
+   function pushHeapSample(atMs: number): void {
+     const usedMB = readHeapMB();
+@@ -540,13 +578,17 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
+   }
+ 
+   function beginBench(timestamp: number): void {
+-    // cycle 固定从 high 起跑：URL 里的 tier 只对 pose / long 生效
++    // cycle 固定 high 起跑、switch 固定 low 起跑；entry / manual 走 URL 指定的档位
+     if (benchMode === 'cycle' && quality.tier !== 'high') quality.set('high');
++    if (benchMode === 'switch' && quality.tier !== 'low') quality.set('low');
+     benchStartAt = timestamp;
+     benchStartTier = quality.tier;
+     tierLog.reset();
+     benchFrames.length = 0;
+     benchSwitches.length = 0;
++    benchPhaseTransitions.length = 0;
++    benchDisplayPhase = -1;
++    benchDisplayBaseDistance = null;
+     benchHeapSamples.length = 0;
+     nextHeapSampleAt = LONG_HEAP_INTERVAL_MS;
+     nextBucketLogAt = LONG_BUCKET_MS;
+@@ -556,7 +598,15 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
+     benchPanel.setRunning(0, quality.tier, benchMode);
+     hudPaused = true;
+     labels.setPaused(true);
+-    hud.setStatus(`基准模式采集中 · ${benchMode} · ${benchSeconds}s · ${quality.tier}`);
++    const hint =
++      benchMode === 'manual'
++        ? ' · 进度约 25% 点 mid、50% 点 low、75% 点 high'
++        : benchMode === 'switch'
++          ? ' · 脚本 low ↔ high 自动切档'
++          : benchMode === 'display'
++            ? ' · 脚本进入展示 / 推近 500m / 还原 / 退出'
++            : '';
++    hud.setStatus(`基准模式采集中 · ${benchMode} · ${benchSeconds}s · ${quality.tier}${hint}`);
+   }
+ 
+   function readViewport(): BenchViewport {
+@@ -573,6 +623,10 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
+     benchRunning = false;
+     hudPaused = false;
+     labels.setPaused(false);
++    // 极低帧率下可能还没走到退出阶段，采完强制回到标准模式，避免把页面留在展示态
++    if (benchMode === 'display' && displayActive) {
++      setDisplayMode(false, { updateUrl: false });
++    }
+ 
+     if (benchHeapSamples.length === 0 || benchHeapSamples[benchHeapSamples.length - 1].atMs < elapsedMs) {
+       pushHeapSample(elapsedMs);
+@@ -588,8 +642,12 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
+       frames: benchFrames,
+       warmupFrames: benchWarmupFrames,
+       startAtMs: benchStartAt ?? 0,
+-      cyclePlan: benchMode === 'cycle' ? cyclePlan : undefined,
+-      switches: benchMode === 'cycle' ? benchSwitches : undefined,
++      cyclePlan: benchSegmentPlan.length > 0 ? benchSegmentPlan : undefined,
++      switches:
++        benchMode === 'cycle' || benchMode === 'switch' || benchMode === 'manual'
++          ? benchSwitches
++          : undefined,
++      phaseTransitions: benchMode === 'display' ? benchPhaseTransitions : undefined,
+       bucketMs: LONG_BUCKET_MS,
+       viewport: readViewport(),
+       devicePixelRatio: globalThis.devicePixelRatio || 1,
+@@ -599,19 +657,26 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
+       firstInteractiveMs: getSnapshot().firstInteractiveMs,
+       prewarmMs: prewarm.elapsedMs,
+       tierEvents: tierLog.list(),
+-      watchdogEnabled: benchMode !== 'cycle',
++      // cycle / switch / manual / display 都由脚本或操作者控档，关掉看门狗避免抢档
++      watchdogEnabled: !['cycle', 'switch', 'manual', 'display'].includes(benchMode),
+       assetsBytes: assetSummary.totalBytes,
+       heapUsedMB: readHeapMB(),
+       heapSeries: benchHeapSamples,
+-      poses: benchMode === 'long' ? 1 : BENCH_POSES.length,
++      poses: ['long', 'entry', 'manual', 'switch', 'display'].includes(benchMode)
++        ? 1
++        : BENCH_POSES.length,
+     });
+     benchResult = result;
+     benchPanel?.setResult(result);
+ 
+     const summary =
+-      benchMode === 'cycle'
+-        ? result.segments
+-            .map((segment) => `${segment.tier} P95 ${segment.stats.steady.p95}ms`)
++      result.segments.length > 0
++        ? `${result.segments.length} 段 · ` +
++          result.segments
++            .map(
++              (segment) =>
++                `${segment.label ?? segment.tier} P95 ${segment.stats.steady.p95}ms`,
++            )
+             .join(' / ')
+         : benchMode === 'long'
+           ? `${result.buckets.length} 个 P95 桶 · heap ${result.heapSummary?.deltaMB ?? '—'}MB`
+@@ -630,8 +695,9 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
+   ): void {
+     if (benchStartAt === null || deltaMs <= 0) return;
+     const elapsed = timestamp - benchStartAt;
++    // cycle / switch 段首稳定窗口也不进 steady（display 的 settleMs 为 0，不影响）
+     const cycleSettling =
+-      benchMode === 'cycle' && cycleSegmentAt(cyclePlan, elapsed).settling;
++      benchSegmentPlan.length > 0 && cycleSegmentAt(benchSegmentPlan, elapsed).settling;
+     benchFrames.push({
+       timestampMs: timestamp,
+       frameMs: deltaMs,
+@@ -705,19 +771,26 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
+     );
+   }
+ 
+-  /** 手动切档（HUD 按钮 / __PERF_API__）：同样写进 downgrades，source = manual */
++  /** 手动切档（HUD 按钮 / __PERF_API__）：同样写进 tierEvents，source = manual */
+   function changeTierManually(tier: QualityTier): QualityProfile {
+     const from = quality.tier;
+-    if (tier !== from) {
+-      tierLog.recordManual({
+-        from,
+-        to: tier,
+-        atMs: performance.now(),
+-        windowP95: watchdog.windowP95 > 0 ? watchdog.windowP95 : null,
+-      });
+-      markTierChangeWarmup();
+-    }
++    if (tier === from) return quality.profile;
++
++    const startedAt = performance.now();
++    tierLog.recordManual({
++      from,
++      to: tier,
++      atMs: startedAt,
++      windowP95: watchdog.windowP95 > 0 ? watchdog.windowP95 : null,
++    });
++    markTierChangeWarmup();
+     quality.set(tier);
++    const applyMs = Math.round((performance.now() - startedAt) * 100) / 100;
++    // manual 基准：切档耗时与 cycle 的 switchBenchTier 同口径，供事后切段
++    if (benchRunning && benchMode === 'manual') {
++      benchSwitches.push({ atMs: startedAt, from, to: tier, applyMs });
++      hud.setStatus(`手动切档 ${from} → ${tier} · apply ${applyMs}ms`);
++    }
+     return quality.profile;
+   }
+ 
+@@ -962,22 +1035,67 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
+     };
+   }
+ 
++  /** display 基准：执行单个阶段的切换动作，并记录进入 / 退出 / 推拉的同步耗时 */
++  function applyBenchDisplayPhase(index: number): void {
++    const phase = displayPlan[index];
++    if (!phase) return;
++    const startedAt = performance.now();
++    if (index === 1) {
++      setDisplayMode(true, { updateUrl: false });
++      // 默认全景机位距离（1440×900 下约 12068m），退出推拉时回到这里
++      benchDisplayBaseDistance = sceneBundle.getDisplayState().distance;
++    } else if (index === 2) {
++      sceneBundle.setDisplayDistance(DISPLAY_BENCH_CLOSEUP_METERS);
++    } else if (index === 3) {
++      sceneBundle.setDisplayDistance(
++        benchDisplayBaseDistance ?? DISPLAY_BENCH_CLOSEUP_METERS,
++      );
++    } else if (index === 4) {
++      setDisplayMode(false, { updateUrl: false });
++    }
++    const transitionMs =
++      index > 0 ? Math.round((performance.now() - startedAt) * 100) / 100 : null;
++    if (transitionMs !== null) benchPhaseTransitions[index] = transitionMs;
++    hud.setStatus(
++      `基准阶段 ${index + 1}/${displayPlan.length} · ${phase.label}` +
++        (transitionMs === null ? '' : ` · ${transitionMs}ms`),
++    );
++  }
++
++  function advanceBenchDisplayPhase(target: number): void {
++    while (benchDisplayPhase < target) {
++      benchDisplayPhase += 1;
++      applyBenchDisplayPhase(benchDisplayPhase);
++    }
++  }
++
+   let rafId = 0;
+   function frame(timestamp: number): void {
+     const deltaMs = lastFrameTimestamp === null ? 0 : timestamp - lastFrameTimestamp;
+     lastFrameTimestamp = timestamp;
+     monitor.recordFrame(timestamp);
+ 
+-    // 基准模式：pose 走三机位巡航，cycle 每段重跑一遍，long 固定中距离机位
++    // 基准模式：pose 走三机位巡航，cycle 每段重跑一遍，long / entry / manual / switch 固定机位
+     if (benchRunning && benchStartAt === null && ready) beginBench(timestamp);
+     if (benchRunning && benchStartAt !== null) {
+       const elapsed = timestamp - benchStartAt;
+-      if (benchMode === 'cycle' && cyclePlan.length > 0) {
+-        const { segment } = cycleSegmentAt(cyclePlan, elapsed);
++      if ((benchMode === 'cycle' || benchMode === 'switch') && benchSegmentPlan.length > 0) {
++        const { segment } = cycleSegmentAt(benchSegmentPlan, elapsed);
+         if (quality.tier !== segment.tier) switchBenchTier(segment.tier, timestamp);
+-        const pose = cyclePoseTimeline.poseAt(elapsed - segment.startMs);
+-        sceneBundle.setView(pose.east, pose.north, pose.distance);
+-      } else if (benchMode === 'long') {
++        if (benchMode === 'cycle') {
++          const pose = cyclePoseTimeline.poseAt(elapsed - segment.startMs);
++          sceneBundle.setView(pose.east, pose.north, pose.distance);
++        } else {
++          sceneBundle.setView(LONG_BENCH_POSE.east, LONG_BENCH_POSE.north, LONG_BENCH_POSE.distance);
++        }
++      } else if (benchMode === 'display' && displayPlan.length > 0) {
++        const { segment } = cycleSegmentAt(displayPlan, elapsed);
++        // 一帧跨过多个阶段时逐段补齐，避免低帧率下漏掉进入 / 退出
++        advanceBenchDisplayPhase(segment.index);
++        if (segment.index === 0 || segment.index === displayPlan.length - 1) {
++          sceneBundle.setView(LONG_BENCH_POSE.east, LONG_BENCH_POSE.north, LONG_BENCH_POSE.distance);
++        }
++      } else if (benchMode === 'long' || benchMode === 'entry' || benchMode === 'manual') {
+         sceneBundle.setView(LONG_BENCH_POSE.east, LONG_BENCH_POSE.north, LONG_BENCH_POSE.distance);
+       } else {
+         const pose = benchTimeline.poseAt(elapsed);
+@@ -1012,13 +1130,20 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
+     if (benchRunning) collectBenchFrame(timestamp, deltaMs, info);
+ 
+     // 自适应看门狗：滚动窗口 P95 连续超预算才降一档，只降不升。
+-    // cycle 模式下档位由分段计划控制，跳过看门狗避免污染分段统计。
+-    const downgrade =
+-      benchRunning && benchMode === 'cycle' ? null : watchdog.observe(deltaMs, timestamp);
++    // cycle / switch / manual / display 由脚本或操作者控档，跳过看门狗避免污染分段统计。
++    const scriptedBench =
++      benchRunning &&
++      (benchMode === 'cycle' ||
++        benchMode === 'switch' ||
++        benchMode === 'manual' ||
++        benchMode === 'display');
++    const downgrade = scriptedBench ? null : watchdog.observe(deltaMs, timestamp);
+     if (downgrade) handleDowngrade(downgrade);
+ 
+     if (!ready) {
+       ready = true;
++      // firstInteractiveMs 新口径：资产加载 + 三档预热完成后的第一帧。
++      // rAF 时间戳以 timeOrigin 为 0，所以这里记录的就是「导航开始 → 资产 + 预热后首帧」。
+       monitor.markInteractive(timestamp);
+       hud.setReady(true);
+       hud.setStatus(describeStatus(quality.profile, assetSummary));
+diff --git a/src/perf/bench.test.ts b/src/perf/bench.test.ts
+index 524f687..69cc0ab 100644
+--- a/src/perf/bench.test.ts
++++ b/src/perf/bench.test.ts
+@@ -5,11 +5,15 @@ import {
+   BenchTimeline,
+   CYCLE_TIERS,
+   DEFAULT_WARMUP_FRAMES,
++  DISPLAY_PHASE_LABELS,
+   LONG_BUCKET_MS,
++  SWITCH_TIERS,
+   benchStats,
+   buildBenchResult,
+   buildBuckets,
+   buildCyclePlan,
++  buildDisplayPlan,
++  buildEventSegments,
+   buildSegmentResults,
+   cycleSegmentAt,
+   describeRenderer,
+@@ -288,9 +292,13 @@ describe('采集完成判定', () => {
+ });
+ 
+ describe('bench 模式解析', () => {
+-  it('cycle / long 显式识别，其它回落到 pose', () => {
++  it('cycle / long / entry / manual / switch / display 显式识别，其它回落到 pose', () => {
+     expect(parseBenchMode('cycle')).toBe('cycle');
+     expect(parseBenchMode('long')).toBe('long');
++    expect(parseBenchMode('entry')).toBe('entry');
++    expect(parseBenchMode('manual')).toBe('manual');
++    expect(parseBenchMode('switch')).toBe('switch');
++    expect(parseBenchMode('display')).toBe('display');
+     expect(parseBenchMode('pose')).toBe('pose');
+     expect(parseBenchMode(null)).toBe('pose');
+     expect(parseBenchMode('unknown')).toBe('pose');
+@@ -414,6 +422,121 @@ describe('cycle 分段', () => {
+   });
+ });
+ 
++describe('switch / manual / display 场景', () => {
++  const sceneFrame = (
++    timestampMs: number,
++    tier: BenchFrame['tier'],
++    warmup = false,
++  ): BenchFrame => ({
++    timestampMs,
++    frameMs: 16.7,
++    drawCalls: 20,
++    triangles: 80_000,
++    tier,
++    warmup,
++  });
++
++  it('switch：90s 均分 6 段，low 起、反复升到 high', () => {
++    const plan = buildCyclePlan({ seconds: 90, tiers: SWITCH_TIERS });
++    expect(plan).toHaveLength(6);
++    expect(plan.map((segment) => segment.tier)).toEqual([...SWITCH_TIERS]);
++    expect(plan[0].startMs).toBe(0);
++    expect(plan[0].endMs).toBe(15_000);
++    expect(plan[5].startMs).toBe(75_000);
++    expect(plan[5].endMs).toBe(90_000);
++    // 段首 2s 稳定窗口只进 raw
++    expect(plan[1].settleMs).toBe(2_000);
++    expect(plan[0].settleMs).toBe(0);
++  });
++
++  it('manual：按实际切档切段，段首切档带 applyMs 与首帧', () => {
++    const startAtMs = 1_000;
++    const frames: BenchFrame[] = [];
++    for (let i = 0; i < 20; i += 1) {
++      const at = startAtMs + i * 1_000;
++      const tier = at < 6_000 ? 'high' : at < 11_000 ? 'mid' : 'low';
++      frames.push(sceneFrame(at, tier, at === 6_000 || at === 11_000));
++    }
++    const switches = [
++      { atMs: 6_000, from: 'high' as const, to: 'mid' as const, applyMs: 12.5 },
++      { atMs: 11_000, from: 'mid' as const, to: 'low' as const, applyMs: 18.2 },
++    ];
++    const segments = buildEventSegments(frames, switches, startAtMs, 20_000);
++
++    expect(segments).toHaveLength(3);
++    expect(segments.map((segment) => segment.tier)).toEqual(['high', 'mid', 'low']);
++    expect(segments.map((segment) => segment.stats.raw.frames)).toEqual([5, 5, 10]);
++    expect(segments[0].switch).toBeNull();
++    expect(segments[1].switch).toEqual({
++      from: 'high',
++      to: 'mid',
++      applyMs: 12.5,
++      firstFrameMs: 16.7,
++    });
++    expect(segments[2].switch?.to).toBe('low');
++    // 切档当帧标记为 warmup，不进 steady
++    expect(segments[1].stats.steady.frames).toBe(4);
++    expect(segments[2].stats.steady.frames).toBe(9);
++  });
++
++  it('display：75s 五阶段等分，带阶段标签；进入 / 退出耗时从入参带出', () => {
++    const plan = buildDisplayPlan({ seconds: 75, tier: 'high' });
++    expect(plan.map((segment) => segment.label)).toEqual([...DISPLAY_PHASE_LABELS]);
++    expect(plan).toHaveLength(5);
++    expect(plan[0].startMs).toBe(0);
++    expect(plan[2].startMs).toBe(30_000);
++    expect(plan[2].endMs).toBe(45_000);
++    expect(plan[4].endMs).toBe(75_000);
++
++    const frames = Array.from({ length: 80 }, (_, index) =>
++      sceneFrame(index * 1_000, 'high'),
++    );
++    const result = buildBenchResult(
++      buildInput(frames, {
++        mode: 'display',
++        durationSeconds: 75,
++        warmupFrames: 0,
++        cyclePlan: plan,
++        phaseTransitions: [null, 26.4, 8.1, 7.5, 31.2],
++        watchdogEnabled: false,
++      }),
++    );
++
++    expect(result.segments).toHaveLength(5);
++    expect(result.segments[2].label).toBe('display-closeup-500m');
++    expect(result.segments[1].transitionMs).toBe(26.4);
++    expect(result.segments[4].transitionMs).toBe(31.2);
++    expect(result.segments[0].transitionMs).toBeUndefined();
++    expect(result.segments[0].switch).toBeNull();
++    expect(result.segments[2].stats.raw.frames).toBe(15);
++  });
++
++  it('manual 结果装配：mode=manual 时分段走事件、不做 60s 桶', () => {
++    const frames = Array.from({ length: 21 }, (_, index) =>
++      sceneFrame(index * 1_000, index < 7 ? 'high' : index < 14 ? 'mid' : 'low'),
++    );
++    const switches = [
++      { atMs: 7_000, from: 'high' as const, to: 'mid' as const, applyMs: 11.1 },
++      { atMs: 14_000, from: 'mid' as const, to: 'low' as const, applyMs: 21.9 },
++    ];
++    const result = buildBenchResult(
++      buildInput(frames, {
++        mode: 'manual',
++        durationSeconds: 21,
++        warmupFrames: 0,
++        switches,
++        watchdogEnabled: false,
++      }),
++    );
++
++    expect(result.mode).toBe('manual');
++    expect(result.segments.map((segment) => segment.tier)).toEqual(['high', 'mid', 'low']);
++    expect(result.segments[1].switch?.applyMs).toBe(11.1);
++    expect(result.buckets).toEqual([]);
++    expect(result.drift).toBeNull();
++  });
++});
++
+ describe('long 桶与 heap', () => {
+   const longFrame = (timestampMs: number, frameMs = 10): BenchFrame => ({
+     timestampMs,
+diff --git a/src/perf/bench.ts b/src/perf/bench.ts
+index dd047d9..517d3d9 100644
+--- a/src/perf/bench.ts
++++ b/src/perf/bench.ts
+@@ -13,26 +13,61 @@ import type { QualityTier } from '../quality/quality';
+ import { budgetsPass, evaluateBudgets, type BudgetCheck } from './budget';
+ import type { TierChangeEvent } from './tierEvents';
+ 
+-export const BENCH_VERSION = 'm0-bench-3';
++export const BENCH_VERSION = 'm0-bench-4';
+ 
+ /**
+  * 基准模式：
+  * - pose（默认）：三固定机位，兼容 M0 的 60s 基线；
+  * - cycle：high → mid → low → high 循环，验证真机切档路径；
+- * - long：固定机位 + 固定档位长跑，看 heap / P95 是否漂移。
++ * - long：固定机位 + 固定档位长跑，看 heap / P95 是否漂移；
++ * - entry：URL 直进指定档位，固定机位 60s，复核「资产 + 预热后首帧」口径；
++ * - manual：固定机位，由操作者手动点 HUD 切档，按事件切段；
++ * - switch：固定机位，脚本 low ↔ high 反复切档，每段 15s；
++ * - display：标准 → 展示全景 → 500m → 全景 → 标准，复核进入 / 退出与缩放。
+  */
+-export type BenchMode = 'pose' | 'cycle' | 'long';
++export type BenchMode = 'pose' | 'cycle' | 'long' | 'entry' | 'manual' | 'switch' | 'display';
++
++const BENCH_MODES: readonly BenchMode[] = [
++  'pose',
++  'cycle',
++  'long',
++  'entry',
++  'manual',
++  'switch',
++  'display',
++];
+ 
+ export function parseBenchMode(value: string | null): BenchMode {
+-  return value === 'cycle' || value === 'long' ? value : 'pose';
++  return BENCH_MODES.includes(value as BenchMode) ? (value as BenchMode) : 'pose';
+ }
+ 
+ /** cycle 固定顺序：high 起、high 收，中间各 45s（180s 总时长下） */
+ export const CYCLE_TIERS: readonly QualityTier[] = ['high', 'mid', 'low', 'high'];
+ 
++/** switch 固定顺序：low 起，反复升到 high，再落回 low（90s 下每段 15s） */
++export const SWITCH_TIERS: readonly QualityTier[] = ['low', 'high', 'low', 'high', 'low', 'high'];
++
+ /** 切档后稳定时长；短跑时按段长自动压缩，避免把整段吃掉 */
+ export const CYCLE_SETTLE_SECONDS = 2;
+ 
++/** 展示模式基准的推近目标（米） */
++export const DISPLAY_BENCH_CLOSEUP_METERS = 500;
++
++/**
++ * display 场景的五个阶段（等分总时长）：
++ * 标准 → 展示全景 → 推近 500m → 回到全景 → 退出展示。
++ * 阶段边界由 app.ts 执行进入 / 退出 / 推拉，JSON 里按同样边界切段。
++ */
++export const DISPLAY_PHASE_LABELS = [
++  'standard-before',
++  'display-panorama',
++  'display-closeup-500m',
++  'display-panorama-return',
++  'standard-after',
++] as const;
++
++export type DisplayPhaseLabel = (typeof DISPLAY_PHASE_LABELS)[number];
++
+ /** 长跑固定机位：中距离，覆盖标签近层与地形近档 */
+ export const LONG_BENCH_POSE: BenchPose = { east: 0, north: 0, distance: 1250 };
+ 
+@@ -197,6 +232,8 @@ export const LONG_FRAME_MS = 100;
+ export interface CycleSegmentPlan {
+   index: number;
+   tier: QualityTier;
++  /** 阶段标签：display 用「display-closeup-500m」这类名字，cycle / switch 不写 */
++  label?: string;
+   /** 段起点（相对采集开始，毫秒） */
+   startMs: number;
+   /** 段首稳定时长：切档后的这段时间只进 raw，不进 steady */
+@@ -268,6 +305,8 @@ export interface BenchSwitchCost {
+ export interface BenchSegmentResult {
+   index: number;
+   tier: QualityTier;
++  /** 阶段标签（display 场景）；其它模式不写 */
++  label?: string;
+   startMs: number;
+   endMs: number;
+   settleMs: number;
+@@ -275,6 +314,8 @@ export interface BenchSegmentResult {
+   rendererStats: RendererSummary;
+   /** 本段开始时的切档记录；第一段为 null */
+   switch: BenchSwitchCost | null;
++  /** 展示模式进入 / 退出 / 推拉的同步耗时（毫秒），仅 display 场景 */
++  transitionMs?: number;
+ }
+ 
+ /**
+@@ -309,6 +350,7 @@ export function buildSegmentResults(
+     return {
+       index: segment.index,
+       tier: segment.tier,
++      ...(segment.label ? { label: segment.label } : {}),
+       startMs: segment.startMs,
+       endMs: segment.endMs,
+       settleMs: segment.settleMs,
+@@ -326,6 +368,74 @@ export function buildSegmentResults(
+   });
+ }
+ 
++/**
++ * manual 场景：没有预设时间线，按实际发生的切档把帧序列切成段。
++ * 与 cycle 分段一样，每段带 steady 统计与「段首切档」的 applyMs / 首帧。
++ */
++export function buildEventSegments(
++  frames: readonly BenchFrame[],
++  switches: readonly BenchSwitchTiming[],
++  startAtMs: number,
++  durationMs: number,
++): BenchSegmentResult[] {
++  if (switches.length === 0) return [];
++  const ordered = [...switches].sort((a, b) => a.atMs - b.atMs);
++  const endAtMs = startAtMs + Math.max(1000, durationMs);
++  const results: BenchSegmentResult[] = [];
++
++  for (let index = 0; index <= ordered.length; index += 1) {
++    const boundaryStart = index === 0 ? startAtMs : ordered[index - 1].atMs;
++    const boundaryEnd = index === ordered.length ? endAtMs : ordered[index].atMs;
++    if (boundaryEnd <= boundaryStart) continue;
++
++    const segmentFrames = frames.filter(
++      (frame) => frame.timestampMs >= boundaryStart && frame.timestampMs < boundaryEnd,
++    );
++    const steadyFrames = segmentFrames.filter((frame) => !frame.warmup);
++    const switchTiming = index === 0 ? null : ordered[index - 1];
++    const firstFrame = switchTiming
++      ? frames.find((frame) => frame.timestampMs >= switchTiming.atMs)
++      : null;
++
++    results.push({
++      index: results.length,
++      tier: index === 0 ? ordered[0].from : ordered[index - 1].to,
++      startMs: boundaryStart - startAtMs,
++      endMs: boundaryEnd - startAtMs,
++      settleMs: 0,
++      stats: splitBenchStats(segmentFrames, 0),
++      rendererStats: summarizeRenderer(steadyFrames),
++      switch: switchTiming
++        ? {
++            from: switchTiming.from,
++            to: switchTiming.to,
++            applyMs: switchTiming.applyMs,
++            firstFrameMs: firstFrame ? round(firstFrame.frameMs) : null,
++          }
++        : null,
++    });
++  }
++  return results;
++}
++
++/** display 场景：把总时长等分成五个阶段（标准 / 全景 / 500m / 全景 / 标准） */
++export function buildDisplayPlan(options: {
++  seconds: number;
++  tier: QualityTier;
++}): CycleSegmentPlan[] {
++  const totalMs = Math.max(1000, options.seconds * 1000);
++  const segmentMs = totalMs / DISPLAY_PHASE_LABELS.length;
++  return DISPLAY_PHASE_LABELS.map((label, index) => ({
++    index,
++    tier: options.tier,
++    label,
++    startMs: index * segmentMs,
++    endMs: (index + 1) * segmentMs,
++    settleMs: 0,
++    measureStartMs: index * segmentMs,
++  }));
++}
++
+ /* ------------------------------ long 模式 ------------------------------ */
+ 
+ export interface BenchBucket {
+@@ -596,9 +706,11 @@ export interface BenchBuildInput {
+   warmupFrames?: number;
+   /** 采集开始时的 rAF 时间戳：段 / 桶按它换算成绝对时间 */
+   startAtMs?: number;
+-  /** cycle：分段计划与切档耗时 */
++  /** cycle / switch / display：分段计划；manual 不用计划，按实际切档切段 */
+   cyclePlan?: readonly CycleSegmentPlan[];
+   switches?: readonly BenchSwitchTiming[];
++  /** display：各阶段的进入 / 退出 / 推拉同步耗时，下标与分段计划一致 */
++  phaseTransitions?: readonly (number | null)[];
+   /** long：桶宽，默认 60s */
+   bucketMs?: number;
+   viewport: BenchViewport;
+@@ -636,10 +748,24 @@ export function buildBenchResult(input: BenchBuildInput): BenchResult {
+     totalBytes: input.assetsBytes,
+   });
+   const renderer = describeRenderer(input.gpu);
+-  const segments =
+-    mode === 'cycle' && input.cyclePlan
+-      ? buildSegmentResults(input.frames, input.cyclePlan, startAtMs, input.switches ?? [])
+-      : [];
++  const segmentPlan = input.cyclePlan;
++  const segments: BenchSegmentResult[] =
++    (mode === 'cycle' || mode === 'switch' || mode === 'display') && segmentPlan
++      ? buildSegmentResults(input.frames, segmentPlan, startAtMs, input.switches ?? [])
++      : mode === 'manual'
++        ? buildEventSegments(
++            input.frames,
++            input.switches ?? [],
++            startAtMs,
++            input.durationSeconds * 1000,
++          )
++        : [];
++  if (mode === 'display' && input.phaseTransitions) {
++    for (const segment of segments) {
++      const transitionMs = input.phaseTransitions[segment.index];
++      if (typeof transitionMs === 'number') segment.transitionMs = transitionMs;
++    }
++  }
+   const buckets =
+     mode === 'long'
+       ? buildBuckets(
+diff --git a/src/perf/perfMonitor.ts b/src/perf/perfMonitor.ts
+index 83dadcb..3e1d356 100644
+--- a/src/perf/perfMonitor.ts
++++ b/src/perf/perfMonitor.ts
+@@ -30,7 +30,10 @@ export interface PerfReport {
+   longFrameThresholdMs: number;
+   drawCalls: number;
+   triangles: number;
+-  /** 首屏可交互时间（首帧渲染完成），毫秒；未就绪为 null */
++  /**
++   * 首帧时间（毫秒）：导航开始 → 资产加载 + 预热结束后的第一帧。
++   * rAF 时间戳以 timeOrigin 为 0，与 performance.now 同域；未就绪为 null。
++   */
+   firstInteractiveMs: number | null;
+ }
+ 
+@@ -65,7 +68,7 @@ export class PerfMonitor {
+     this.longFrameThresholdMs = options.longFrameThresholdMs ?? LONG_FRAME_THRESHOLD_MS;
+   }
+ 
+-  /** 首帧渲染完成时调用，记录首屏可交互时间 */
++  /** 资产 + 预热后的首帧渲染完成时调用一次，记录首帧时间 */
+   markInteractive(timestampMs: number = performance.now()): number {
+     if (this.firstInteractiveMs === null) {
+       this.firstInteractiveMs = timestampMs;
+diff --git a/src/ui/benchPanel.ts b/src/ui/benchPanel.ts
+index 81a6ad2..9a61227 100644
+--- a/src/ui/benchPanel.ts
++++ b/src/ui/benchPanel.ts
+@@ -15,6 +15,10 @@ const MODE_LABEL: Readonly<Record<BenchMode, string>> = {
+   pose: '三机位',
+   cycle: '切档循环',
+   long: '长跑',
++  entry: 'URL 直进',
++  manual: '手动切档',
++  switch: '低↔高切档',
++  display: '展示模式',
+ };
+ 
+ export function createBenchPanel(): BenchPanel {
+@@ -97,19 +101,24 @@ export function createBenchPanel(): BenchPanel {
+         '画布 / DPR',
+         `${result.viewport.width}×${result.viewport.height} · canvas ${result.viewport.canvasWidth}×${result.viewport.canvasHeight} · DPR ${result.devicePixelRatio}→${result.viewport.renderPixelRatio}`,
+       ],
+-      ['首屏可交互', result.firstInteractiveMs === null ? '—' : `${result.firstInteractiveMs} ms`],
++      [
++        '首帧（资产+预热后）',
++        result.firstInteractiveMs === null ? '—' : `${result.firstInteractiveMs} ms`,
++      ],
+       ['预热耗时', `${result.prewarmMs} ms`],
+       ['档位', `${result.tierAtStart} → ${result.tierAtEnd}`],
+       ['切档事件', changes],
+     ];
+ 
+-    if (result.mode === 'cycle') {
++    if (result.segments.length > 0) {
+       for (const segment of result.segments) {
+         const switchText = segment.switch
+           ? `切档 ${segment.switch.from}→${segment.switch.to} · apply ${segment.switch.applyMs}ms · 首帧 ${segment.switch.firstFrameMs ?? '—'}ms`
+-          : '首段（无切档）';
++          : segment.transitionMs !== undefined
++            ? `阶段切换 ${segment.transitionMs}ms`
++            : '首段（无切档）';
+         rows.push([
+-          `段 ${segment.index + 1} · ${segment.tier}`,
++          `段 ${segment.index + 1} · ${segment.label ?? segment.tier}`,
+           `P95 ${segment.stats.steady.p95}ms · >100ms ${segment.stats.steady.longFrames} · draw ${segment.rendererStats.avgDrawCalls} · ${switchText}`,
+         ]);
+       }
+diff --git a/src/ui/hud.ts b/src/ui/hud.ts
+index 7e9d934..c9c2130 100644
+--- a/src/ui/hud.ts
++++ b/src/ui/hud.ts
+@@ -77,7 +77,7 @@ const ROWS: readonly MetricRow[] = [
+   },
+   {
+     key: 'tti',
+-    label: '首屏可交互',
++    label: '首帧（资产+预热后）',
+     format: (s) => (s.firstInteractiveMs === null ? '—' : `${s.firstInteractiveMs} ms`),
+   },
+   {
+diff --git a/tests/smoke.spec.ts b/tests/smoke.spec.ts
+index deb5e64..fb8adf2 100644
+--- a/tests/smoke.spec.ts
++++ b/tests/smoke.spec.ts
+@@ -373,7 +373,7 @@ test('基准模式短跑：?bench=1&seconds=3 生成 raw / steady 双统计', as
+     .then((handle) => handle.jsonValue());
+ 
+   if (!result) throw new Error('基准结果为空');
+-  expect(result.version).toBe('m0-bench-3');
++  expect(result.version).toBe('m0-bench-4');
+   expect(result.mode).toBe('pose');
+   expect(result.segments).toEqual([]);
+   expect(result.buckets).toEqual([]);
+@@ -499,7 +499,7 @@ test('基准 cycle 短跑：high→mid→low→high 四段 + 切档耗时 / 首
+     tierEvents: result.tierEvents,
+   });
+ 
+-  expect(result.version).toBe('m0-bench-3');
++  expect(result.version).toBe('m0-bench-4');
+   expect(result.mode).toBe('cycle');
+   expect(result.segments).toHaveLength(4);
+   expect(result.segments.map((segment: { tier: string }) => segment.tier)).toEqual([
+@@ -631,7 +631,7 @@ test('基准 long 短跑：60s 桶 / 10s heap 序列 / 漂移字段齐全', asyn
+     drift: result.drift,
+   });
+ 
+-  expect(result.version).toBe('m0-bench-3');
++  expect(result.version).toBe('m0-bench-4');
+   expect(result.mode).toBe('long');
+   expect(result.buckets).toHaveLength(1);
+   expect(result.buckets[0].startMs).toBe(0);
+@@ -655,6 +655,161 @@ test('基准 long 短跑：60s 桶 / 10s heap 序列 / 漂移字段齐全', asyn
+   expect(consoleErrors).toEqual([]);
+ });
+ 
++test('新增基准场景 entry：URL 直进档位 + 资产/预热后首帧口径', async ({ page }) => {
++  const consoleErrors: string[] = [];
++  page.on('console', (message) => {
++    if (message.type() === 'error') consoleErrors.push(message.text());
++  });
++  page.on('pageerror', (error) => consoleErrors.push(`pageerror: ${error.message}`));
++
++  await page.goto('/?bench=1&mode=entry&tier=low&seconds=4&warmup=1');
++  await page.waitForFunction(() => window.__PERF_API__?.ready === true, undefined, {
++    timeout: 120_000,
++  });
++  const result = await page
++    .waitForFunction(() => window.__PERF_API__?.getBenchResult() ?? null, undefined, {
++      timeout: 180_000,
++    })
++    .then((handle) => handle.jsonValue());
++  if (!result) throw new Error('基准结果为空');
++
++  expect(result.version).toBe('m0-bench-4');
++  expect(result.mode).toBe('entry');
++  expect(result.tier).toBe('low');
++  expect(result.tierAtStart).toBe('low');
++  expect(result.poses).toBe(1);
++  expect(result.segments).toEqual([]);
++  expect(typeof result.firstInteractiveMs).toBe('number');
++  // 新口径：首帧时间包含资产加载 + 预热，必然不小于单独的 prewarmMs
++  expect(result.firstInteractiveMs).toBeGreaterThan(0);
++  expect(result.firstInteractiveMs).toBeGreaterThanOrEqual(result.prewarmMs);
++  expect(consoleErrors).toEqual([]);
++});
++
++test('新增基准场景 switch：low ↔ high 六段、每次切档带 applyMs', async ({ page }) => {
++  const consoleErrors: string[] = [];
++  page.on('console', (message) => {
++    if (message.type() === 'error') consoleErrors.push(message.text());
++  });
++  page.on('pageerror', (error) => consoleErrors.push(`pageerror: ${error.message}`));
++
++  // 沙箱约 1 fps：30s → 每段 5s，保证每个段都至少有一帧触发切档
++  await page.goto('/?bench=1&mode=switch&tier=low&seconds=30&warmup=1');
++  await page.waitForFunction(() => window.__PERF_API__?.ready === true, undefined, {
++    timeout: 120_000,
++  });
++  const result = await page
++    .waitForFunction(() => window.__PERF_API__?.getBenchResult() ?? null, undefined, {
++      timeout: 180_000,
++    })
++    .then((handle) => handle.jsonValue());
++  if (!result) throw new Error('基准结果为空');
++
++  expect(result.mode).toBe('switch');
++  expect(result.tierAtStart).toBe('low');
++  expect(result.segments).toHaveLength(6);
++  expect(result.segments.map((segment: { tier: string }) => segment.tier)).toEqual([
++    'low',
++    'high',
++    'low',
++    'high',
++    'low',
++    'high',
++  ]);
++  // 首段无切档，后五段各带一次 low ↔ high 的同步耗时
++  expect(result.segments[0].switch).toBeNull();
++  for (const segment of result.segments.slice(1)) {
++    const switchCost = segment.switch;
++    expect(switchCost).not.toBeNull();
++    if (!switchCost) throw new Error('切档记录缺失');
++    expect(switchCost.applyMs).toBeGreaterThanOrEqual(0);
++  }
++  expect(result.tierEvents.filter((event: { source: string }) => event.source === 'bench')).toHaveLength(5);
++  expect(result.watchdogEnabled).toBe(false);
++  expect(consoleErrors).toEqual([]);
++});
++
++test('新增基准场景 display：五阶段进入 / 500m / 还原 / 退出', async ({ page }) => {
++  const consoleErrors: string[] = [];
++  page.on('console', (message) => {
++    if (message.type() === 'error') consoleErrors.push(message.text());
++  });
++  page.on('pageerror', (error) => consoleErrors.push(`pageerror: ${error.message}`));
++
++  await page.goto('/?bench=1&mode=display&tier=high&seconds=10&warmup=1');
++  await page.waitForFunction(() => window.__PERF_API__?.ready === true, undefined, {
++    timeout: 120_000,
++  });
++  const result = await page
++    .waitForFunction(() => window.__PERF_API__?.getBenchResult() ?? null, undefined, {
++      timeout: 180_000,
++    })
++    .then((handle) => handle.jsonValue());
++  if (!result) throw new Error('基准结果为空');
++
++  expect(result.mode).toBe('display');
++  expect(result.segments).toHaveLength(5);
++  expect(result.segments.map((segment: { label?: string }) => segment.label)).toEqual([
++    'standard-before',
++    'display-panorama',
++    'display-closeup-500m',
++    'display-panorama-return',
++    'standard-after',
++  ]);
++  expect(result.watchdogEnabled).toBe(false);
++  // 采完必须回到标准模式，不能把页面留在展示态
++  const displayActive = await page.evaluate(() => window.__PERF_API__!.isDisplayMode());
++  expect(displayActive).toBe(false);
++  expect(consoleErrors).toEqual([]);
++});
++
++test('新增基准场景 manual：运行中手动 high→mid→low→high 分四段', async ({ page }) => {
++  const consoleErrors: string[] = [];
++  page.on('console', (message) => {
++    if (message.type() === 'error') consoleErrors.push(message.text());
++  });
++  page.on('pageerror', (error) => consoleErrors.push(`pageerror: ${error.message}`));
++
++  await page.goto('/?bench=1&mode=manual&tier=high&seconds=10&warmup=1');
++  await page.waitForFunction(() => window.__PERF_API__?.isBenchRunning === true, undefined, {
++    timeout: 120_000,
++  });
++  await page.waitForTimeout(2_500);
++  await page.evaluate(() => window.__PERF_API__!.setQuality('mid'));
++  await page.waitForTimeout(2_500);
++  await page.evaluate(() => window.__PERF_API__!.setQuality('low'));
++  await page.waitForTimeout(2_500);
++  await page.evaluate(() => window.__PERF_API__!.setQuality('high'));
++
++  const result = await page
++    .waitForFunction(() => window.__PERF_API__?.getBenchResult() ?? null, undefined, {
++      timeout: 180_000,
++    })
++    .then((handle) => handle.jsonValue());
++  if (!result) throw new Error('基准结果为空');
++
++  expect(result.mode).toBe('manual');
++  expect(result.tierAtStart).toBe('high');
++  expect(result.tierAtEnd).toBe('high');
++  expect(result.segments.map((segment: { tier: string }) => segment.tier)).toEqual([
++    'high',
++    'mid',
++    'low',
++    'high',
++  ]);
++  expect(result.segments[0].switch).toBeNull();
++  for (const segment of result.segments.slice(1)) {
++    const switchCost = segment.switch;
++    expect(switchCost).not.toBeNull();
++    if (!switchCost) throw new Error('切档记录缺失');
++    expect(switchCost.applyMs).toBeGreaterThanOrEqual(0);
++  }
++  expect(result.tierEvents).toHaveLength(3);
++  expect(result.tierEvents.every((event: { source: string }) => event.source === 'manual')).toBe(true);
++  expect(result.watchdogEnabled).toBe(false);
++  expect(consoleErrors).toEqual([]);
++});
++
+ test('M1 拾取闭环：3D 高亮 / POI 开卡 / 飞到 POI / 连续 20 次切换', async ({ page }) => {
+   const consoleErrors: string[] = [];
+   page.on('console', (message) => {
