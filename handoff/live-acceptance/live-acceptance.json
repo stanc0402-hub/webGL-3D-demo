@@ -1,0 +1,162 @@
+{
+  "generatedAt": "2026-12-17T23:57:46.641Z",
+  "cities": {
+    "zhuzhou": {
+      "panorama": {
+        "distance": 12068.174565218,
+        "minDistance": 500,
+        "maxDistance": 14964.53646087032,
+        "detail": 0,
+        "clouds": 0.95,
+        "labelsVisible": 13,
+        "shadows": false,
+        "windows": true,
+        "drawCalls": 20,
+        "triangles": 95451,
+        "nearTiles": 0
+      },
+      "close": {
+        "distance": 500,
+        "minDistance": 500,
+        "maxDistance": 14964.53646087032,
+        "detail": 1,
+        "clouds": 0,
+        "labelsVisible": 0,
+        "shadows": true,
+        "windows": true,
+        "cameraY": 407.56530317942924,
+        "targetY": 73,
+        "drawCalls": 19,
+        "triangles": 101129,
+        "nearTiles": 9,
+        "activeNear": 9,
+        "activeFar": 58
+      },
+      "mid": {
+        "distance": 2600,
+        "detail": 0.1825694966190834,
+        "clouds": 0.8340145720703196,
+        "labelsVisible": 8,
+        "shadows": false,
+        "drawCalls": 21,
+        "triangles": 101233
+      },
+      "restored": {
+        "distance": 12068.174565218,
+        "detail": 0,
+        "clouds": 0.95,
+        "labelsVisible": 13,
+        "shadows": false
+      }
+    },
+    "changsha": {
+      "panorama": {
+        "distance": 12083.674004057673,
+        "minDistance": 500,
+        "maxDistance": 14983.755765031516,
+        "detail": 0,
+        "clouds": 0.95,
+        "labelsVisible": 13,
+        "shadows": false,
+        "windows": true,
+        "drawCalls": 19,
+        "triangles": 200267,
+        "nearTiles": 0
+      },
+      "close": {
+        "distance": 500,
+        "minDistance": 500,
+        "maxDistance": 14983.755765031516,
+        "detail": 1,
+        "clouds": 0,
+        "labelsVisible": 0,
+        "shadows": true,
+        "windows": true,
+        "cameraY": 399.96530470530814,
+        "targetY": 65.4000015258789,
+        "drawCalls": 19,
+        "triangles": 221672,
+        "nearTiles": 9,
+        "activeNear": 9,
+        "activeFar": 58
+      },
+      "mid": {
+        "distance": 2600,
+        "detail": 0.1825694966190834,
+        "clouds": 0.8340145720703196,
+        "labelsVisible": 9,
+        "shadows": false,
+        "drawCalls": 21,
+        "triangles": 242226
+      },
+      "restored": {
+        "distance": 12083.674004057673,
+        "detail": 0,
+        "clouds": 0.95,
+        "labelsVisible": 13,
+        "shadows": false
+      }
+    }
+  },
+  "regression": {
+    "standard": {
+      "hudVisible": true,
+      "hudText": "FPS 平均\n0\n帧时间 P50\n183.4 ms\n帧时间 P95\n183.4 ms\n帧时间 Max\n183.4 ms\n>100ms 卡顿帧\n1\nDraw call\n18 / 30\n三角形\n59.2k / 500k\n预算判定\n全部通过\n首屏可交互\n19855.4 ms\n采样窗口\n0s / 60s\nDPR\n1\n阴影贴图\n2048²\n标签可见\n10 / 32\n标签层级\nnear · 地标1 园7 桥1 片1\n贴地路名\n1 次 draw · 单屏 26/55 · 图集 233KB\n拾取耗时\n—\n选中建筑\n—\n飞到 POI\n—\nLOD\n地形 2/62 · 建筑 近4/远62\n相机 XZ\n0, 0\n开卡耗时\n—\n建筑实例\n1800\n资产体积\n348 KB / 1024 KB\n图层\n道路 360 / 公园 10\nDEM 分辨率\n33×33",
+      "statusText": "株洲 · 真实数据 · 1800 建筑 · 道路 360 · DEM 33×33 · high",
+      "tier": "high",
+      "city": "zhuzhou",
+      "drawCalls": 18,
+      "triangles": 59239,
+      "buildings": 1800,
+      "labelsVisible": 10,
+      "displayActive": false
+    },
+    "lod0": {
+      "level": "off",
+      "activeNear": 64,
+      "activeFar": 0,
+      "drawCalls": 17,
+      "triangles": 59840
+    },
+    "displaySwitchExit": {
+      "beforeCity": "zhuzhou",
+      "afterCity": "changsha",
+      "switchMs": 337,
+      "displayActiveAfterSwitch": true,
+      "distanceAfterSwitch": 12083.674004057673,
+      "afterExit": {
+        "displayActive": false,
+        "hudVisible": true,
+        "labelsVisible": 7,
+        "distance": 1083.3282051160675
+      }
+    }
+  },
+  "consoleErrors": [],
+  "consoleErrorCount": 0,
+  "deployment": {
+    "workflow": "deploy-pages.yml",
+    "runNumber": 4,
+    "runId": "50187463919",
+    "commit": "067827637d9faadf1e706055e52b4c0457f72743",
+    "conclusion": "success",
+    "duration": "33s",
+    "createdAt": "2026-12-17T23:54:41Z",
+    "url": "https://github.com/stanc0402-hub/webGL-3D-demo/actions/runs/50187463919"
+  },
+  "buildComparison": {
+    "localCommit": "0678276",
+    "filesCompared": 276,
+    "byteIdentical": true,
+    "method": "git worktree 0678276 干净构建（tsc --noEmit + vite build，VITE_BASE=/webGL-3D-demo/）；线上 276 个文件全部带 ?v=0678276 绕缓存下载后比对 sha256",
+    "localIndexSha256": "3d982a44f037eee4a423b8d9b55c6c5f14a3dde42b4724468210944d6046fbe3",
+    "localJsSha256": "9f9753c2dcf0988bad7d36f5ce773f3eaf18b539b3b3d7d2b70de76c7dcf8322",
+    "localCssSha256": "a21d140808d700eb3b5e1cf8ec63299b269b7734d89d85c745c33dd8912811fe"
+  },
+  "visualChecks": {
+    "closeBackgroundLikePixels": 0,
+    "labelDomTotal": 14,
+    "labelDomOpacityNonzeroAt500m": 0,
+    "note": "500m 特写整屏被地形/建筑覆盖，未检出展示模式背景色像素（无空洞/破面露底）；DOM 标签 14 个全部 opacity 0"
+  }
+}
