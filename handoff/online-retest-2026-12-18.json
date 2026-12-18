@@ -1,0 +1,353 @@
+{
+  "measuredAt": "2026-12-18T03:09:58.012Z",
+  "deploy": {
+    "runId": "50213318677",
+    "runNumber": 7,
+    "workflow": "Deploy to GitHub Pages",
+    "commit": "77d4d76",
+    "conclusion": "success",
+    "durationText": "52s",
+    "createdAt": "2026-12-18T02:56:52Z",
+    "deployedVersion": "0.6.0"
+  },
+  "networkContext": {
+    "note": "本沙箱到 GitHub Pages 的原始下载速度，用于解释线上绝对耗时",
+    "samples": [
+      {
+        "file": "assets/changsha/footprints.bin",
+        "bytes": 392008,
+        "seconds": 13.8255,
+        "bytesPerSecond": 28353
+      },
+      {
+        "file": "assets/zhuzhou/roads.json",
+        "bytes": 40907,
+        "seconds": 1.79869,
+        "bytesPerSecond": 22742
+      },
+      {
+        "file": "assets/index-BYVwOPK2.js",
+        "bytes": 728981,
+        "seconds": 35.388216,
+        "bytesPerSecond": 20599
+      }
+    ]
+  },
+  "online": {
+    "url": "https://stanc0402-hub.github.io/webGL-3D-demo",
+    "fast4g": {
+      "label": "fast4g",
+      "throttle": true,
+      "screen": {
+        "version": "0.6.0",
+        "firstInteractiveMs": 27850,
+        "currentCityManifestBytes": 356420,
+        "otherCityBeforeReady": 0,
+        "otherCityRequestsTotal": 0,
+        "prefetch": {
+          "cityId": "changsha",
+          "status": "pending",
+          "requestedAtMs": 27860.700000000186,
+          "startedAtMs": 27862.800000000745,
+          "finishedAtMs": null,
+          "durationMs": null,
+          "bytes": 0,
+          "error": null
+        },
+        "zap": "1",
+        "currentCityNetworkBytes": 231198,
+        "otherCityNetworkBytesTotal": 0
+      },
+      "prefetchChangsha": {
+        "cityId": "changsha",
+        "status": "ready",
+        "requestedAtMs": 27860.700000000186,
+        "startedAtMs": 27862.800000000745,
+        "finishedAtMs": 53775.800000000745,
+        "durationMs": 25913,
+        "bytes": 1009689,
+        "error": null
+      },
+      "prefetchZhuzhou": {
+        "cityId": "zhuzhou",
+        "status": "ready",
+        "requestedAtMs": 54152.800000000745,
+        "startedAtMs": 55956.800000000745,
+        "finishedAtMs": 65492.60000000056,
+        "durationMs": 9535.8,
+        "bytes": 356420,
+        "error": null
+      },
+      "toChangsha": {
+        "loadingVisible": false,
+        "switchDoneMs": 2106,
+        "twoFramesMs": 3324,
+        "cityId": "changsha",
+        "reportedMs": 301,
+        "switchSource": "cache",
+        "prefetch": {
+          "cityId": "zhuzhou",
+          "status": "pending",
+          "requestedAtMs": 54152.800000000745,
+          "startedAtMs": 55956.800000000745,
+          "finishedAtMs": null,
+          "durationMs": null,
+          "bytes": 0,
+          "error": null
+        },
+        "displayActive": true,
+        "labelsVisible": 13,
+        "frames": 45,
+        "drawCalls": 19,
+        "triangles": 200267
+      },
+      "toZhuzhou": {
+        "loadingVisible": false,
+        "switchDoneMs": 151,
+        "twoFramesMs": 2433,
+        "cityId": "zhuzhou",
+        "reportedMs": 133,
+        "switchSource": "cache",
+        "prefetch": {
+          "cityId": "changsha",
+          "status": "pending",
+          "requestedAtMs": 65666.80000000075,
+          "startedAtMs": 67958.60000000056,
+          "finishedAtMs": null,
+          "durationMs": null,
+          "bytes": 0,
+          "error": null
+        },
+        "displayActive": true,
+        "labelsVisible": 13,
+        "frames": 58,
+        "drawCalls": 20,
+        "triangles": 95451
+      },
+      "state": {
+        "city": "zhuzhou",
+        "display": true,
+        "labels": 13
+      },
+      "errors": []
+    },
+    "baselineDoc": "2.9–13.2s（线上历史观测）",
+    "realPages": {
+      "label": "real-pages",
+      "throttle": false,
+      "screen": {
+        "version": "0.6.0",
+        "firstInteractiveMs": 18808,
+        "currentCityManifestBytes": 356420,
+        "otherCityBeforeReady": 0,
+        "otherCityRequestsTotal": 0,
+        "prefetch": {
+          "cityId": "changsha",
+          "status": "pending",
+          "requestedAtMs": 18817.199999999255,
+          "startedAtMs": 18821.39999999944,
+          "finishedAtMs": null,
+          "durationMs": null,
+          "bytes": 0,
+          "error": null
+        },
+        "zap": "1",
+        "currentCityNetworkBytes": 229949,
+        "otherCityNetworkBytesTotal": 0
+      },
+      "prefetchChangsha": {
+        "cityId": "changsha",
+        "status": "ready",
+        "requestedAtMs": 18817.199999999255,
+        "startedAtMs": 18821.39999999944,
+        "finishedAtMs": 35954.59999999963,
+        "durationMs": 17133.2,
+        "bytes": 1009689,
+        "error": null
+      },
+      "prefetchZhuzhou": {
+        "cityId": "zhuzhou",
+        "status": "ready",
+        "requestedAtMs": 36918.09999999963,
+        "startedAtMs": 37907.09999999963,
+        "finishedAtMs": 37982.199999999255,
+        "durationMs": 75.1,
+        "bytes": 356420,
+        "error": null
+      },
+      "toChangsha": {
+        "loadingVisible": false,
+        "switchDoneMs": 1338,
+        "twoFramesMs": 3556,
+        "cityId": "changsha",
+        "reportedMs": 308,
+        "switchSource": "cache",
+        "prefetch": {
+          "cityId": "zhuzhou",
+          "status": "ready",
+          "requestedAtMs": 36918.09999999963,
+          "startedAtMs": 37907.09999999963,
+          "finishedAtMs": 37982.199999999255,
+          "durationMs": 75.1,
+          "bytes": 356420,
+          "error": null
+        },
+        "displayActive": true,
+        "labelsVisible": 13,
+        "frames": 31,
+        "drawCalls": 19,
+        "triangles": 200267
+      },
+      "toZhuzhou": {
+        "loadingVisible": false,
+        "switchDoneMs": 1876,
+        "twoFramesMs": 2527,
+        "cityId": "zhuzhou",
+        "reportedMs": 119,
+        "switchSource": "cache",
+        "prefetch": {
+          "cityId": "changsha",
+          "status": "ready",
+          "requestedAtMs": 44154.39999999944,
+          "startedAtMs": 45903.199999999255,
+          "finishedAtMs": 46016.5,
+          "durationMs": 113.3,
+          "bytes": 1009689,
+          "error": null
+        },
+        "displayActive": true,
+        "labelsVisible": 13,
+        "frames": 39,
+        "drawCalls": 20,
+        "triangles": 95451
+      },
+      "state": {
+        "city": "zhuzhou",
+        "display": true,
+        "labels": 13
+      },
+      "errors": []
+    },
+    "realPagesImmediate": {
+      "before": {
+        "version": "0.6.0",
+        "firstInteractiveMs": 17649,
+        "currentCityManifestBytes": 356420,
+        "otherCityBeforeReady": 0,
+        "otherCityRequestsTotal": 0,
+        "prefetch": {
+          "cityId": "changsha",
+          "status": "pending",
+          "requestedAtMs": 17657.400000000373,
+          "startedAtMs": 17659.599999999627,
+          "finishedAtMs": null,
+          "durationMs": null,
+          "bytes": 0,
+          "error": null
+        },
+        "zap": "1",
+        "currentCityNetworkBytes": 230252,
+        "otherCityNetworkBytesTotal": 0
+      },
+      "switched": {
+        "loadingVisible": true,
+        "switchDoneMs": 32388,
+        "twoFramesMs": 32453,
+        "cityId": "changsha",
+        "reportedMs": 29507,
+        "switchSource": "cache",
+        "prefetch": {
+          "cityId": "zhuzhou",
+          "status": "pending",
+          "requestedAtMs": 47300.09999999963,
+          "startedAtMs": 50158.200000000186,
+          "finishedAtMs": null,
+          "durationMs": null,
+          "bytes": 0,
+          "error": null
+        },
+        "displayActive": true,
+        "labelsVisible": 13,
+        "frames": 48,
+        "drawCalls": 19,
+        "triangles": 200267
+      },
+      "errors": [],
+      "city": "changsha",
+      "labels": 13
+    },
+    "regression": {
+      "exited": {
+        "display": false,
+        "fov": 55,
+        "hudVisible": true,
+        "viewParam": false
+      },
+      "reentered": {
+        "display": true,
+        "viewParam": "display"
+      },
+      "distance": 499.99999999999994,
+      "closeup": {
+        "distance": 500,
+        "detail": 1,
+        "clouds": 10,
+        "cloudOpacity": 0,
+        "labelsVisible": 13,
+        "shadows": true,
+        "windows": true,
+        "drawCalls": 18
+      },
+      "lodOff": {
+        "enabled": false,
+        "level": "off",
+        "activeNear": 64,
+        "activeFar": 0
+      },
+      "standard": {
+        "display": false,
+        "hudVisible": true,
+        "fov": 55,
+        "drawCalls": 18,
+        "city": "zhuzhou"
+      },
+      "errors": []
+    }
+  },
+  "ondemandOldEquivalent": {
+    "before": {
+      "ready": 30506,
+      "prefetch": {
+        "cityId": "changsha",
+        "status": "failed",
+        "requestedAtMs": 30510.799999999814,
+        "startedAtMs": 30515.5,
+        "finishedAtMs": 30526.299999999814,
+        "durationMs": 10.8,
+        "bytes": 0,
+        "error": "Unexpected token 'o', \"not-json\" is not valid JSON"
+      },
+      "version": "0.6.0"
+    },
+    "failed": {
+      "cityId": "changsha",
+      "status": "failed",
+      "requestedAtMs": 30510.799999999814,
+      "startedAtMs": 30515.5,
+      "finishedAtMs": 30526.299999999814,
+      "durationMs": 10.8,
+      "bytes": 0,
+      "error": "Unexpected token 'o', \"not-json\" is not valid JSON"
+    },
+    "loadingVisible": true,
+    "switched": {
+      "switchDoneMs": 37103,
+      "twoFramesMs": 37228,
+      "reportedMs": 34269,
+      "source": "network",
+      "city": "changsha",
+      "labels": 13
+    },
+    "errors": []
+  }
+}
