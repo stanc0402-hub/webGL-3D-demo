@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import type { BakedAO } from '../assets/ao';
-import { buildingTint, styleIndexFor } from './buildingStyles';
+import { assignBuildingMaterials, buildingTint, styleIndexFor } from './buildingStyles';
 import {
   BUILDING_FLAGS,
   type BuildingChunk,
@@ -1256,6 +1256,8 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
       baseY: number;
       groundY: number;
       topY: number;
+      /** 立面 / 屋顶材质分配（地标强制玻璃幕墙） */
+      assignment: ReturnType<typeof assignBuildingMaterials>;
     }
 
     const grouped: BuildingEntry[][] = [];
@@ -1275,12 +1277,24 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
             });
       // 地形贴合：四角 + 中心采样，基座取最低点，墙体向下延伸出裙边
       const fit = fitRectangle(record, heightAt);
+      const assignment = assignBuildingMaterials(
+        {
+          x: record.x,
+          z: record.z,
+          width: record.width,
+          depth: record.depth,
+          height: record.height,
+          materialId: record.materialId,
+        },
+        { landmark: index === landmarkIndex },
+      );
       (grouped[materialIndex] ??= []).push({
         id: index,
         record,
         baseY: fit.baseY,
         groundY: fit.groundY,
         topY: fit.topY,
+        assignment,
       });
     });
 
@@ -1301,6 +1315,15 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
         aoValues[index] = aoFor(entries[index].id);
       }
       geometry.setAttribute('aAO', new THREE.InstancedBufferAttribute(aoValues, 1));
+      // 逐实例立面 / 屋顶材质编号：同一批次里也能分出玻璃幕墙、石材、砖混与屋顶做法
+      const facadeTypes = new Float32Array(entries.length);
+      const roofTypes = new Float32Array(entries.length);
+      for (let index = 0; index < entries.length; index += 1) {
+        facadeTypes[index] = entries[index].assignment.facadeIndex;
+        roofTypes[index] = entries[index].assignment.roofIndex;
+      }
+      geometry.setAttribute('aFacadeType', new THREE.InstancedBufferAttribute(facadeTypes, 1));
+      geometry.setAttribute('aRoofType', new THREE.InstancedBufferAttribute(roofTypes, 1));
       const mesh = new THREE.InstancedMesh(geometry, buildingMaterials[materialIndex], entries.length);
       mesh.instanceMatrix.setUsage(THREE.StaticDrawUsage);
       mesh.castShadow = true;
@@ -1367,6 +1390,9 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
       const osmAO = new Float32Array(data.positions.length / 3).fill(1);
       fillMergedAO(osmAO, data.entries);
       geometry.setAttribute('aAO', new THREE.BufferAttribute(osmAO, 1));
+      // 逐顶点材质编号：墙 / 屋顶在构建时已按逐栋分配写好，shader 用 wallness 区分
+      geometry.setAttribute('aFacadeType', new THREE.BufferAttribute(data.facadeTypes, 1));
+      geometry.setAttribute('aRoofType', new THREE.BufferAttribute(data.roofTypes, 1));
 
       osmFade = new Float32Array(data.positions.length / 3).fill(1);
       osmFadeAttr = new THREE.BufferAttribute(osmFade, 1);

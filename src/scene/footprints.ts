@@ -1,5 +1,6 @@
 import { BUILDING_FLAGS, type BuildingRecord, type FootprintRecord } from '../assets/schema';
-import { buildingTint } from './buildingStyles';
+import { assignBuildingMaterials, buildingTint, styleIndexFor } from './buildingStyles';
+import { BUILDING_STYLES, FACADE_TYPES, ROOF_TYPES } from './palette';
 
 /**
  * OSM 真实 footprint → 合并立面几何 + 地形贴合（纯函数，便于单测）。
@@ -246,6 +247,10 @@ export interface OsmGeometry {
   normals: Float32Array;
   colors: Float32Array;
   baseYs: Float32Array;
+  /** 逐顶点立面材质编号（0 玻璃 / 1 石材涂料 / 2 砖混），shader 的 aFacadeType */
+  facadeTypes: Float32Array;
+  /** 逐顶点屋顶材质编号（0 混凝土 / 1 绿化 / 2 金属），shader 的 aRoofType */
+  roofTypes: Float32Array;
   indices: Uint32Array;
   /** 每个三角形 → buildingId（拾取用） */
   triangleBuildingIds: Uint32Array;
@@ -255,6 +260,38 @@ export interface OsmGeometry {
   entries: OsmBuildingRange[];
   baseColors: Float32Array;
   stats: OsmFootprintStats;
+}
+
+/** sRGB 8bit 通道 → 线性空间（与 three.js 的 vertexColors 取值口径一致） */
+function srgbToLinear(value: number): number {
+  return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+}
+
+function linearHex(hex: number): [number, number, number] {
+  return [
+    srgbToLinear(((hex >> 16) & 255) / 255),
+    srgbToLinear(((hex >> 8) & 255) / 255),
+    srgbToLinear((hex & 255) / 255),
+  ];
+}
+
+/**
+ * 远档顶点色 = 近档材质的线性基色 × 逐栋色调 × 立面材质乘子，
+ * 保证 LOD 交叉淡入时墙面颜色不跳变（近档由 shader 乘同一套 uTypeTint）。
+ */
+function farWallColor(
+  baseHex: number,
+  tint: readonly [number, number, number],
+  facadeIndex: number,
+  shade: number,
+): [number, number, number] {
+  const base = linearHex(baseHex);
+  const typeTint = FACADE_TYPES[facadeIndex].wallTint;
+  return [
+    base[0] * tint[0] * typeTint[0] * shade,
+    base[1] * tint[1] * typeTint[1] * shade,
+    base[2] * tint[2] * typeTint[2] * shade,
+  ];
 }
 
 /**
@@ -272,6 +309,8 @@ export function buildOsmGeometry(
   const normals: number[] = [];
   const colors: number[] = [];
   const baseYs: number[] = [];
+  const facadeTypes: number[] = [];
+  const roofTypes: number[] = [];
   const indices: number[] = [];
   const triangleBuildingIds: number[] = [];
   const vertexRanges = new Map<number, { start: number; count: number }>();
@@ -306,6 +345,14 @@ export function buildOsmGeometry(
     }
 
     const [tr, tg, tb] = buildingTint(record);
+    const material = assignBuildingMaterials({
+      x: record.x,
+      z: record.z,
+      width: record.width,
+      depth: record.depth,
+      height: record.height,
+      materialId: record.materialId,
+    });
     const vertexStart = positions.length / 3;
     const indexStart = indices.length;
     const baseY = fit.groundY;
@@ -329,6 +376,8 @@ export function buildOsmGeometry(
       const shade = shadeAt(y);
       colors.push(tr * shade, tg * shade, tb * shade);
       baseYs.push(baseY);
+      facadeTypes.push(material.facadeIndex);
+      roofTypes.push(material.roofIndex);
       return positions.length / 3 - 1;
     };
 
@@ -388,6 +437,8 @@ export function buildOsmGeometry(
     normals: new Float32Array(normals),
     colors: new Float32Array(colors),
     baseYs: new Float32Array(baseYs),
+    facadeTypes: new Float32Array(facadeTypes),
+    roofTypes: new Float32Array(roofTypes),
     indices: new Uint32Array(indices),
     triangleBuildingIds: new Uint32Array(triangleBuildingIds),
     vertexRanges,
@@ -533,6 +584,21 @@ export function buildBuildingFarGeometry(
     }
 
     const [tr, tg, tb] = buildingTint(record);
+    const shapeWithMaterial = {
+      x: record.x,
+      z: record.z,
+      width: record.width,
+      depth: record.depth,
+      height: record.height,
+      materialId: record.materialId,
+    };
+    const material = assignBuildingMaterials(shapeWithMaterial);
+    // 近档 OSM 合并网格统一用第 0 个批次材质，程序化盒体按原型批次取色；
+    // 远档顶点色必须与近档基色 × 材质乘子一致，否则 LOD 交叉淡入会跳色。
+    const baseHex = footprint
+      ? BUILDING_STYLES[0].color
+      : BUILDING_STYLES[styleIndexFor(shapeWithMaterial)].color;
+    const roofColor = linearHex(ROOF_TYPES[material.roofIndex].color);
     const vertexStart = positions.length / 3;
     const indexStart = indices.length;
     const topY = fit.topY;
@@ -544,13 +610,18 @@ export function buildBuildingFarGeometry(
       nx: number,
       ny: number,
       nz: number,
+      roof = false,
     ): number => {
       positions.push(x, y, z);
       normals.push(nx, ny, nz);
       const t = Math.max(0, Math.min(1, (y - fit.groundY) / Math.max(record.height, 1)));
       const shade = 0.92 + 0.1 * t;
-      // 顶点色 alpha 先置 0：近档不透明时不叠加远档，由 LOD 按距离写入
-      colors.push(tr * shade, tg * shade, tb * shade, 0);
+      if (roof) {
+        colors.push(roofColor[0], roofColor[1], roofColor[2], 0);
+      } else {
+        const wall = farWallColor(baseHex, [tr, tg, tb], material.facadeIndex, shade);
+        colors.push(wall[0], wall[1], wall[2], 0);
+      }
       baseYs.push(fit.groundY);
       return positions.length / 3 - 1;
     };
@@ -574,7 +645,7 @@ export function buildBuildingFarGeometry(
 
     const roofStart = positions.length / 3;
     for (const corner of corners) {
-      pushVertex(corner.x, topY, corner.z, 0, 1, 0);
+      pushVertex(corner.x, topY, corner.z, 0, 1, 0, true);
     }
     indices.push(roofStart, roofStart + 1, roofStart + 2);
     indices.push(roofStart, roofStart + 2, roofStart + 3);

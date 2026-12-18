@@ -1,21 +1,29 @@
 import * as THREE from 'three';
 import { FACADE_AO_GLSL } from './bakedAO';
-import { FACADE, FACADE_EXTRAS, PALETTE, type BuildingStyle } from './palette';
+import {
+  FACADE,
+  FACADE_EXTRAS,
+  FACADE_TYPES,
+  PALETTE,
+  ROOF_TYPES,
+  type BuildingStyle,
+} from './palette';
 
 /**
- * 建筑立面程序化窗格材质（v2：原型差异 + 裙房 + 楼层线 + 逐窗明暗）。
+ * 建筑立面程序化材质（v3：三类立面材质 + 三类屋顶材质）。
  *
- * 做法：保留 MeshStandardMaterial 的光照 / 阴影，用 onBeforeCompile 在
- * `<color_fragment>` 之后注入窗格计算，因此不需要整面贴图，也没有额外 draw call。
+ * 做法与 v2 一致：保留 MeshStandardMaterial 的光照 / 阴影 / 烘焙 AO，
+ * 用 onBeforeCompile 在 `<color_fragment>` 之后注入窗格与材质计算，
+ * 因此没有贴图、没有反射探针、也不额外增加 draw call。
  *
- * - v（楼层）用「(世界高度 - 楼体基座高度) / 层高」：同一栋楼上下层对齐、首层落在地面，
- *   矮楼不会被压扁、高楼不会被拉伸；基座高度由实例属性 aBaseY 逐栋传入；
- * - u（横向）来自世界坐标沿立面切向的投影 / 横向窗格周期；
- * - 立面朝向用世界坐标的屏幕导数叉积得到，不依赖实例矩阵里拆出来的旋转；
- * - 裙房（底层 1–3 层）改用更宽更矮的店面玻璃，并把墙面压暗；
- * - 每层一条细楼层线、每窗一个明暗微差，让近景不是同一套贴图放大；
- * - 远景（距离）与摩尔纹（像素足迹）都用 smoothstep 淡出到纯色；
- * - low 档把 uWindowsEnabled 置 0，退化成「顶点色 + 每层一条暗窗带」，不重编译 shader。
+ * - `aFacadeType`（0 玻璃 / 1 石材涂料 / 2 砖混）逐实例或逐顶点传入：
+ *   玻璃用更密的竖梃、更高的窗洞、冷色玻璃和边缘菲涅尔；
+ *   石材墙面暖而哑、窗洞规整；砖混小窗洞 + 砖红墙 + 横向砖缝。
+ * - `aRoofType`（0 混凝土 / 1 屋面绿化 / 2 金属）只作用于屋顶面
+ *   （由法线 y 分量判定的 wallness = 0），低层少量绿化。
+ * - 粗糙度 / 金属度在 material 的 roughnessmap / metalnessmap 之后改写，
+ *   不新建材质、不新增 draw call。
+ * - 远景与摩尔纹仍用 smoothstep 淡出到纯色，LOD 逐顶点 aFade 与 AO 逻辑不变。
  */
 
 export interface FacadeMaterials {
@@ -27,38 +35,49 @@ const VERTEX_DECL = /* glsl */ `
 attribute float aBaseY;
 attribute float aFade;
 attribute float aAO;
+attribute float aFacadeType;
+attribute float aRoofType;
 varying vec3 vFacadeWorld;
+varying vec3 vFacadeNormal;
 varying float vFacadeBaseY;
 varying float vFacadeFade;
 varying float vAOAO;
+varying float vFacadeType;
+varying float vRoofType;
+varying float vWallness;
 `;
 
 const VERTEX_BODY = /* glsl */ `
   vec4 facadeWorld = vec4( transformed, 1.0 );
+  vec3 facadeNormal = normal;
   #ifdef USE_INSTANCING
     facadeWorld = instanceMatrix * facadeWorld;
+    facadeNormal = mat3( instanceMatrix ) * facadeNormal;
   #endif
   vFacadeWorld = ( modelMatrix * facadeWorld ).xyz;
+  vFacadeNormal = normalize( mat3( modelMatrix ) * facadeNormal );
+  // 屋顶面（|n.y|≈1）不画窗、改用屋顶材质；墙面 wallness≈1
+  vWallness = 1.0 - smoothstep( 0.35, 0.65, abs( vFacadeNormal.y ) );
   vFacadeBaseY = aBaseY;
   vFacadeFade = aFade;
   vAOAO = aAO;
+  vFacadeType = aFacadeType;
+  vRoofType = aRoofType;
 `;
 
 const FRAGMENT_DECL = /* glsl */ `
 varying vec3 vFacadeWorld;
+varying vec3 vFacadeNormal;
 varying float vFacadeBaseY;
 varying float vFacadeFade;
 varying float vAOAO;
+varying float vFacadeType;
+varying float vRoofType;
+varying float vWallness;
 uniform float uFloorHeight;
-uniform float uWindowWidth;
-uniform float uPierWidth;
-uniform float uWindowHeightRatio;
-uniform float uWindowMargin;
 uniform float uLitRatio;
 uniform vec3 uGlassColor;
-uniform vec3 uGlassColor2;
 uniform vec3 uLitColor;
-uniform vec3 uRoofColor;
 uniform float uFadeStart;
 uniform float uFadeEnd;
 uniform float uFootprintStart;
@@ -76,22 +95,46 @@ uniform float uPodiumLineWidth;
 uniform float uWindowVariation;
 uniform float uWindowDarkest;
 uniform float uWindowBrightest;
+/** 逐类立面参数：x 窗宽 y 窗间墙 z 窗高比 w 窗洞左右内缩 */
+uniform vec4 uTypeCell[3];
+/** 逐类立面外观：x 菲涅尔 y 竖梃 z 横向缝强度 w 备用 */
+uniform vec4 uTypeLook[3];
+/** 逐类立面表面：x 粗糙度 y 金属度 */
+uniform vec2 uTypeSurface[3];
+/** 逐类玻璃色 / 墙面基色乘子 */
+uniform vec3 uTypeGlass[3];
+uniform vec3 uTypeTint[3];
+/** 逐类横向缝间距（米） */
+uniform float uCourseSpacing[3];
+/** 逐类屋顶：颜色 + (x 粗糙度, y 色斑强度) */
+uniform vec3 uRoofColors[3];
+uniform vec2 uRoofParams[3];
 `;
 
 const FRAGMENT_BODY = /* glsl */ `
 {
   // 建筑 LOD：近档瓦片在被远档完全覆盖后整片裁掉（逐顶点 / 逐实例 alpha）
   if ( vFacadeFade < 0.001 ) discard;
-  // 立面朝向：世界坐标的屏幕导数叉积，屋顶面（|n.y| 接近 1）不画窗
-  vec3 facadeN = normalize( cross( dFdx( vFacadeWorld ), dFdy( vFacadeWorld ) ) );
-  float wallness = 1.0 - smoothstep( 0.35, 0.65, abs( facadeN.y ) );
 
+  float wallness = vWallness;
+  int ft = clamp( int( vFacadeType + 0.5 ), 0, 2 );
+  int rft = clamp( int( vRoofType + 0.5 ), 0, 2 );
+
+  vec4 cellP = uTypeCell[ft];
+  vec4 lookP = uTypeLook[ft];
+  float winW = cellP.x;
+  float pierW = cellP.y;
+  float winHeightRatio = cellP.z;
+  float winMargin = cellP.w;
+
+  // 立面朝向由顶点法线给出；屋顶（wallness≈0）不参与窗格
+  vec3 facadeN = vFacadeNormal;
   vec3 tangent = normalize( vec3( -facadeN.z, 0.0, facadeN.x ) + vec3( 1e-4, 0.0, 0.0 ) );
   float facadeU = dot( vFacadeWorld.xz, tangent.xz );
 
   // 相对本栋基座的高度：首层贴地，楼层线不会被地形高差推歪
   float localH = max( vFacadeWorld.y - vFacadeBaseY, 0.0 );
-  float col = facadeU / ( uWindowWidth + uPierWidth );
+  float col = facadeU / max( winW + pierW, 0.05 );
   float row = localH / uFloorHeight;
 
   vec2 cell = vec2( floor( col ), floor( row ) );
@@ -101,16 +144,17 @@ const FRAGMENT_BODY = /* glsl */ `
   float footprint = max( length( vec2( dFdx( col ), dFdy( row ) ) ), 1e-5 );
   float aa = clamp( footprint * 1.5, 0.002, 0.5 );
 
-  float halfGapY = ( 1.0 - uWindowHeightRatio ) * 0.5;
-  float maskX = smoothstep( uWindowMargin - aa, uWindowMargin + aa, local.x )
-             * ( 1.0 - smoothstep( 1.0 - uWindowMargin - aa, 1.0 - uWindowMargin + aa, local.x ) );
+  float halfGapY = ( 1.0 - winHeightRatio ) * 0.5;
+  float maskX = smoothstep( winMargin - aa, winMargin + aa, local.x )
+             * ( 1.0 - smoothstep( 1.0 - winMargin - aa, 1.0 - winMargin + aa, local.x ) );
   float maskY = smoothstep( halfGapY - aa, halfGapY + aa, local.y )
              * ( 1.0 - smoothstep( 1.0 - halfGapY - aa, 1.0 - halfGapY + aa, local.y ) );
   float mask = maskX * maskY * wallness;
 
-  // 裙房：底层若干层用更宽更矮的店面玻璃，墙面压暗
+  // 裙房：底层若干层用更宽更矮的店面玻璃，墙面压暗；砖混不做裙房
+  float podiumAllowed = 1.0 - step( 1.5, vFacadeType );
   float podiumMask = ( 1.0 - smoothstep( uPodiumHeight - 0.35, uPodiumHeight, localH ) )
-                   * step( 0.001, uPodiumHeight );
+                   * step( 0.001, uPodiumHeight ) * podiumAllowed;
   float podiumHalf = ( 1.0 - uPodiumHeightRatio ) * 0.5;
   float shopX = smoothstep( uPodiumMargin - aa, uPodiumMargin + aa, local.x )
               * ( 1.0 - smoothstep( 1.0 - uPodiumMargin - aa, 1.0 - uPodiumMargin + aa, local.x ) );
@@ -127,25 +171,47 @@ const FRAGMENT_BODY = /* glsl */ `
   float rndCell = fract( sin( dot( cell, vec2( 127.1, 311.7 ) ) + uStyleSeed ) * 43758.5453 );
   float rndLit = fract( sin( dot( cell + 11.0, vec2( 269.5, 183.3 ) ) + uStyleSeed * 1.7 ) * 43758.5453 );
   float lit = step( rndLit, uLitRatio );
-  vec3 glassTint = mix( uGlassColor, uGlassColor2, rndCell );
+  vec3 glassTint = uTypeGlass[ft] * ( 0.88 + 0.24 * rndCell );
   float shade = mix( 1.0, mix( uWindowDarkest, uWindowBrightest, rndCell ), uWindowVariation );
   vec3 glass = mix( glassTint, uLitColor, lit ) * shade;
+  // 玻璃朝上反射天空：窗格内上亮下暗，幕墙更有体积感
+  glass *= mix( 0.94, 0.9 + 0.22 * local.y, lookP.x );
 
   // 楼层线：每层一条细线；裙房顶再加一道稍重的檐口线
   float floorEdge = min( local.y, 1.0 - local.y );
   float lineMask = 1.0 - smoothstep( 0.0, uFloorLineWidth, floorEdge );
   float cornice = ( 1.0 - smoothstep( 0.0, uPodiumLineWidth, abs( localH - uPodiumHeight ) / max( uFloorHeight, 0.001 ) ) )
-                * step( 0.001, uPodiumHeight );
+                * step( 0.001, uPodiumHeight ) * podiumAllowed;
 
   float band = smoothstep( 0.22, 0.26, local.y ) * ( 1.0 - smoothstep( 0.58, 0.62, local.y ) ) * wallness;
 
-  // 屋顶：统一柔和灰米色，避免整栋同色
-  diffuseColor.rgb = mix( diffuseColor.rgb, uRoofColor, 1.0 - wallness );
+  // 墙面基色：按立面材质类型乘上冷暖 / 明度偏移（屋顶随后被屋顶色替换）
+  diffuseColor.rgb *= mix( vec3( 1.0 ), uTypeTint[ft], wallness );
+
+  // 屋顶材质：三类颜色 + 低频色斑（绿化最明显）
+  float roofPatch = fract( sin( dot( floor( vFacadeWorld.xz * 0.45 ), vec2( 127.1, 311.7 ) ) ) * 43758.5453 );
+  float roofPatchWide = fract( sin( dot( floor( vFacadeWorld.xz * 0.11 ), vec2( 269.5, 183.3 ) ) ) * 43758.5453 );
+  float roofVar = ( roofPatch - 0.5 ) * 0.6 + ( roofPatchWide - 0.5 ) * 0.4;
+  vec3 roofColor = uRoofColors[rft] * ( 1.0 + uRoofParams[rft].y * roofVar );
+  diffuseColor.rgb = mix( diffuseColor.rgb, roofColor, 1.0 - wallness );
+
   // 裙房基座压暗
   diffuseColor.rgb = mix( diffuseColor.rgb, diffuseColor.rgb * uPodiumDarken, podiumMask * wallness * 0.9 );
   // 楼层线 / 檐口线压暗（远景淡出时一起消失，避免远处出现条纹）
   diffuseColor.rgb *= 1.0 - uFloorLine * lineMask * wallness * fade * 0.6;
   diffuseColor.rgb *= 1.0 - 0.4 * cornice * wallness * fade;
+
+  // 竖梃：格内左右边缘一道暗线；玻璃最明显，石材几乎不可见
+  float mullionLine = 1.0 - smoothstep( 0.0, 0.045, min( local.x, 1.0 - local.x ) );
+  diffuseColor.rgb *= 1.0 - lookP.y * mullionLine * wallness * fade;
+
+  // 横向砖缝 / 石材分缝：按像素在缝间距里的尺寸淡出，远处不产生摩尔纹
+  float spacing = max( uCourseSpacing[ft], 0.05 );
+  float coursePx = max( abs( dFdx( vFacadeWorld.y ) ), abs( dFdy( vFacadeWorld.y ) ) ) / spacing;
+  float courseFade = 1.0 - smoothstep( 0.4, 0.9, coursePx );
+  float courseCoord = fract( vFacadeWorld.y / spacing );
+  float courseLine = 1.0 - smoothstep( 0.0, 0.16, min( courseCoord, 1.0 - courseCoord ) );
+  diffuseColor.rgb *= 1.0 - lookP.z * courseLine * wallness * fade * courseFade;
 
   float windows = max( mask * ( 1.0 - podiumMask ), shop ) * fade * uWindowsEnabled;
   float bands = band * fade * ( 1.0 - uWindowsEnabled );
@@ -153,10 +219,58 @@ const FRAGMENT_BODY = /* glsl */ `
   // low 档：不做逐窗，只用一条柔和的暗窗带保留楼层节奏（别压成黑白条纹）
   diffuseColor.rgb = mix( diffuseColor.rgb, uGlassColor * 0.9, bands * 0.5 );
 
+  // 边缘菲涅尔：玻璃幕墙掠射角更亮更冷（无反射探针的近似）
+  vec3 viewDir = normalize( cameraPosition - vFacadeWorld );
+  float fresnel = pow( 1.0 - clamp( abs( dot( viewDir, facadeN ) ), 0.0, 1.0 ), 3.0 );
+  diffuseColor.rgb += uTypeGlass[ft] * fresnel * lookP.x * wallness * fade * 0.35;
+
   // 烘焙 AO：逐栋立面系数 + 近地面渐变，屋顶（wallness≈0）不受影响
   diffuseColor.rgb *= bakedFacadeAO( localH, wallness );
 }
 `;
+
+/** 把逐类材质参数摊平成 three.js 的 uniform 数组（vec4/vec2/vec3 都是扁平数） */
+function facadeTypeUniforms(): {
+  uTypeCell: THREE.IUniform<number[]>;
+  uTypeLook: THREE.IUniform<number[]>;
+  uTypeSurface: THREE.IUniform<number[]>;
+  uTypeGlass: THREE.IUniform<number[]>;
+  uTypeTint: THREE.IUniform<number[]>;
+  uCourseSpacing: THREE.IUniform<number[]>;
+  uRoofColors: THREE.IUniform<number[]>;
+  uRoofParams: THREE.IUniform<number[]>;
+} {
+  const cell: number[] = [];
+  const look: number[] = [];
+  const surface: number[] = [];
+  const glass: number[] = [];
+  const tint: number[] = [];
+  const spacing: number[] = [];
+  for (const type of FACADE_TYPES) {
+    cell.push(type.windowWidth, type.pierWidth, type.windowHeightRatio, type.windowMargin);
+    look.push(type.fresnel, type.mullion, type.course, 0);
+    surface.push(type.roughness, type.metalness);
+    glass.push(...new THREE.Color(type.glass).toArray());
+    tint.push(...type.wallTint);
+    spacing.push(type.courseSpacing);
+  }
+  const roofColors: number[] = [];
+  const roofParams: number[] = [];
+  for (const roof of ROOF_TYPES) {
+    roofColors.push(...new THREE.Color(roof.color).toArray());
+    roofParams.push(roof.roughness, roof.patch);
+  }
+  return {
+    uTypeCell: { value: cell },
+    uTypeLook: { value: look },
+    uTypeSurface: { value: surface },
+    uTypeGlass: { value: glass },
+    uTypeTint: { value: tint },
+    uCourseSpacing: { value: spacing },
+    uRoofColors: { value: roofColors },
+    uRoofParams: { value: roofParams },
+  };
+}
 
 export function createFacadeMaterials(options: {
   style: BuildingStyle;
@@ -172,15 +286,9 @@ export function createFacadeMaterials(options: {
         ? Math.max(style.floorHeight, FACADE.floorHeightLandmark)
         : style.floorHeight,
     },
-    uWindowWidth: { value: style.windowWidth },
-    uPierWidth: { value: style.pierWidth },
-    uWindowHeightRatio: { value: style.windowHeightRatio },
-    uWindowMargin: { value: style.windowMargin },
     uLitRatio: { value: options.landmark ? FACADE.litRatioLandmark : style.litRatio },
     uGlassColor: { value: new THREE.Color(style.glass) },
-    uGlassColor2: { value: new THREE.Color(style.glass).offsetHSL(0.01, -0.02, 0.08) },
     uLitColor: { value: new THREE.Color(PALETTE.windowLit) },
-    uRoofColor: { value: new THREE.Color(PALETTE.roof) },
     uFadeStart: { value: FACADE.fadeStartMeters },
     uFadeEnd: { value: FACADE.fadeEndMeters },
     uFootprintStart: { value: FACADE.footprintStart },
@@ -200,6 +308,7 @@ export function createFacadeMaterials(options: {
     uWindowBrightest: { value: FACADE_EXTRAS.windowBrightest },
     // 烘焙 AO 强度：标准模式为 0，材质乘 1 保持原观感
     uAOStrength: { value: 0 },
+    ...facadeTypeUniforms(),
   };
 
   const material = new THREE.MeshStandardMaterial({
@@ -217,9 +326,23 @@ export function createFacadeMaterials(options: {
       .replace('#include <begin_vertex>', `#include <begin_vertex>\n${VERTEX_BODY}`);
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `#include <common>\n${FRAGMENT_DECL}\n${FACADE_AO_GLSL}`)
-      .replace('#include <color_fragment>', `#include <color_fragment>\n${FRAGMENT_BODY}`);
+      .replace('#include <color_fragment>', `#include <color_fragment>\n${FRAGMENT_BODY}`)
+      // 粗糙度 / 金属度按立面 / 屋顶材质改写（屋顶最哑，玻璃更光滑）
+      .replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+  int ftRough = clamp( int( vFacadeType + 0.5 ), 0, 2 );
+  int rtRough = clamp( int( vRoofType + 0.5 ), 0, 2 );
+  roughnessFactor = mix( uRoofParams[rtRough].x, uTypeSurface[ftRough].x, vWallness );`,
+      )
+      .replace(
+        '#include <metalnessmap_fragment>',
+        `#include <metalnessmap_fragment>
+  int ftMetal = clamp( int( vFacadeType + 0.5 ), 0, 2 );
+  metalnessFactor = mix( 0.02, uTypeSurface[ftMetal].y, vWallness );`,
+      );
   };
-  material.customProgramCacheKey = () => 'facade-v4';
+  material.customProgramCacheKey = () => 'facade-v5';
 
   return { material, uniforms };
 }
