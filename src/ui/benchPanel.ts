@@ -15,6 +15,10 @@ const MODE_LABEL: Readonly<Record<BenchMode, string>> = {
   pose: '三机位',
   cycle: '切档循环',
   long: '长跑',
+  entry: 'URL 直进',
+  manual: '手动切档',
+  switch: '低↔高切档',
+  display: '展示模式',
 };
 
 export function createBenchPanel(): BenchPanel {
@@ -97,19 +101,24 @@ export function createBenchPanel(): BenchPanel {
         '画布 / DPR',
         `${result.viewport.width}×${result.viewport.height} · canvas ${result.viewport.canvasWidth}×${result.viewport.canvasHeight} · DPR ${result.devicePixelRatio}→${result.viewport.renderPixelRatio}`,
       ],
-      ['首屏可交互', result.firstInteractiveMs === null ? '—' : `${result.firstInteractiveMs} ms`],
+      [
+        '首帧（资产+预热后）',
+        result.firstInteractiveMs === null ? '—' : `${result.firstInteractiveMs} ms`,
+      ],
       ['预热耗时', `${result.prewarmMs} ms`],
       ['档位', `${result.tierAtStart} → ${result.tierAtEnd}`],
       ['切档事件', changes],
     ];
 
-    if (result.mode === 'cycle') {
+    if (result.segments.length > 0) {
       for (const segment of result.segments) {
         const switchText = segment.switch
           ? `切档 ${segment.switch.from}→${segment.switch.to} · apply ${segment.switch.applyMs}ms · 首帧 ${segment.switch.firstFrameMs ?? '—'}ms`
-          : '首段（无切档）';
+          : segment.transitionMs !== undefined
+            ? `阶段切换 ${segment.transitionMs}ms`
+            : '首段（无切档）';
         rows.push([
-          `段 ${segment.index + 1} · ${segment.tier}`,
+          `段 ${segment.index + 1} · ${segment.label ?? segment.tier}`,
           `P95 ${segment.stats.steady.p95}ms · >100ms ${segment.stats.steady.longFrames} · draw ${segment.rendererStats.avgDrawCalls} · ${switchText}`,
         ]);
       }

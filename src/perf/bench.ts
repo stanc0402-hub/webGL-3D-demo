@@ -13,25 +13,60 @@ import type { QualityTier } from '../quality/quality';
 import { budgetsPass, evaluateBudgets, type BudgetCheck } from './budget';
 import type { TierChangeEvent } from './tierEvents';
 
-export const BENCH_VERSION = 'm0-bench-3';
+export const BENCH_VERSION = 'm0-bench-4';
 
 /**
  * 基准模式：
  * - pose（默认）：三固定机位，兼容 M0 的 60s 基线；
  * - cycle：high → mid → low → high 循环，验证真机切档路径；
- * - long：固定机位 + 固定档位长跑，看 heap / P95 是否漂移。
+ * - long：固定机位 + 固定档位长跑，看 heap / P95 是否漂移；
+ * - entry：URL 直进指定档位，固定机位 60s，复核「资产 + 预热后首帧」口径；
+ * - manual：固定机位，由操作者手动点 HUD 切档，按事件切段；
+ * - switch：固定机位，脚本 low ↔ high 反复切档，每段 15s；
+ * - display：标准 → 展示全景 → 500m → 全景 → 标准，复核进入 / 退出与缩放。
  */
-export type BenchMode = 'pose' | 'cycle' | 'long';
+export type BenchMode = 'pose' | 'cycle' | 'long' | 'entry' | 'manual' | 'switch' | 'display';
+
+const BENCH_MODES: readonly BenchMode[] = [
+  'pose',
+  'cycle',
+  'long',
+  'entry',
+  'manual',
+  'switch',
+  'display',
+];
 
 export function parseBenchMode(value: string | null): BenchMode {
-  return value === 'cycle' || value === 'long' ? value : 'pose';
+  return BENCH_MODES.includes(value as BenchMode) ? (value as BenchMode) : 'pose';
 }
 
 /** cycle 固定顺序：high 起、high 收，中间各 45s（180s 总时长下） */
 export const CYCLE_TIERS: readonly QualityTier[] = ['high', 'mid', 'low', 'high'];
 
+/** switch 固定顺序：low 起，反复升到 high，再落回 low（90s 下每段 15s） */
+export const SWITCH_TIERS: readonly QualityTier[] = ['low', 'high', 'low', 'high', 'low', 'high'];
+
 /** 切档后稳定时长；短跑时按段长自动压缩，避免把整段吃掉 */
 export const CYCLE_SETTLE_SECONDS = 2;
+
+/** 展示模式基准的推近目标（米） */
+export const DISPLAY_BENCH_CLOSEUP_METERS = 500;
+
+/**
+ * display 场景的五个阶段（等分总时长）：
+ * 标准 → 展示全景 → 推近 500m → 回到全景 → 退出展示。
+ * 阶段边界由 app.ts 执行进入 / 退出 / 推拉，JSON 里按同样边界切段。
+ */
+export const DISPLAY_PHASE_LABELS = [
+  'standard-before',
+  'display-panorama',
+  'display-closeup-500m',
+  'display-panorama-return',
+  'standard-after',
+] as const;
+
+export type DisplayPhaseLabel = (typeof DISPLAY_PHASE_LABELS)[number];
 
 /** 长跑固定机位：中距离，覆盖标签近层与地形近档 */
 export const LONG_BENCH_POSE: BenchPose = { east: 0, north: 0, distance: 1250 };
@@ -197,6 +232,8 @@ export const LONG_FRAME_MS = 100;
 export interface CycleSegmentPlan {
   index: number;
   tier: QualityTier;
+  /** 阶段标签：display 用「display-closeup-500m」这类名字，cycle / switch 不写 */
+  label?: string;
   /** 段起点（相对采集开始，毫秒） */
   startMs: number;
   /** 段首稳定时长：切档后的这段时间只进 raw，不进 steady */
@@ -268,6 +305,8 @@ export interface BenchSwitchCost {
 export interface BenchSegmentResult {
   index: number;
   tier: QualityTier;
+  /** 阶段标签（display 场景）；其它模式不写 */
+  label?: string;
   startMs: number;
   endMs: number;
   settleMs: number;
@@ -275,6 +314,8 @@ export interface BenchSegmentResult {
   rendererStats: RendererSummary;
   /** 本段开始时的切档记录；第一段为 null */
   switch: BenchSwitchCost | null;
+  /** 展示模式进入 / 退出 / 推拉的同步耗时（毫秒），仅 display 场景 */
+  transitionMs?: number;
 }
 
 /**
@@ -309,6 +350,7 @@ export function buildSegmentResults(
     return {
       index: segment.index,
       tier: segment.tier,
+      ...(segment.label ? { label: segment.label } : {}),
       startMs: segment.startMs,
       endMs: segment.endMs,
       settleMs: segment.settleMs,
@@ -324,6 +366,74 @@ export function buildSegmentResults(
         : null,
     };
   });
+}
+
+/**
+ * manual 场景：没有预设时间线，按实际发生的切档把帧序列切成段。
+ * 与 cycle 分段一样，每段带 steady 统计与「段首切档」的 applyMs / 首帧。
+ */
+export function buildEventSegments(
+  frames: readonly BenchFrame[],
+  switches: readonly BenchSwitchTiming[],
+  startAtMs: number,
+  durationMs: number,
+): BenchSegmentResult[] {
+  if (switches.length === 0) return [];
+  const ordered = [...switches].sort((a, b) => a.atMs - b.atMs);
+  const endAtMs = startAtMs + Math.max(1000, durationMs);
+  const results: BenchSegmentResult[] = [];
+
+  for (let index = 0; index <= ordered.length; index += 1) {
+    const boundaryStart = index === 0 ? startAtMs : ordered[index - 1].atMs;
+    const boundaryEnd = index === ordered.length ? endAtMs : ordered[index].atMs;
+    if (boundaryEnd <= boundaryStart) continue;
+
+    const segmentFrames = frames.filter(
+      (frame) => frame.timestampMs >= boundaryStart && frame.timestampMs < boundaryEnd,
+    );
+    const steadyFrames = segmentFrames.filter((frame) => !frame.warmup);
+    const switchTiming = index === 0 ? null : ordered[index - 1];
+    const firstFrame = switchTiming
+      ? frames.find((frame) => frame.timestampMs >= switchTiming.atMs)
+      : null;
+
+    results.push({
+      index: results.length,
+      tier: index === 0 ? ordered[0].from : ordered[index - 1].to,
+      startMs: boundaryStart - startAtMs,
+      endMs: boundaryEnd - startAtMs,
+      settleMs: 0,
+      stats: splitBenchStats(segmentFrames, 0),
+      rendererStats: summarizeRenderer(steadyFrames),
+      switch: switchTiming
+        ? {
+            from: switchTiming.from,
+            to: switchTiming.to,
+            applyMs: switchTiming.applyMs,
+            firstFrameMs: firstFrame ? round(firstFrame.frameMs) : null,
+          }
+        : null,
+    });
+  }
+  return results;
+}
+
+/** display 场景：把总时长等分成五个阶段（标准 / 全景 / 500m / 全景 / 标准） */
+export function buildDisplayPlan(options: {
+  seconds: number;
+  tier: QualityTier;
+}): CycleSegmentPlan[] {
+  const totalMs = Math.max(1000, options.seconds * 1000);
+  const segmentMs = totalMs / DISPLAY_PHASE_LABELS.length;
+  return DISPLAY_PHASE_LABELS.map((label, index) => ({
+    index,
+    tier: options.tier,
+    label,
+    startMs: index * segmentMs,
+    endMs: (index + 1) * segmentMs,
+    settleMs: 0,
+    measureStartMs: index * segmentMs,
+  }));
 }
 
 /* ------------------------------ long 模式 ------------------------------ */
@@ -596,9 +706,11 @@ export interface BenchBuildInput {
   warmupFrames?: number;
   /** 采集开始时的 rAF 时间戳：段 / 桶按它换算成绝对时间 */
   startAtMs?: number;
-  /** cycle：分段计划与切档耗时 */
+  /** cycle / switch / display：分段计划；manual 不用计划，按实际切档切段 */
   cyclePlan?: readonly CycleSegmentPlan[];
   switches?: readonly BenchSwitchTiming[];
+  /** display：各阶段的进入 / 退出 / 推拉同步耗时，下标与分段计划一致 */
+  phaseTransitions?: readonly (number | null)[];
   /** long：桶宽，默认 60s */
   bucketMs?: number;
   viewport: BenchViewport;
@@ -636,10 +748,24 @@ export function buildBenchResult(input: BenchBuildInput): BenchResult {
     totalBytes: input.assetsBytes,
   });
   const renderer = describeRenderer(input.gpu);
-  const segments =
-    mode === 'cycle' && input.cyclePlan
-      ? buildSegmentResults(input.frames, input.cyclePlan, startAtMs, input.switches ?? [])
-      : [];
+  const segmentPlan = input.cyclePlan;
+  const segments: BenchSegmentResult[] =
+    (mode === 'cycle' || mode === 'switch' || mode === 'display') && segmentPlan
+      ? buildSegmentResults(input.frames, segmentPlan, startAtMs, input.switches ?? [])
+      : mode === 'manual'
+        ? buildEventSegments(
+            input.frames,
+            input.switches ?? [],
+            startAtMs,
+            input.durationSeconds * 1000,
+          )
+        : [];
+  if (mode === 'display' && input.phaseTransitions) {
+    for (const segment of segments) {
+      const transitionMs = input.phaseTransitions[segment.index];
+      if (typeof transitionMs === 'number') segment.transitionMs = transitionMs;
+    }
+  }
   const buckets =
     mode === 'long'
       ? buildBuckets(
