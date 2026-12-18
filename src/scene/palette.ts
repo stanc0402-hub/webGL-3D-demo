@@ -243,3 +243,114 @@ export const FACADE_EXTRAS = {
 
 /** 地形坡度明暗：从 0.78 提到 0.92，弱化坡面压暗 */
 export const TERRAIN_SHADING = { slopeFloor: 0.94 } as const;
+
+/* ------------------------------------------------------------------ *
+ * 建筑材质层（M4）：三类立面 + 三类屋顶
+ * ------------------------------------------------------------------ */
+
+/**
+ * 立面材质三类：
+ * - glass 玻璃幕墙：密竖梃、窗洞高、冷色玻璃、边缘菲涅尔；
+ * - stone 石材 / 涂料：窗洞规整、墙面暖而哑，弱竖向分缝；
+ * - brick 砖混：小窗洞、砖红色墙、明显横向砖缝。
+ *
+ * 参数全部在这里集中，`facadeMaterial.ts` 只负责按建筑上的 aFacadeType 取值。
+ * 顺序即 shader 里的材质编号（0/1/2），改动顺序会改变已烘焙的分配结果。
+ */
+export const FACADE_TYPE_IDS = ['glass', 'stone', 'brick'] as const;
+export type FacadeType = (typeof FACADE_TYPE_IDS)[number];
+
+export interface FacadeTypeSpec {
+  id: FacadeType;
+  /** 墙面基色乘子（乘在批次米白底上，线性空间；1 = 保持原色） */
+  wallTint: readonly [number, number, number];
+  /** 窗玻璃基色 */
+  glass: number;
+  /** 窗洞宽 / 窗间墙宽（米） */
+  windowWidth: number;
+  pierWidth: number;
+  /** 窗高占层高比例 */
+  windowHeightRatio: number;
+  /** 窗洞左右内缩占格宽比例 */
+  windowMargin: number;
+  /** 墙面粗糙度 / 金属度（写入 standard 材质的 roughness / metalness） */
+  roughness: number;
+  metalness: number;
+  /** 边缘菲涅尔强度（0 = 无；玻璃幕墙最强） */
+  fresnel: number;
+  /** 竖梃暗线强度（格内边缘） */
+  mullion: number;
+  /** 横向砖缝 / 石材缝强度与间距（米） */
+  course: number;
+  courseSpacing: number;
+}
+
+export const FACADE_TYPES: readonly FacadeTypeSpec[] = [
+  {
+    id: 'glass',
+    // 深冷色竖梃 / 窗间墙，让亮玻璃与竖梃拉开对比
+    wallTint: [0.32, 0.44, 0.62],
+    glass: 0xb3d2e4,
+    // 1.05 + 0.55 = 1.6m 一个竖梃，比石材 / 砖混密一档
+    windowWidth: 1.05,
+    pierWidth: 0.55,
+    windowHeightRatio: 0.78,
+    windowMargin: 0.04,
+    roughness: 0.22,
+    metalness: 0.16,
+    fresnel: 1,
+    mullion: 0.4,
+    course: 0,
+    courseSpacing: 1,
+  },
+  {
+    id: 'stone',
+    wallTint: [1, 0.975, 0.94],
+    glass: 0x60798a,
+    windowWidth: 1.8,
+    pierWidth: 1.9,
+    windowHeightRatio: 0.42,
+    windowMargin: 0.24,
+    roughness: 0.9,
+    metalness: 0.01,
+    fresnel: 0.08,
+    mullion: 0.06,
+    // 石材分缝：1.1m 一道很轻的水平线
+    course: 0.05,
+    courseSpacing: 1.1,
+  },
+  {
+    id: 'brick',
+    wallTint: [0.52, 0.2, 0.15],
+    glass: 0x4e6673,
+    windowWidth: 1.5,
+    pierWidth: 2.3,
+    windowHeightRatio: 0.34,
+    windowMargin: 0.3,
+    roughness: 0.96,
+    metalness: 0,
+    fresnel: 0.05,
+    mullion: 0.05,
+    // 0.5m 一道砖缝，近景才看得见，远景随像素足迹淡出
+    course: 0.2,
+    courseSpacing: 0.5,
+  },
+] as const;
+
+/** 屋顶材质：混凝土 / 屋面绿化 / 金属屋面（至少两类，绿化只给低层少量分配） */
+export const ROOF_TYPE_IDS = ['concrete', 'green', 'metal'] as const;
+export type RoofType = (typeof ROOF_TYPE_IDS)[number];
+
+export interface RoofTypeSpec {
+  id: RoofType;
+  color: number;
+  roughness: number;
+  /** 屋面色斑强度（绿化最大，混凝土很轻） */
+  patch: number;
+}
+
+export const ROOF_TYPES: readonly RoofTypeSpec[] = [
+  { id: 'concrete', color: 0xd6d1c6, roughness: 0.94, patch: 0.12 },
+  { id: 'green', color: 0x8fae74, roughness: 0.98, patch: 0.36 },
+  { id: 'metal', color: 0x97a3a8, roughness: 0.55, patch: 0.08 },
+] as const;
