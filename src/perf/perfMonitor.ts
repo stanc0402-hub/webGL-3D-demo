@@ -30,7 +30,10 @@ export interface PerfReport {
   longFrameThresholdMs: number;
   drawCalls: number;
   triangles: number;
-  /** 首屏可交互时间（首帧渲染完成），毫秒；未就绪为 null */
+  /**
+   * 首帧时间（毫秒）：导航开始 → 资产加载 + 预热结束后的第一帧。
+   * rAF 时间戳以 timeOrigin 为 0，与 performance.now 同域；未就绪为 null。
+   */
   firstInteractiveMs: number | null;
 }
 
@@ -65,7 +68,7 @@ export class PerfMonitor {
     this.longFrameThresholdMs = options.longFrameThresholdMs ?? LONG_FRAME_THRESHOLD_MS;
   }
 
-  /** 首帧渲染完成时调用，记录首屏可交互时间 */
+  /** 资产 + 预热后的首帧渲染完成时调用一次，记录首帧时间 */
   markInteractive(timestampMs: number = performance.now()): number {
     if (this.firstInteractiveMs === null) {
       this.firstInteractiveMs = timestampMs;

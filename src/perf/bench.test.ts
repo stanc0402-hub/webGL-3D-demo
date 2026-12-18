@@ -5,11 +5,15 @@ import {
   BenchTimeline,
   CYCLE_TIERS,
   DEFAULT_WARMUP_FRAMES,
+  DISPLAY_PHASE_LABELS,
   LONG_BUCKET_MS,
+  SWITCH_TIERS,
   benchStats,
   buildBenchResult,
   buildBuckets,
   buildCyclePlan,
+  buildDisplayPlan,
+  buildEventSegments,
   buildSegmentResults,
   cycleSegmentAt,
   describeRenderer,
@@ -288,9 +292,13 @@ describe('采集完成判定', () => {
 });
 
 describe('bench 模式解析', () => {
-  it('cycle / long 显式识别，其它回落到 pose', () => {
+  it('cycle / long / entry / manual / switch / display 显式识别，其它回落到 pose', () => {
     expect(parseBenchMode('cycle')).toBe('cycle');
     expect(parseBenchMode('long')).toBe('long');
+    expect(parseBenchMode('entry')).toBe('entry');
+    expect(parseBenchMode('manual')).toBe('manual');
+    expect(parseBenchMode('switch')).toBe('switch');
+    expect(parseBenchMode('display')).toBe('display');
     expect(parseBenchMode('pose')).toBe('pose');
     expect(parseBenchMode(null)).toBe('pose');
     expect(parseBenchMode('unknown')).toBe('pose');
@@ -411,6 +419,121 @@ describe('cycle 分段', () => {
     const segments = buildSegmentResults(frames, plan, 0);
     expect(segments.map((segment) => segment.stats.raw.frames)).toEqual([2, 2, 2, 2]);
     expect(segments[1].stats.steady.frames).toBe(1);
+  });
+});
+
+describe('switch / manual / display 场景', () => {
+  const sceneFrame = (
+    timestampMs: number,
+    tier: BenchFrame['tier'],
+    warmup = false,
+  ): BenchFrame => ({
+    timestampMs,
+    frameMs: 16.7,
+    drawCalls: 20,
+    triangles: 80_000,
+    tier,
+    warmup,
+  });
+
+  it('switch：90s 均分 6 段，low 起、反复升到 high', () => {
+    const plan = buildCyclePlan({ seconds: 90, tiers: SWITCH_TIERS });
+    expect(plan).toHaveLength(6);
+    expect(plan.map((segment) => segment.tier)).toEqual([...SWITCH_TIERS]);
+    expect(plan[0].startMs).toBe(0);
+    expect(plan[0].endMs).toBe(15_000);
+    expect(plan[5].startMs).toBe(75_000);
+    expect(plan[5].endMs).toBe(90_000);
+    // 段首 2s 稳定窗口只进 raw
+    expect(plan[1].settleMs).toBe(2_000);
+    expect(plan[0].settleMs).toBe(0);
+  });
+
+  it('manual：按实际切档切段，段首切档带 applyMs 与首帧', () => {
+    const startAtMs = 1_000;
+    const frames: BenchFrame[] = [];
+    for (let i = 0; i < 20; i += 1) {
+      const at = startAtMs + i * 1_000;
+      const tier = at < 6_000 ? 'high' : at < 11_000 ? 'mid' : 'low';
+      frames.push(sceneFrame(at, tier, at === 6_000 || at === 11_000));
+    }
+    const switches = [
+      { atMs: 6_000, from: 'high' as const, to: 'mid' as const, applyMs: 12.5 },
+      { atMs: 11_000, from: 'mid' as const, to: 'low' as const, applyMs: 18.2 },
+    ];
+    const segments = buildEventSegments(frames, switches, startAtMs, 20_000);
+
+    expect(segments).toHaveLength(3);
+    expect(segments.map((segment) => segment.tier)).toEqual(['high', 'mid', 'low']);
+    expect(segments.map((segment) => segment.stats.raw.frames)).toEqual([5, 5, 10]);
+    expect(segments[0].switch).toBeNull();
+    expect(segments[1].switch).toEqual({
+      from: 'high',
+      to: 'mid',
+      applyMs: 12.5,
+      firstFrameMs: 16.7,
+    });
+    expect(segments[2].switch?.to).toBe('low');
+    // 切档当帧标记为 warmup，不进 steady
+    expect(segments[1].stats.steady.frames).toBe(4);
+    expect(segments[2].stats.steady.frames).toBe(9);
+  });
+
+  it('display：75s 五阶段等分，带阶段标签；进入 / 退出耗时从入参带出', () => {
+    const plan = buildDisplayPlan({ seconds: 75, tier: 'high' });
+    expect(plan.map((segment) => segment.label)).toEqual([...DISPLAY_PHASE_LABELS]);
+    expect(plan).toHaveLength(5);
+    expect(plan[0].startMs).toBe(0);
+    expect(plan[2].startMs).toBe(30_000);
+    expect(plan[2].endMs).toBe(45_000);
+    expect(plan[4].endMs).toBe(75_000);
+
+    const frames = Array.from({ length: 80 }, (_, index) =>
+      sceneFrame(index * 1_000, 'high'),
+    );
+    const result = buildBenchResult(
+      buildInput(frames, {
+        mode: 'display',
+        durationSeconds: 75,
+        warmupFrames: 0,
+        cyclePlan: plan,
+        phaseTransitions: [null, 26.4, 8.1, 7.5, 31.2],
+        watchdogEnabled: false,
+      }),
+    );
+
+    expect(result.segments).toHaveLength(5);
+    expect(result.segments[2].label).toBe('display-closeup-500m');
+    expect(result.segments[1].transitionMs).toBe(26.4);
+    expect(result.segments[4].transitionMs).toBe(31.2);
+    expect(result.segments[0].transitionMs).toBeUndefined();
+    expect(result.segments[0].switch).toBeNull();
+    expect(result.segments[2].stats.raw.frames).toBe(15);
+  });
+
+  it('manual 结果装配：mode=manual 时分段走事件、不做 60s 桶', () => {
+    const frames = Array.from({ length: 21 }, (_, index) =>
+      sceneFrame(index * 1_000, index < 7 ? 'high' : index < 14 ? 'mid' : 'low'),
+    );
+    const switches = [
+      { atMs: 7_000, from: 'high' as const, to: 'mid' as const, applyMs: 11.1 },
+      { atMs: 14_000, from: 'mid' as const, to: 'low' as const, applyMs: 21.9 },
+    ];
+    const result = buildBenchResult(
+      buildInput(frames, {
+        mode: 'manual',
+        durationSeconds: 21,
+        warmupFrames: 0,
+        switches,
+        watchdogEnabled: false,
+      }),
+    );
+
+    expect(result.mode).toBe('manual');
+    expect(result.segments.map((segment) => segment.tier)).toEqual(['high', 'mid', 'low']);
+    expect(result.segments[1].switch?.applyMs).toBe(11.1);
+    expect(result.buckets).toEqual([]);
+    expect(result.drift).toBeNull();
   });
 });
 

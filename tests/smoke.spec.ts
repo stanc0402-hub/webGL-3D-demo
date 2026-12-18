@@ -373,7 +373,7 @@ test('基准模式短跑：?bench=1&seconds=3 生成 raw / steady 双统计', as
     .then((handle) => handle.jsonValue());
 
   if (!result) throw new Error('基准结果为空');
-  expect(result.version).toBe('m0-bench-3');
+  expect(result.version).toBe('m0-bench-4');
   expect(result.mode).toBe('pose');
   expect(result.segments).toEqual([]);
   expect(result.buckets).toEqual([]);
@@ -499,7 +499,7 @@ test('基准 cycle 短跑：high→mid→low→high 四段 + 切档耗时 / 首�
     tierEvents: result.tierEvents,
   });
 
-  expect(result.version).toBe('m0-bench-3');
+  expect(result.version).toBe('m0-bench-4');
   expect(result.mode).toBe('cycle');
   expect(result.segments).toHaveLength(4);
   expect(result.segments.map((segment: { tier: string }) => segment.tier)).toEqual([
@@ -631,7 +631,7 @@ test('基准 long 短跑：60s 桶 / 10s heap 序列 / 漂移字段齐全', asyn
     drift: result.drift,
   });
 
-  expect(result.version).toBe('m0-bench-3');
+  expect(result.version).toBe('m0-bench-4');
   expect(result.mode).toBe('long');
   expect(result.buckets).toHaveLength(1);
   expect(result.buckets[0].startMs).toBe(0);
@@ -652,6 +652,161 @@ test('基准 long 短跑：60s 桶 / 10s heap 序列 / 漂移字段齐全', asyn
   // 面板与 JSON 导出复用
   await expect(page.locator('[data-bench="copy"]')).toBeEnabled();
   await expect(page.locator('[data-bench="download"]')).toBeEnabled();
+  expect(consoleErrors).toEqual([]);
+});
+
+test('新增基准场景 entry：URL 直进档位 + 资产/预热后首帧口径', async ({ page }) => {
+  const consoleErrors: string[] = [];
+  page.on('console', (message) => {
+    if (message.type() === 'error') consoleErrors.push(message.text());
+  });
+  page.on('pageerror', (error) => consoleErrors.push(`pageerror: ${error.message}`));
+
+  await page.goto('/?bench=1&mode=entry&tier=low&seconds=4&warmup=1');
+  await page.waitForFunction(() => window.__PERF_API__?.ready === true, undefined, {
+    timeout: 120_000,
+  });
+  const result = await page
+    .waitForFunction(() => window.__PERF_API__?.getBenchResult() ?? null, undefined, {
+      timeout: 180_000,
+    })
+    .then((handle) => handle.jsonValue());
+  if (!result) throw new Error('基准结果为空');
+
+  expect(result.version).toBe('m0-bench-4');
+  expect(result.mode).toBe('entry');
+  expect(result.tier).toBe('low');
+  expect(result.tierAtStart).toBe('low');
+  expect(result.poses).toBe(1);
+  expect(result.segments).toEqual([]);
+  expect(typeof result.firstInteractiveMs).toBe('number');
+  // 新口径：首帧时间包含资产加载 + 预热，必然不小于单独的 prewarmMs
+  expect(result.firstInteractiveMs).toBeGreaterThan(0);
+  expect(result.firstInteractiveMs).toBeGreaterThanOrEqual(result.prewarmMs);
+  expect(consoleErrors).toEqual([]);
+});
+
+test('新增基准场景 switch：low ↔ high 六段、每次切档带 applyMs', async ({ page }) => {
+  const consoleErrors: string[] = [];
+  page.on('console', (message) => {
+    if (message.type() === 'error') consoleErrors.push(message.text());
+  });
+  page.on('pageerror', (error) => consoleErrors.push(`pageerror: ${error.message}`));
+
+  // 沙箱约 1 fps：30s → 每段 5s，保证每个段都至少有一帧触发切档
+  await page.goto('/?bench=1&mode=switch&tier=low&seconds=30&warmup=1');
+  await page.waitForFunction(() => window.__PERF_API__?.ready === true, undefined, {
+    timeout: 120_000,
+  });
+  const result = await page
+    .waitForFunction(() => window.__PERF_API__?.getBenchResult() ?? null, undefined, {
+      timeout: 180_000,
+    })
+    .then((handle) => handle.jsonValue());
+  if (!result) throw new Error('基准结果为空');
+
+  expect(result.mode).toBe('switch');
+  expect(result.tierAtStart).toBe('low');
+  expect(result.segments).toHaveLength(6);
+  expect(result.segments.map((segment: { tier: string }) => segment.tier)).toEqual([
+    'low',
+    'high',
+    'low',
+    'high',
+    'low',
+    'high',
+  ]);
+  // 首段无切档，后五段各带一次 low ↔ high 的同步耗时
+  expect(result.segments[0].switch).toBeNull();
+  for (const segment of result.segments.slice(1)) {
+    const switchCost = segment.switch;
+    expect(switchCost).not.toBeNull();
+    if (!switchCost) throw new Error('切档记录缺失');
+    expect(switchCost.applyMs).toBeGreaterThanOrEqual(0);
+  }
+  expect(result.tierEvents.filter((event: { source: string }) => event.source === 'bench')).toHaveLength(5);
+  expect(result.watchdogEnabled).toBe(false);
+  expect(consoleErrors).toEqual([]);
+});
+
+test('新增基准场景 display：五阶段进入 / 500m / 还原 / 退出', async ({ page }) => {
+  const consoleErrors: string[] = [];
+  page.on('console', (message) => {
+    if (message.type() === 'error') consoleErrors.push(message.text());
+  });
+  page.on('pageerror', (error) => consoleErrors.push(`pageerror: ${error.message}`));
+
+  await page.goto('/?bench=1&mode=display&tier=high&seconds=10&warmup=1');
+  await page.waitForFunction(() => window.__PERF_API__?.ready === true, undefined, {
+    timeout: 120_000,
+  });
+  const result = await page
+    .waitForFunction(() => window.__PERF_API__?.getBenchResult() ?? null, undefined, {
+      timeout: 180_000,
+    })
+    .then((handle) => handle.jsonValue());
+  if (!result) throw new Error('基准结果为空');
+
+  expect(result.mode).toBe('display');
+  expect(result.segments).toHaveLength(5);
+  expect(result.segments.map((segment: { label?: string }) => segment.label)).toEqual([
+    'standard-before',
+    'display-panorama',
+    'display-closeup-500m',
+    'display-panorama-return',
+    'standard-after',
+  ]);
+  expect(result.watchdogEnabled).toBe(false);
+  // 采完必须回到标准模式，不能把页面留在展示态
+  const displayActive = await page.evaluate(() => window.__PERF_API__!.isDisplayMode());
+  expect(displayActive).toBe(false);
+  expect(consoleErrors).toEqual([]);
+});
+
+test('新增基准场景 manual：运行中手动 high→mid→low→high 分四段', async ({ page }) => {
+  const consoleErrors: string[] = [];
+  page.on('console', (message) => {
+    if (message.type() === 'error') consoleErrors.push(message.text());
+  });
+  page.on('pageerror', (error) => consoleErrors.push(`pageerror: ${error.message}`));
+
+  await page.goto('/?bench=1&mode=manual&tier=high&seconds=10&warmup=1');
+  await page.waitForFunction(() => window.__PERF_API__?.isBenchRunning === true, undefined, {
+    timeout: 120_000,
+  });
+  await page.waitForTimeout(2_500);
+  await page.evaluate(() => window.__PERF_API__!.setQuality('mid'));
+  await page.waitForTimeout(2_500);
+  await page.evaluate(() => window.__PERF_API__!.setQuality('low'));
+  await page.waitForTimeout(2_500);
+  await page.evaluate(() => window.__PERF_API__!.setQuality('high'));
+
+  const result = await page
+    .waitForFunction(() => window.__PERF_API__?.getBenchResult() ?? null, undefined, {
+      timeout: 180_000,
+    })
+    .then((handle) => handle.jsonValue());
+  if (!result) throw new Error('基准结果为空');
+
+  expect(result.mode).toBe('manual');
+  expect(result.tierAtStart).toBe('high');
+  expect(result.tierAtEnd).toBe('high');
+  expect(result.segments.map((segment: { tier: string }) => segment.tier)).toEqual([
+    'high',
+    'mid',
+    'low',
+    'high',
+  ]);
+  expect(result.segments[0].switch).toBeNull();
+  for (const segment of result.segments.slice(1)) {
+    const switchCost = segment.switch;
+    expect(switchCost).not.toBeNull();
+    if (!switchCost) throw new Error('切档记录缺失');
+    expect(switchCost.applyMs).toBeGreaterThanOrEqual(0);
+  }
+  expect(result.tierEvents).toHaveLength(3);
+  expect(result.tierEvents.every((event: { source: string }) => event.source === 'manual')).toBe(true);
+  expect(result.watchdogEnabled).toBe(false);
   expect(consoleErrors).toEqual([]);
 });
 

@@ -77,7 +77,7 @@ const ROWS: readonly MetricRow[] = [
   },
   {
     key: 'tti',
-    label: '首屏可交互',
+    label: '首帧（资产+预热后）',
     format: (s) => (s.firstInteractiveMs === null ? '—' : `${s.firstInteractiveMs} ms`),
   },
   {

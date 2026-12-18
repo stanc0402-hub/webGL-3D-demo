@@ -20,12 +20,15 @@ import {
   BENCH_POSES,
   BenchTimeline,
   DEFAULT_WARMUP_FRAMES,
+  DISPLAY_BENCH_CLOSEUP_METERS,
   LONG_BENCH_POSE,
   LONG_BUCKET_MS,
   LONG_HEAP_INTERVAL_MS,
+  SWITCH_TIERS,
   buildBenchResult,
   buildBuckets,
   buildCyclePlan,
+  buildDisplayPlan,
   cycleSegmentAt,
   parseBenchMode,
   type BenchFrame,
@@ -144,9 +147,20 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
   // 展示模式入口：?view=display；基准采集优先，二者同时出现时忽略展示
   const initialDisplay = !benchEnabled && parseDisplayView(window.location.search);
   const benchMode: BenchMode = parseBenchMode(search.get('mode'));
-  // cycle 默认 180s（4×45s），long 默认 600s（10 个 60s 桶），pose 保持 60s
+  // cycle 默认 180s（4×45s），long 默认 600s（10 个 60s 桶）；
+  // 真机复核新增的 entry / manual / switch / display 都控制在 60–90s，六次合计 <10 分钟
   const benchDefaultSeconds =
-    benchMode === 'cycle' ? 180 : benchMode === 'long' ? 600 : 60;
+    benchMode === 'cycle'
+      ? 180
+      : benchMode === 'long'
+        ? 600
+        : benchMode === 'manual'
+          ? 75
+          : benchMode === 'switch'
+            ? 90
+            : benchMode === 'display'
+              ? 75
+              : 60;
   const benchSeconds = Math.min(
     600,
     Math.max(1, Number(search.get('seconds')) || benchDefaultSeconds),
@@ -509,6 +523,24 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
   const benchTimeline = new BenchTimeline({ seconds: benchSeconds });
   // cycle：总时长均分 4 段，每段重跑一遍「近 → 中 → 远」机位，便于横向比较三档
   const cyclePlan = benchMode === 'cycle' ? buildCyclePlan({ seconds: benchSeconds }) : [];
+  // switch：总时长均分 6 段，固定机位跑 low ↔ high，专门量切档耗时
+  const switchPlan =
+    benchMode === 'switch'
+      ? buildCyclePlan({ seconds: benchSeconds, tiers: SWITCH_TIERS })
+      : [];
+  // display：标准 → 全景 → 500m → 全景 → 标准，五段等分
+  const displayPlan =
+    benchMode === 'display'
+      ? buildDisplayPlan({ seconds: benchSeconds, tier: initialTier })
+      : [];
+  const benchSegmentPlan =
+    benchMode === 'cycle'
+      ? cyclePlan
+      : benchMode === 'switch'
+        ? switchPlan
+        : benchMode === 'display'
+          ? displayPlan
+          : [];
   const cyclePoseTimeline = new BenchTimeline({
     seconds:
       cyclePlan.length > 0
@@ -517,6 +549,8 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
   });
   const benchFrames: BenchFrame[] = [];
   const benchSwitches: BenchSwitchTiming[] = [];
+  /** display 场景每段的进入 / 退出 / 推拉同步耗时，下标与 displayPlan 一致 */
+  const benchPhaseTransitions: (number | null)[] = [];
   const benchHeapSamples: HeapSample[] = [];
   // 手动切档 + 看门狗降档 + cycle 自动切档统一记在这里，采集开始时清空
   const tierLog = new TierChangeLog();
@@ -532,6 +566,10 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
   let lastFrameTimestamp: number | null = null;
   let lastPanelUpdateAt = 0;
   let hudPaused = false;
+  /** display 场景：已执行的阶段下标；-1 表示还没进入任何展示阶段 */
+  let benchDisplayPhase = -1;
+  /** display 场景进入展示模式时的默认机位距离（本机 1440×900 约 12068m） */
+  let benchDisplayBaseDistance: number | null = null;
 
   function pushHeapSample(atMs: number): void {
     const usedMB = readHeapMB();
@@ -540,13 +578,17 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
   }
 
   function beginBench(timestamp: number): void {
-    // cycle 固定从 high 起跑：URL 里的 tier 只对 pose / long 生效
+    // cycle 固定 high 起跑、switch 固定 low 起跑；entry / manual 走 URL 指定的档位
     if (benchMode === 'cycle' && quality.tier !== 'high') quality.set('high');
+    if (benchMode === 'switch' && quality.tier !== 'low') quality.set('low');
     benchStartAt = timestamp;
     benchStartTier = quality.tier;
     tierLog.reset();
     benchFrames.length = 0;
     benchSwitches.length = 0;
+    benchPhaseTransitions.length = 0;
+    benchDisplayPhase = -1;
+    benchDisplayBaseDistance = null;
     benchHeapSamples.length = 0;
     nextHeapSampleAt = LONG_HEAP_INTERVAL_MS;
     nextBucketLogAt = LONG_BUCKET_MS;
@@ -556,7 +598,15 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
     benchPanel.setRunning(0, quality.tier, benchMode);
     hudPaused = true;
     labels.setPaused(true);
-    hud.setStatus(`基准模式采集中 · ${benchMode} · ${benchSeconds}s · ${quality.tier}`);
+    const hint =
+      benchMode === 'manual'
+        ? ' · 进度约 25% 点 mid、50% 点 low、75% 点 high'
+        : benchMode === 'switch'
+          ? ' · 脚本 low ↔ high 自动切档'
+          : benchMode === 'display'
+            ? ' · 脚本进入展示 / 推近 500m / 还原 / 退出'
+            : '';
+    hud.setStatus(`基准模式采集中 · ${benchMode} · ${benchSeconds}s · ${quality.tier}${hint}`);
   }
 
   function readViewport(): BenchViewport {
@@ -573,6 +623,10 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
     benchRunning = false;
     hudPaused = false;
     labels.setPaused(false);
+    // 极低帧率下可能还没走到退出阶段，采完强制回到标准模式，避免把页面留在展示态
+    if (benchMode === 'display' && displayActive) {
+      setDisplayMode(false, { updateUrl: false });
+    }
 
     if (benchHeapSamples.length === 0 || benchHeapSamples[benchHeapSamples.length - 1].atMs < elapsedMs) {
       pushHeapSample(elapsedMs);
@@ -588,8 +642,12 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
       frames: benchFrames,
       warmupFrames: benchWarmupFrames,
       startAtMs: benchStartAt ?? 0,
-      cyclePlan: benchMode === 'cycle' ? cyclePlan : undefined,
-      switches: benchMode === 'cycle' ? benchSwitches : undefined,
+      cyclePlan: benchSegmentPlan.length > 0 ? benchSegmentPlan : undefined,
+      switches:
+        benchMode === 'cycle' || benchMode === 'switch' || benchMode === 'manual'
+          ? benchSwitches
+          : undefined,
+      phaseTransitions: benchMode === 'display' ? benchPhaseTransitions : undefined,
       bucketMs: LONG_BUCKET_MS,
       viewport: readViewport(),
       devicePixelRatio: globalThis.devicePixelRatio || 1,
@@ -599,19 +657,26 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
       firstInteractiveMs: getSnapshot().firstInteractiveMs,
       prewarmMs: prewarm.elapsedMs,
       tierEvents: tierLog.list(),
-      watchdogEnabled: benchMode !== 'cycle',
+      // cycle / switch / manual / display 都由脚本或操作者控档，关掉看门狗避免抢档
+      watchdogEnabled: !['cycle', 'switch', 'manual', 'display'].includes(benchMode),
       assetsBytes: assetSummary.totalBytes,
       heapUsedMB: readHeapMB(),
       heapSeries: benchHeapSamples,
-      poses: benchMode === 'long' ? 1 : BENCH_POSES.length,
+      poses: ['long', 'entry', 'manual', 'switch', 'display'].includes(benchMode)
+        ? 1
+        : BENCH_POSES.length,
     });
     benchResult = result;
     benchPanel?.setResult(result);
 
     const summary =
-      benchMode === 'cycle'
-        ? result.segments
-            .map((segment) => `${segment.tier} P95 ${segment.stats.steady.p95}ms`)
+      result.segments.length > 0
+        ? `${result.segments.length} 段 · ` +
+          result.segments
+            .map(
+              (segment) =>
+                `${segment.label ?? segment.tier} P95 ${segment.stats.steady.p95}ms`,
+            )
             .join(' / ')
         : benchMode === 'long'
           ? `${result.buckets.length} 个 P95 桶 · heap ${result.heapSummary?.deltaMB ?? '—'}MB`
@@ -630,8 +695,9 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
   ): void {
     if (benchStartAt === null || deltaMs <= 0) return;
     const elapsed = timestamp - benchStartAt;
+    // cycle / switch 段首稳定窗口也不进 steady（display 的 settleMs 为 0，不影响）
     const cycleSettling =
-      benchMode === 'cycle' && cycleSegmentAt(cyclePlan, elapsed).settling;
+      benchSegmentPlan.length > 0 && cycleSegmentAt(benchSegmentPlan, elapsed).settling;
     benchFrames.push({
       timestampMs: timestamp,
       frameMs: deltaMs,
@@ -705,19 +771,26 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
     );
   }
 
-  /** 手动切档（HUD 按钮 / __PERF_API__）：同样写进 downgrades，source = manual */
+  /** 手动切档（HUD 按钮 / __PERF_API__）：同样写进 tierEvents，source = manual */
   function changeTierManually(tier: QualityTier): QualityProfile {
     const from = quality.tier;
-    if (tier !== from) {
-      tierLog.recordManual({
-        from,
-        to: tier,
-        atMs: performance.now(),
-        windowP95: watchdog.windowP95 > 0 ? watchdog.windowP95 : null,
-      });
-      markTierChangeWarmup();
-    }
+    if (tier === from) return quality.profile;
+
+    const startedAt = performance.now();
+    tierLog.recordManual({
+      from,
+      to: tier,
+      atMs: startedAt,
+      windowP95: watchdog.windowP95 > 0 ? watchdog.windowP95 : null,
+    });
+    markTierChangeWarmup();
     quality.set(tier);
+    const applyMs = Math.round((performance.now() - startedAt) * 100) / 100;
+    // manual 基准：切档耗时与 cycle 的 switchBenchTier 同口径，供事后切段
+    if (benchRunning && benchMode === 'manual') {
+      benchSwitches.push({ atMs: startedAt, from, to: tier, applyMs });
+      hud.setStatus(`手动切档 ${from} → ${tier} · apply ${applyMs}ms`);
+    }
     return quality.profile;
   }
 
@@ -962,22 +1035,67 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
     };
   }
 
+  /** display 基准：执行单个阶段的切换动作，并记录进入 / 退出 / 推拉的同步耗时 */
+  function applyBenchDisplayPhase(index: number): void {
+    const phase = displayPlan[index];
+    if (!phase) return;
+    const startedAt = performance.now();
+    if (index === 1) {
+      setDisplayMode(true, { updateUrl: false });
+      // 默认全景机位距离（1440×900 下约 12068m），退出推拉时回到这里
+      benchDisplayBaseDistance = sceneBundle.getDisplayState().distance;
+    } else if (index === 2) {
+      sceneBundle.setDisplayDistance(DISPLAY_BENCH_CLOSEUP_METERS);
+    } else if (index === 3) {
+      sceneBundle.setDisplayDistance(
+        benchDisplayBaseDistance ?? DISPLAY_BENCH_CLOSEUP_METERS,
+      );
+    } else if (index === 4) {
+      setDisplayMode(false, { updateUrl: false });
+    }
+    const transitionMs =
+      index > 0 ? Math.round((performance.now() - startedAt) * 100) / 100 : null;
+    if (transitionMs !== null) benchPhaseTransitions[index] = transitionMs;
+    hud.setStatus(
+      `基准阶段 ${index + 1}/${displayPlan.length} · ${phase.label}` +
+        (transitionMs === null ? '' : ` · ${transitionMs}ms`),
+    );
+  }
+
+  function advanceBenchDisplayPhase(target: number): void {
+    while (benchDisplayPhase < target) {
+      benchDisplayPhase += 1;
+      applyBenchDisplayPhase(benchDisplayPhase);
+    }
+  }
+
   let rafId = 0;
   function frame(timestamp: number): void {
     const deltaMs = lastFrameTimestamp === null ? 0 : timestamp - lastFrameTimestamp;
     lastFrameTimestamp = timestamp;
     monitor.recordFrame(timestamp);
 
-    // 基准模式：pose 走三机位巡航，cycle 每段重跑一遍，long 固定中距离机位
+    // 基准模式：pose 走三机位巡航，cycle 每段重跑一遍，long / entry / manual / switch 固定机位
     if (benchRunning && benchStartAt === null && ready) beginBench(timestamp);
     if (benchRunning && benchStartAt !== null) {
       const elapsed = timestamp - benchStartAt;
-      if (benchMode === 'cycle' && cyclePlan.length > 0) {
-        const { segment } = cycleSegmentAt(cyclePlan, elapsed);
+      if ((benchMode === 'cycle' || benchMode === 'switch') && benchSegmentPlan.length > 0) {
+        const { segment } = cycleSegmentAt(benchSegmentPlan, elapsed);
         if (quality.tier !== segment.tier) switchBenchTier(segment.tier, timestamp);
-        const pose = cyclePoseTimeline.poseAt(elapsed - segment.startMs);
-        sceneBundle.setView(pose.east, pose.north, pose.distance);
-      } else if (benchMode === 'long') {
+        if (benchMode === 'cycle') {
+          const pose = cyclePoseTimeline.poseAt(elapsed - segment.startMs);
+          sceneBundle.setView(pose.east, pose.north, pose.distance);
+        } else {
+          sceneBundle.setView(LONG_BENCH_POSE.east, LONG_BENCH_POSE.north, LONG_BENCH_POSE.distance);
+        }
+      } else if (benchMode === 'display' && displayPlan.length > 0) {
+        const { segment } = cycleSegmentAt(displayPlan, elapsed);
+        // 一帧跨过多个阶段时逐段补齐，避免低帧率下漏掉进入 / 退出
+        advanceBenchDisplayPhase(segment.index);
+        if (segment.index === 0 || segment.index === displayPlan.length - 1) {
+          sceneBundle.setView(LONG_BENCH_POSE.east, LONG_BENCH_POSE.north, LONG_BENCH_POSE.distance);
+        }
+      } else if (benchMode === 'long' || benchMode === 'entry' || benchMode === 'manual') {
         sceneBundle.setView(LONG_BENCH_POSE.east, LONG_BENCH_POSE.north, LONG_BENCH_POSE.distance);
       } else {
         const pose = benchTimeline.poseAt(elapsed);
@@ -1012,13 +1130,20 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
     if (benchRunning) collectBenchFrame(timestamp, deltaMs, info);
 
     // 自适应看门狗：滚动窗口 P95 连续超预算才降一档，只降不升。
-    // cycle 模式下档位由分段计划控制，跳过看门狗避免污染分段统计。
-    const downgrade =
-      benchRunning && benchMode === 'cycle' ? null : watchdog.observe(deltaMs, timestamp);
+    // cycle / switch / manual / display 由脚本或操作者控档，跳过看门狗避免污染分段统计。
+    const scriptedBench =
+      benchRunning &&
+      (benchMode === 'cycle' ||
+        benchMode === 'switch' ||
+        benchMode === 'manual' ||
+        benchMode === 'display');
+    const downgrade = scriptedBench ? null : watchdog.observe(deltaMs, timestamp);
     if (downgrade) handleDowngrade(downgrade);
 
     if (!ready) {
       ready = true;
+      // firstInteractiveMs 新口径：资产加载 + 三档预热完成后的第一帧。
+      // rAF 时间戳以 timeOrigin 为 0，所以这里记录的就是「导航开始 → 资产 + 预热后首帧」。
       monitor.markInteractive(timestamp);
       hud.setReady(true);
       hud.setStatus(describeStatus(quality.profile, assetSummary));
