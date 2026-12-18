@@ -1,3 +1,4 @@
+import { AssetPrefetcher } from './assets/assetPrefetch';
 import { loadAssets, type LoadedAssets } from './assets/loadAssets';
 import {
   BUILDING_FLAGS,
@@ -140,6 +141,11 @@ function readHeapMB(): number | null {
   return Math.round((memory.usedJSHeapSize / (1024 * 1024)) * 10) / 10;
 }
 
+/** 展示模式下要预取的「另一城」 */
+function otherCityId(current: CityId): CityId {
+  return current === 'zhuzhou' ? 'changsha' : 'zhuzhou';
+}
+
 export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
   const storage = safeStorage();
   const search = new URLSearchParams(window.location.search);
@@ -188,6 +194,9 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
 
   // 真实资产：public/assets/<city>/ 由 scripts/build-assets.mjs 生成
   let loaded: LoadedAssets = await loadAssets(cityId);
+  // 展示模式空闲预取：首屏 ready 之后才启动，不改变首屏资产字节
+  const prefetcher = new AssetPrefetcher({ load: (target) => loadAssets(target) });
+  let prefetchTarget: CityId | null = null;
   let assetSummary = summarize(loaded, quality.tier);
   assetSummary.activeDemLevel = quality.profile.demLevel;
 
@@ -312,8 +321,27 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
 
   let citySwitching = false;
   let lastCitySwitchMs: number | null = null;
+  let lastCitySwitchSource: 'cache' | 'network' | null = null;
+  let cityLoadingHideTimer = 0;
 
-  /** 运行时切城：重新加载 manifest → 重建全部图层 → 复位相机；旧对象由各 setter 释放 */
+  /** 展示模式切城加载反馈：缓存未命中 / 等待预取时显示，避免点击后无响应 */
+  function setCityLoading(visible: boolean, text?: string): void {
+    const root = document.querySelector<HTMLElement>('#display-loading');
+    const label = document.querySelector<HTMLElement>('#display-loading-text');
+    if (label && text) label.textContent = text;
+    if (root) root.hidden = !visible;
+  }
+
+  function showCitySwitchError(nextCity: CityId, error: unknown): void {
+    const message = error instanceof Error ? error.message : String(error);
+    hud.setStatus(`切城失败：${message}`);
+    if (!displayActive) return;
+    setCityLoading(true, `切换到${cityOption(nextCity).nameZh}失败，请重试`);
+    window.clearTimeout(cityLoadingHideTimer);
+    cityLoadingHideTimer = window.setTimeout(() => setCityLoading(false), 3_000);
+  }
+
+  /** 运行时切城：优先用预取缓存，未就绪时给出可见加载反馈 → 重建全部图层 → 复位相机 */
   async function switchCity(
     nextCity: CityId,
     options: { updateUrl?: boolean } = {},
@@ -323,10 +351,30 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
     if (nextCity === cityId) return lastCitySwitchMs ?? 0;
 
     const startedAt = performance.now();
+    const nextNameZh = cityOption(nextCity).nameZh;
     citySwitching = true;
+    let switched = false;
+    let source: 'cache' | 'network' = 'cache';
     try {
-      hud.setStatus(`切换到${cityOption(nextCity).nameZh}：加载资产…`);
-      const assets = await loadAssets(nextCity);
+      // 1) 已就绪的预取缓存直接取用，不显示加载反馈
+      let assets = prefetcher.take(nextCity);
+      if (assets) {
+        hud.setStatus(`切换到${nextNameZh}：使用预取缓存…`);
+      } else {
+        // 2) 预取还在路上：等它完成，不重复发请求；期间显示加载反馈
+        if (prefetcher.isPending(nextCity)) {
+          setCityLoading(true, `正在准备${nextNameZh}资产…`);
+          hud.setStatus(`切换到${nextNameZh}：等待预取完成…`);
+          assets = await prefetcher.waitFor(nextCity);
+        }
+        // 3) 没有缓存或预取失败：降级回按需加载
+        if (!assets) {
+          source = 'network';
+          setCityLoading(true, `正在加载${nextNameZh}资产…`);
+          hud.setStatus(`切换到${nextNameZh}：加载资产…`);
+          assets = await loadAssets(nextCity);
+        }
+      }
 
       // 先清交互与旧城市 DOM，再替换场景对象
       closeAll();
@@ -343,6 +391,8 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
       // 三档着色器已在冷启动预热过，切城只需换几何/纹理，不再重复预热（真机 <1s 的关键）
 
       lastCitySwitchMs = Math.round(performance.now() - startedAt);
+      lastCitySwitchSource = source;
+      setCityLoading(false);
       if (options.updateUrl !== false) {
         const url = new URL(window.location.href);
         url.searchParams.set('city', nextCity);
@@ -351,13 +401,50 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
       hud.setCity(nextCity);
       refreshDisplayChrome();
       hud.setStatus(
-        `${describeStatus(quality.profile, assetSummary, cityOption(nextCity).nameZh)} · 切城 ${lastCitySwitchMs}ms`,
+        `${describeStatus(quality.profile, assetSummary, nextNameZh)} · ` +
+          `切城 ${lastCitySwitchMs}ms（${source === 'cache' ? '预取缓存' : '按需加载'}）`,
       );
       hud.update(getSnapshot());
+      switched = true;
       return lastCitySwitchMs;
+    } catch (error) {
+      setCityLoading(false);
+      showCitySwitchError(nextCity, error);
+      throw error;
     } finally {
       citySwitching = false;
+      // 切城成功后再空闲预取旧城；切城进行中直接调度会被 guard 挡掉
+      if (switched) scheduleCityPrefetch();
     }
+  }
+
+  /**
+   * 展示模式空闲预取另一城：只在首帧 ready 之后、非基准、非切城中启动；
+   * 失败只记录状态，不抛出、不重试，切城自然降级为按需加载。
+   */
+  function scheduleCityPrefetch(): void {
+    if (!ready || !displayActive || benchRunning || citySwitching) return;
+    const target = otherCityId(cityId);
+    prefetchTarget = target;
+    if (!prefetcher.shouldPrefetch(target)) return;
+
+    void prefetcher.prefetch(target).then((assets) => {
+      const state = prefetcher.getState(target);
+      if (!assets) {
+        console.warn('[city-prefetch] 预取失败，切城时回退按需加载', {
+          cityId: target,
+          error: state.error,
+        });
+        return;
+      }
+      console.info('[city-prefetch] 预取完成', {
+        cityId: target,
+        bytes: state.bytes,
+        durationMs: state.durationMs,
+        requestedAtMs: Math.round(state.requestedAtMs ?? 0),
+        startedAtMs: Math.round(state.startedAtMs ?? 0),
+      });
+    });
   }
 
   function currentPoiId(): string | null {
@@ -878,6 +965,8 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
       refreshDisplayChrome();
       displayRoot?.removeAttribute('hidden');
       document.documentElement.dataset.display = '1';
+      // 进入展示后再空闲预取另一城；ready 之前调用会被 schedule 内部挡掉
+      scheduleCityPrefetch();
     } else {
       sceneBundle.setDisplayMode(false);
       displayLabels.setVisible(false);
@@ -903,7 +992,8 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
     const next = displayCitySelect.value;
     if (!next || next === cityId) return;
     void switchCity(next as CityId).catch((error: unknown) => {
-      console.error('[city-switch]', error);
+      // 展示模式下失败原因已写进加载反馈，不再重复打 console.error
+      console.warn('[city-switch]', error);
     });
   });
 
@@ -985,6 +1075,9 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
         id: cityId,
         nameZh: cityOption(cityId).nameZh,
         lastSwitchMs: lastCitySwitchMs,
+        switchSource: lastCitySwitchSource,
+        /** 最近一次预取任务（展示模式下的另一城） */
+        prefetch: prefetchTarget ? prefetcher.getState(prefetchTarget) : null,
         buildings: assetSummary.buildingCount,
         bytes: assetSummary.totalBytes,
         edgeMeters: loaded.manifest.city?.edgeMeters ?? 4000,
@@ -1147,6 +1240,8 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
       monitor.markInteractive(timestamp);
       hud.setReady(true);
       hud.setStatus(describeStatus(quality.profile, assetSummary));
+      // 首屏字节已经确定，展示模式下再空闲预取另一城
+      scheduleCityPrefetch();
     }
 
     if (!logged && monitor.isWindowFilled()) {
@@ -1164,7 +1259,7 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
   }, HUD_INTERVAL_MS);
 
   const api: PerfApi = {
-    version: '0.5.0',
+    version: '0.6.0',
     get ready() {
       return ready;
     },
@@ -1312,6 +1407,7 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
       card.dispose();
       benchPanel?.dispose();
       hud.dispose();
+      prefetcher.dispose();
       sceneBundle.dispose();
       if (window.__PERF_API__ === api) delete window.__PERF_API__;
     },

@@ -683,6 +683,39 @@ html[data-display='1'] #bench-panel {
   border-color: rgba(93, 77, 55, 0.42);
 }
 
+/* 切城加载反馈：奶油色胶囊 + 旋转指示，居中偏下，不挡标题与城市下拉 */
+.display__loading {
+  position: absolute;
+  left: 50%;
+  bottom: 84px;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 16px;
+  border: 1px solid rgba(93, 77, 55, 0.18);
+  border-radius: 999px;
+  background: rgba(255, 251, 242, 0.92);
+  box-shadow: 0 8px 24px rgba(93, 77, 55, 0.14);
+  color: #6d5f49;
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  pointer-events: none;
+}
+
+.display__loading[hidden] {
+  display: none;
+}
+
+.display__loading-spinner {
+  width: 12px;
+  height: 12px;
+  border: 2px solid rgba(93, 77, 55, 0.2);
+  border-top-color: #8d7c63;
+  border-radius: 50%;
+  animation: boot-spin 900ms linear infinite;
+}
+
 /* 展示标签：圆形图标 + 胶囊 + 引线 + 圆点 */
 .display-labels {
   position: absolute;
