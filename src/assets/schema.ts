@@ -285,7 +285,13 @@ export interface ParkFeature {
   name: string | null;
   type: string;
   source: string;
+  /** 最大的公园面（兼容旧格式；labels / AO 只需一个代表环） */
   ring: number[];
+  /**
+   * 按道路走廊裁剪后的全部面（MultiPolygon）。
+   * 缺省时运行时回退到 `ring`；道路把公园切开时每个剩余面各占一个环。
+   */
+  rings?: number[][];
 }
 
 export interface RoadFeature {

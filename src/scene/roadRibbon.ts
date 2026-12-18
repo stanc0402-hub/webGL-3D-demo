@@ -43,6 +43,8 @@ interface RibbonSegment {
   centerB: number;
   slopeA: number;
   slopeB: number;
+  /** 本路段按道路等级缩放后的半宽（米） */
+  halfWidth: number;
 }
 
 export interface RibbonOptions {
@@ -50,6 +52,12 @@ export interface RibbonOptions {
   maxSubdivisions?: number;
   /** 允许的路面与地形高差（米，默认 0.35）：超过才继续细分 */
   heightToleranceMeters?: number;
+  /**
+   * 逐条道路的总宽（米，与 paths 一一对应）。缺省或非正数时沿用 passes[0] 的宽度。
+   * 构建期按同一张 `road-widths.json` 做建筑 / 公园避让，渲染必须使用同样的宽度，
+   * 否则数据层判 0 相交但画面上仍会压路。
+   */
+  widths?: readonly number[];
 }
 
 /**
@@ -88,7 +96,14 @@ export function buildRoadRibbonGeometry(
       : 0.35;
   const segments: RibbonSegment[] = [];
 
-  for (const path of paths) {
+  paths.forEach((path, pathIndex) => {
+    const declaredWidth = options.widths?.[pathIndex];
+    const pathHalf =
+      declaredWidth !== undefined && declaredWidth > 0 ? declaredWidth / 2 : baseHalf;
+    // 横断面高程按本路段的半宽采样；宽度不超过基准 pass（26m 主干道）时
+    // 后续 pass 按 halfWidth / baseHalf 等比缩放，观感与原实现一致。
+    const sampleHalf = Math.min(pathHalf, baseHalf);
+
     for (let i = 0; i + 3 < path.length; i += 2) {
       const ax = path[i];
       const az = path[i + 1];
@@ -107,8 +122,8 @@ export function buildRoadRibbonGeometry(
         const east = ax + dx * t;
         const north = az + dz * t;
         return (
-          (heightAt(east + nx * baseHalf, -(north + nz * baseHalf)) +
-            heightAt(east - nx * baseHalf, -(north - nz * baseHalf))) /
+          (heightAt(east + nx * sampleHalf, -(north + nz * sampleHalf)) +
+            heightAt(east - nx * sampleHalf, -(north - nz * sampleHalf))) /
           2
         );
       };
@@ -119,10 +134,10 @@ export function buildRoadRibbonGeometry(
         const saz = az + dz * t0;
         const sbx = ax + dx * t1;
         const sbz = az + dz * t1;
-        const hA = heightAt(sax + nx * baseHalf, -(saz + nz * baseHalf));
-        const hA2 = heightAt(sax - nx * baseHalf, -(saz - nz * baseHalf));
-        const hB = heightAt(sbx + nx * baseHalf, -(sbz + nz * baseHalf));
-        const hB2 = heightAt(sbx - nx * baseHalf, -(sbz - nz * baseHalf));
+        const hA = heightAt(sax + nx * sampleHalf, -(saz + nz * sampleHalf));
+        const hA2 = heightAt(sax - nx * sampleHalf, -(saz - nz * sampleHalf));
+        const hB = heightAt(sbx + nx * sampleHalf, -(sbz + nz * sampleHalf));
+        const hB2 = heightAt(sbx - nx * sampleHalf, -(sbz - nz * sampleHalf));
         const centerA = (hA + hA2) / 2;
         const centerB = (hB + hB2) / 2;
         segments.push({
@@ -136,6 +151,7 @@ export function buildRoadRibbonGeometry(
           centerB,
           slopeA: (hA - hA2) / 2,
           slopeB: (hB - hB2) / 2,
+          halfWidth: pathHalf,
         });
       };
 
@@ -158,14 +174,14 @@ export function buildRoadRibbonGeometry(
 
       subdivide(0, 1, centerHeight(0), centerHeight(1), 0);
     }
-  }
+  });
 
   for (const pass of passes) {
-    const fraction = baseHalf > 1e-6 ? Math.min(1, pass.width / 2 / baseHalf) : 0;
-    const half = pass.width / 2;
-    const innerHalf =
-      pass.innerWidth !== undefined ? Math.min(half, Math.max(0, pass.innerWidth / 2)) : 0;
-    const innerFraction = baseHalf > 1e-6 ? innerHalf / baseHalf : 0;
+    const passHalf = pass.width / 2;
+    const passInnerHalf =
+      pass.innerWidth !== undefined ? Math.min(passHalf, Math.max(0, pass.innerWidth / 2)) : 0;
+    const baseFraction = baseHalf > 1e-6 ? Math.min(1, passHalf / baseHalf) : 0;
+    const baseInnerFraction = baseHalf > 1e-6 ? passInnerHalf / baseHalf : 0;
 
     for (const segment of segments) {
       const {
@@ -179,7 +195,14 @@ export function buildRoadRibbonGeometry(
         centerB,
         slopeA,
         slopeB,
+        halfWidth,
       } = segment;
+      // 按道路等级缩放整条横断面（描边 / 内空 / 核心同步缩放）
+      const widthScale = baseHalf > 1e-6 ? Math.min(1, halfWidth / baseHalf) : 1;
+      const fraction = baseFraction * widthScale;
+      const half = passHalf * widthScale;
+      const innerHalf = passInnerHalf * widthScale;
+      const innerFraction = baseInnerFraction * widthScale;
 
       /** 以横断面中心为基准，按侧向偏移 + 宽度比例生成一个四边形 */
       const pushQuad = (

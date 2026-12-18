@@ -1,0 +1,787 @@
+{
+  "generatedBy": "scripts/fix-road-overlaps.mjs",
+  "rule": {
+    "frame": "ENU（x=东，y=北）；建筑 x=东、z=南 → north=-z",
+    "corridor": "道路中心线按等级向两侧各扩半宽，端点 square cap（含交叉口与 _link 匝道）",
+    "buildingMargin": 0.35,
+    "parkMargin": 0.5,
+    "widthSource": "road-widths.json（构建期与运行期共用）"
+  },
+  "cities": {
+    "zhuzhou": {
+      "buildings": {
+        "before": {
+          "total": 1800,
+          "osm": 100,
+          "procedural": 1700,
+          "intersecting": 41,
+          "intersectingOsm": 12,
+          "intersectingProcedural": 29,
+          "footprintCount": 100,
+          "malformedRings": 0
+        },
+        "deleted": {
+          "total": 0,
+          "osm": 0,
+          "procedural": 0
+        },
+        "shrunk": {
+          "total": 37,
+          "osm": 12,
+          "procedural": 25
+        },
+        "after": {
+          "total": 1800,
+          "osm": 100,
+          "procedural": 1700,
+          "footprintCount": 100,
+          "intersecting": 0,
+          "intersectingOsm": 0,
+          "intersectingProcedural": 0,
+          "malformedRings": 0
+        },
+        "repairedRings": 0,
+        "relocated": {
+          "total": 4,
+          "landmarks": 0
+        }
+      },
+      "parks": {
+        "before": {
+          "parks": 10,
+          "overlappingParks": 10,
+          "overlapArea": 99364.79381703553,
+          "area": 1378979.2700000005,
+          "items": [
+            {
+              "index": 0,
+              "name": "程序化公园 P01",
+              "area": 134928.94,
+              "overlapArea": 4472.12,
+              "overlapPct": 3.31
+            },
+            {
+              "index": 1,
+              "name": "程序化公园 P02",
+              "area": 113227.43,
+              "overlapArea": 30.01,
+              "overlapPct": 0.03
+            },
+            {
+              "index": 2,
+              "name": "程序化公园 P03",
+              "area": 118316.38,
+              "overlapArea": 12570.42,
+              "overlapPct": 10.62
+            },
+            {
+              "index": 3,
+              "name": "程序化公园 P04",
+              "area": 200665.83,
+              "overlapArea": 20549.07,
+              "overlapPct": 10.24
+            },
+            {
+              "index": 4,
+              "name": "程序化公园 P05",
+              "area": 283709.22,
+              "overlapArea": 15667.38,
+              "overlapPct": 5.52
+            },
+            {
+              "index": 5,
+              "name": "程序化公园 P06",
+              "area": 60703.6,
+              "overlapArea": 104.72,
+              "overlapPct": 0.17
+            },
+            {
+              "index": 6,
+              "name": "程序化公园 P07",
+              "area": 171056.9,
+              "overlapArea": 20599.79,
+              "overlapPct": 12.04
+            },
+            {
+              "index": 7,
+              "name": "程序化公园 P08",
+              "area": 117582.48,
+              "overlapArea": 12588.48,
+              "overlapPct": 10.71
+            },
+            {
+              "index": 8,
+              "name": "程序化公园 P09",
+              "area": 80375.72,
+              "overlapArea": 10045.24,
+              "overlapPct": 12.5
+            },
+            {
+              "index": 9,
+              "name": "程序化公园 P10",
+              "area": 98412.77,
+              "overlapArea": 2737.57,
+              "overlapPct": 2.78
+            }
+          ]
+        },
+        "after": {
+          "parks": 10,
+          "overlappingParks": 0,
+          "overlapArea": 0,
+          "area": 1275185.6600000004,
+          "items": [
+            {
+              "index": 0,
+              "name": "程序化公园 P01",
+              "area": 130230.71,
+              "overlapArea": 0,
+              "rings": 12
+            },
+            {
+              "index": 1,
+              "name": "程序化公园 P02",
+              "area": 113176.68,
+              "overlapArea": 0,
+              "rings": 1
+            },
+            {
+              "index": 2,
+              "name": "程序化公园 P03",
+              "area": 105163.45,
+              "overlapArea": 0,
+              "rings": 16
+            },
+            {
+              "index": 3,
+              "name": "程序化公园 P04",
+              "area": 179507.25,
+              "overlapArea": 0,
+              "rings": 61
+            },
+            {
+              "index": 4,
+              "name": "程序化公园 P05",
+              "area": 267137.36,
+              "overlapArea": 0,
+              "rings": 70
+            },
+            {
+              "index": 5,
+              "name": "程序化公园 P06",
+              "area": 60581.65,
+              "overlapArea": 0,
+              "rings": 3
+            },
+            {
+              "index": 6,
+              "name": "程序化公园 P07",
+              "area": 149625.43,
+              "overlapArea": 0,
+              "rings": 33
+            },
+            {
+              "index": 7,
+              "name": "程序化公园 P08",
+              "area": 104327.25,
+              "overlapArea": 0,
+              "rings": 54
+            },
+            {
+              "index": 8,
+              "name": "程序化公园 P09",
+              "area": 70072.38,
+              "overlapArea": 0,
+              "rings": 2
+            },
+            {
+              "index": 9,
+              "name": "程序化公园 P10",
+              "area": 95363.51,
+              "overlapArea": 0,
+              "rings": 30
+            }
+          ]
+        },
+        "splitPieces": 9
+      },
+      "clusterPeaksBefore": [
+        {
+          "key": "3,2",
+          "height": 120,
+          "buildings": 47
+        },
+        {
+          "key": "4,3",
+          "height": 117,
+          "buildings": 59
+        },
+        {
+          "key": "5,7",
+          "height": 117,
+          "buildings": 35
+        },
+        {
+          "key": "1,4",
+          "height": 114,
+          "buildings": 43
+        },
+        {
+          "key": "2,2",
+          "height": 114,
+          "buildings": 42
+        },
+        {
+          "key": "2,3",
+          "height": 114,
+          "buildings": 20
+        },
+        {
+          "key": "0,5",
+          "height": 111,
+          "buildings": 39
+        },
+        {
+          "key": "5,1",
+          "height": 111,
+          "buildings": 35
+        },
+        {
+          "key": "6,5",
+          "height": 111,
+          "buildings": 18
+        },
+        {
+          "key": "6,3",
+          "height": 108,
+          "buildings": 13
+        },
+        {
+          "key": "6,6",
+          "height": 105,
+          "buildings": 10
+        },
+        {
+          "key": "3,3",
+          "height": 102,
+          "buildings": 37
+        },
+        {
+          "key": "0,4",
+          "height": 81,
+          "buildings": 13
+        },
+        {
+          "key": "2,4",
+          "height": 69,
+          "buildings": 49
+        },
+        {
+          "key": "5,3",
+          "height": 69,
+          "buildings": 54
+        }
+      ],
+      "tallestBefore": {
+        "index": 850,
+        "height": 120,
+        "east": -472.664306640625,
+        "north": -563.4263305664062,
+        "width": 36.900001525878906,
+        "depth": 27.5
+      },
+      "landmarksBefore": 56,
+      "clusterPeaksAfter": [
+        {
+          "key": "3,2",
+          "height": 120,
+          "buildings": 47
+        },
+        {
+          "key": "4,3",
+          "height": 117,
+          "buildings": 59
+        },
+        {
+          "key": "5,7",
+          "height": 117,
+          "buildings": 35
+        },
+        {
+          "key": "1,4",
+          "height": 114,
+          "buildings": 43
+        },
+        {
+          "key": "2,2",
+          "height": 114,
+          "buildings": 42
+        },
+        {
+          "key": "2,3",
+          "height": 114,
+          "buildings": 20
+        },
+        {
+          "key": "0,5",
+          "height": 111,
+          "buildings": 39
+        },
+        {
+          "key": "5,1",
+          "height": 111,
+          "buildings": 35
+        },
+        {
+          "key": "6,5",
+          "height": 111,
+          "buildings": 18
+        },
+        {
+          "key": "6,3",
+          "height": 108,
+          "buildings": 13
+        },
+        {
+          "key": "6,6",
+          "height": 105,
+          "buildings": 10
+        },
+        {
+          "key": "3,3",
+          "height": 102,
+          "buildings": 37
+        },
+        {
+          "key": "0,4",
+          "height": 81,
+          "buildings": 13
+        },
+        {
+          "key": "2,4",
+          "height": 69,
+          "buildings": 49
+        },
+        {
+          "key": "5,3",
+          "height": 69,
+          "buildings": 54
+        }
+      ],
+      "tallestAfter": {
+        "index": 850,
+        "height": 120,
+        "east": -467.59039306640625,
+        "north": -556.9558715820312,
+        "width": 17.683734893798828,
+        "depth": 17.217208862304688
+      },
+      "landmarksAfter": 56,
+      "bytes": {
+        "before": {
+          "buildings": 57600,
+          "footprints": 6936,
+          "parks": 1472,
+          "ao": 67368
+        },
+        "after": {
+          "buildings": 57600,
+          "footprints": 6816,
+          "parks": 21755,
+          "ao": 67368
+        },
+        "total": 376583,
+        "budget": 2097152
+      },
+      "failures": []
+    },
+    "changsha": {
+      "buildings": {
+        "before": {
+          "total": 5564,
+          "osm": 5387,
+          "procedural": 177,
+          "intersecting": 1941,
+          "intersectingOsm": 1922,
+          "intersectingProcedural": 19,
+          "footprintCount": 5387,
+          "malformedRings": 0
+        },
+        "deleted": {
+          "total": 45,
+          "osm": 45,
+          "procedural": 0
+        },
+        "shrunk": {
+          "total": 1890,
+          "osm": 1877,
+          "procedural": 13
+        },
+        "after": {
+          "total": 5519,
+          "osm": 5342,
+          "procedural": 177,
+          "footprintCount": 5342,
+          "intersecting": 0,
+          "intersectingOsm": 0,
+          "intersectingProcedural": 0,
+          "malformedRings": 0
+        },
+        "repairedRings": 0,
+        "relocated": {
+          "total": 6,
+          "landmarks": 2
+        }
+      },
+      "parks": {
+        "before": {
+          "parks": 10,
+          "overlappingParks": 9,
+          "overlapArea": 16007.689500245557,
+          "area": 312631.86,
+          "items": [
+            {
+              "index": 0,
+              "name": "程序化公园 P01",
+              "area": 39990.56,
+              "overlapArea": 440.12,
+              "overlapPct": 1.1
+            },
+            {
+              "index": 1,
+              "name": "程序化公园 P02",
+              "area": 40000.4,
+              "overlapArea": 0,
+              "overlapPct": 0
+            },
+            {
+              "index": 2,
+              "name": "程序化公园 P03",
+              "area": 39990.57,
+              "overlapArea": 519.04,
+              "overlapPct": 1.3
+            },
+            {
+              "index": 3,
+              "name": "程序化公园 P04",
+              "area": 39990.56,
+              "overlapArea": 3668.66,
+              "overlapPct": 9.17
+            },
+            {
+              "index": 4,
+              "name": "程序化公园 P05",
+              "area": 39990.56,
+              "overlapArea": 3741.99,
+              "overlapPct": 9.36
+            },
+            {
+              "index": 5,
+              "name": "程序化公园 P06",
+              "area": 39990.57,
+              "overlapArea": 3747.39,
+              "overlapPct": 9.37
+            },
+            {
+              "index": 6,
+              "name": "程序化公园 P07",
+              "area": 28890.57,
+              "overlapArea": 1943.11,
+              "overlapPct": 6.73
+            },
+            {
+              "index": 7,
+              "name": "程序化公园 P08",
+              "area": 19598.17,
+              "overlapArea": 576.72,
+              "overlapPct": 2.94
+            },
+            {
+              "index": 8,
+              "name": "程序化公园 P09",
+              "area": 12103.24,
+              "overlapArea": 1013.16,
+              "overlapPct": 8.37
+            },
+            {
+              "index": 9,
+              "name": "程序化公园 P10",
+              "area": 12086.66,
+              "overlapArea": 357.49,
+              "overlapPct": 2.96
+            }
+          ]
+        },
+        "after": {
+          "parks": 10,
+          "overlappingParks": 0,
+          "overlapArea": 0,
+          "area": 295686.7550000018,
+          "items": [
+            {
+              "index": 0,
+              "name": "程序化公园 P01",
+              "area": 39453.35,
+              "overlapArea": 0,
+              "rings": 3
+            },
+            {
+              "index": 1,
+              "name": "程序化公园 P02",
+              "area": 40000.4,
+              "overlapArea": 0,
+              "rings": 1
+            },
+            {
+              "index": 2,
+              "name": "程序化公园 P03",
+              "area": 39414.41,
+              "overlapArea": 0,
+              "rings": 6
+            },
+            {
+              "index": 3,
+              "name": "程序化公园 P04",
+              "area": 36132.27,
+              "overlapArea": 0,
+              "rings": 7
+            },
+            {
+              "index": 4,
+              "name": "程序化公园 P05",
+              "area": 36111.32,
+              "overlapArea": 0,
+              "rings": 56
+            },
+            {
+              "index": 5,
+              "name": "程序化公园 P06",
+              "area": 36138.17,
+              "overlapArea": 0,
+              "rings": 8
+            },
+            {
+              "index": 6,
+              "name": "程序化公园 P07",
+              "area": 26735.75,
+              "overlapArea": 0,
+              "rings": 9
+            },
+            {
+              "index": 7,
+              "name": "程序化公园 P08",
+              "area": 18975.22,
+              "overlapArea": 0,
+              "rings": 9
+            },
+            {
+              "index": 8,
+              "name": "程序化公园 P09",
+              "area": 11038.74,
+              "overlapArea": 0,
+              "rings": 1
+            },
+            {
+              "index": 9,
+              "name": "程序化公园 P10",
+              "area": 11687.14,
+              "overlapArea": 0,
+              "rings": 3
+            }
+          ]
+        },
+        "splitPieces": 8
+      },
+      "clusterPeaksBefore": [
+        {
+          "key": "5,3",
+          "height": 279,
+          "buildings": 163
+        },
+        {
+          "key": "6,4",
+          "height": 246,
+          "buildings": 95
+        },
+        {
+          "key": "3,3",
+          "height": 195,
+          "buildings": 98
+        },
+        {
+          "key": "5,4",
+          "height": 195,
+          "buildings": 60
+        },
+        {
+          "key": "3,0",
+          "height": 120,
+          "buildings": 68
+        },
+        {
+          "key": "7,5",
+          "height": 120,
+          "buildings": 52
+        },
+        {
+          "key": "7,4",
+          "height": 114,
+          "buildings": 71
+        },
+        {
+          "key": "7,0",
+          "height": 111,
+          "buildings": 18
+        },
+        {
+          "key": "0,2",
+          "height": 108,
+          "buildings": 76
+        },
+        {
+          "key": "6,5",
+          "height": 105,
+          "buildings": 39
+        },
+        {
+          "key": "0,0",
+          "height": 102,
+          "buildings": 21
+        },
+        {
+          "key": "1,6",
+          "height": 99,
+          "buildings": 44
+        },
+        {
+          "key": "4,7",
+          "height": 99,
+          "buildings": 108
+        },
+        {
+          "key": "6,1",
+          "height": 90,
+          "buildings": 98
+        },
+        {
+          "key": "7,3",
+          "height": 90,
+          "buildings": 168
+        }
+      ],
+      "tallestBefore": {
+        "index": 3564,
+        "height": 279,
+        "east": 741.882568359375,
+        "north": -74.98159790039062,
+        "width": 59.86549758911133,
+        "depth": 46.12801742553711
+      },
+      "landmarksBefore": 80,
+      "clusterPeaksAfter": [
+        {
+          "key": "5,3",
+          "height": 279,
+          "buildings": 162
+        },
+        {
+          "key": "6,4",
+          "height": 246,
+          "buildings": 94
+        },
+        {
+          "key": "3,3",
+          "height": 195,
+          "buildings": 97
+        },
+        {
+          "key": "5,4",
+          "height": 195,
+          "buildings": 60
+        },
+        {
+          "key": "3,0",
+          "height": 120,
+          "buildings": 68
+        },
+        {
+          "key": "7,5",
+          "height": 120,
+          "buildings": 53
+        },
+        {
+          "key": "7,4",
+          "height": 114,
+          "buildings": 71
+        },
+        {
+          "key": "7,0",
+          "height": 111,
+          "buildings": 18
+        },
+        {
+          "key": "0,2",
+          "height": 108,
+          "buildings": 76
+        },
+        {
+          "key": "6,5",
+          "height": 105,
+          "buildings": 38
+        },
+        {
+          "key": "0,0",
+          "height": 102,
+          "buildings": 21
+        },
+        {
+          "key": "1,6",
+          "height": 99,
+          "buildings": 44
+        },
+        {
+          "key": "4,7",
+          "height": 99,
+          "buildings": 108
+        },
+        {
+          "key": "6,1",
+          "height": 90,
+          "buildings": 98
+        },
+        {
+          "key": "7,3",
+          "height": 90,
+          "buildings": 165
+        }
+      ],
+      "tallestAfter": {
+        "index": 3526,
+        "height": 279,
+        "east": 741.882568359375,
+        "north": -74.98159790039062,
+        "width": 59.86549758911133,
+        "depth": 46.12801742553711
+      },
+      "landmarksAfter": 80,
+      "bytes": {
+        "before": {
+          "buildings": 178048,
+          "footprints": 392008,
+          "parks": 1508,
+          "ao": 71132
+        },
+        "after": {
+          "buildings": 176608,
+          "footprints": 382520,
+          "parks": 9334,
+          "ao": 71087
+        },
+        "total": 1006542,
+        "budget": 2097152
+      },
+      "failures": []
+    }
+  },
+  "failures": []
+}

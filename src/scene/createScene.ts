@@ -69,6 +69,7 @@ import {
 import { loadOrBuildRoadNameAtlas } from './roadNameAtlas';
 import { RoadNameLayer, type RoadNameLayerStats } from './roadNameLayer';
 import { buildRoadRibbonGeometry } from './roadRibbon';
+import { roadWidthForClass } from './roadWidth';
 import { selectRoadNameLabels } from './roadNames';
 import { snapShadowCenter } from './shadowSnap';
 import { createTerrainMaterial, type TerrainMaterial } from './terrainMaterial';
@@ -737,7 +738,9 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
     disposeObject(parkMesh);
     parkMesh = null;
     if (parksData.length === 0) return;
-    parkMesh = buildPolygonMesh(parksData.map((park) => park.ring), 0.35, parkMaterial);
+    // 被道路走廊裁剪过的公园有多个面；旧资产没有 rings 时回退到单个 ring
+    const rings = parksData.flatMap((park) => park.rings ?? [park.ring]);
+    parkMesh = buildPolygonMesh(rings, 0.35, parkMaterial);
     scene.add(parkMesh);
   }
 
@@ -833,8 +836,10 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
 
     const casing = new THREE.Color(DISPLAY.roadCasing);
     const core = new THREE.Color(DISPLAY.roadCore);
+    // 桥单独走线段层；其余道路按等级给宽度，构建期避让与渲染共用同一张表
+    const ribbonRoads = roadsData.filter((road) => !isBridgeRoad(road));
     const data = buildRoadRibbonGeometry(
-      roadsData.filter((road) => !isBridgeRoad(road)).map((road) => road.path),
+      ribbonRoads.map((road) => road.path),
       heightAt,
       [
         // 奶油描边做成空心轮廓：核心下方不再压着整条描边，坡地 / 路口不会被奶油色穿透
@@ -843,7 +848,11 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
         { width: 14.6, yOffset: 2.1, color: [core.r, core.g, core.b] },
       ],
       // 起伏路段自适应细分，贴合地形三角面；平路保持整段，控制三角形预算
-      { maxSubdivisions: 3, heightToleranceMeters: 0.4 },
+      {
+        maxSubdivisions: 3,
+        heightToleranceMeters: 0.4,
+        widths: ribbonRoads.map((road) => roadWidthForClass(road.class)),
+      },
     );
     if (data.triangles === 0) return;
 
@@ -1819,7 +1828,7 @@ ${FACADE_AO_GLSL}`,
   function applyInstanceLimit(): void {
     if (!currentProfile) return;
     const total = buildingGroups.reduce((sum, group) => sum + group.total, 0);
-    // OSM 合并网格固定常驻；若它本身已超过档位预算（长沙 5387 > 1800），
+    // OSM 合并网格固定常驻；若它本身已超过档位预算（长沙 5342 > 1800），
     // 剩余少量程序化建筑（177 栋）全部保留，避免数据口径里“有楼但没画”。
     let budget =
       osmCount >= currentProfile.maxBuildings
