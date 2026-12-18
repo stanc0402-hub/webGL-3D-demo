@@ -52,6 +52,7 @@ import {
   type QualityTier,
 } from './quality/quality';
 import { createScene, type SceneBundle } from './scene/createScene';
+import { buildLandmarkDefinitions } from './scene/landmarks';
 import { displayDetail, displayLabelFade } from './scene/displayCamera';
 import { createBenchPanel, type BenchPanel } from './ui/benchPanel';
 import { createDetailCard } from './ui/detailCard';
@@ -216,6 +217,22 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
   let poisById = new Map(pois.map((poi) => [poi.id, poi]));
   let poiByBuildingId = buildPoiBuildingMap(pois);
 
+  /** 近档地标精模：位置 / 朝向 / 桥型全部由当前城的道路、POI 与建筑记录派生 */
+  function applyLandmarks(assets: LoadedAssets): void {
+    const definitions = buildLandmarkDefinitions({
+      cityId: assets.cityId,
+      roads: assets.roads.items,
+      buildings: assets.buildings.records,
+      poiFile: assets.poiFile,
+      frame: enuFrame,
+      heightAt: (x, z) => sceneBundle.heightAt(x, z),
+      landmarkBuildingId: sceneBundle.getLandmarkBuildingId(),
+    });
+    sceneBundle.setLandmarks(definitions);
+  }
+
+  applyLandmarks(loaded);
+
   function buildPoisForCity(assets: LoadedAssets): Poi[] {
     if (assets.poiFile && assets.poiFile.length > 0) {
       return buildPoisFromFile(
@@ -283,6 +300,7 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
     pois = buildPoisForCity(assets);
     poisById = new Map(pois.map((poi) => [poi.id, poi]));
     poiByBuildingId = buildPoiBuildingMap(pois);
+    applyLandmarks(assets);
 
     sceneBundle.clearRoadNames();
     rebuildRoadNamesAsync(assets, pois.map((poi) => poi.titleZh));
@@ -1087,7 +1105,11 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
       ao: sceneBundle.getAOStats(),
       labels: labels.getStats(),
       roadNames: sceneBundle.getRoadNameStats(),
-      lod: { ...sceneBundle.getTerrainStats(), building: sceneBundle.getBuildingLodStats() },
+      lod: {
+        ...sceneBundle.getTerrainStats(),
+        building: sceneBundle.getBuildingLodStats(),
+        landmarks: sceneBundle.getLandmarkStats(),
+      },
       camera: {
         x: cameraState.x,
         y: cameraState.y,
@@ -1278,9 +1300,9 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
       closeAll();
       sceneBundle.resetView();
     },
-    setView(east: number, north: number, distance: number): void {
+    setView(east: number, north: number, distance: number, targetHeight?: number): void {
       closeAll();
-      sceneBundle.setView(east, north, distance);
+      sceneBundle.setView(east, north, distance, targetHeight);
     },
     pickAt(clientX: number, clientY: number): number | null {
       if (sceneBundle.isFlying()) return null;
@@ -1299,6 +1321,9 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
       labels.setVisible(visible);
       hud.update(getSnapshot());
       return labels.isVisible();
+    },
+    setRoadNamesVisible(visible: boolean): boolean {
+      return sceneBundle.setRoadNamesVisible(visible);
     },
     isLabelsVisible(): boolean {
       return labels.isVisible();
