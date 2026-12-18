@@ -1,4 +1,5 @@
 import type { AssetSummary, BuildingRecord } from '../assets/schema';
+import type { PrefetchState } from '../assets/assetPrefetch';
 import type { QualityProfile, QualityTier } from '../quality/quality';
 import type {
   AOStats,
@@ -68,6 +69,10 @@ export interface CitySnapshot {
   id: string;
   nameZh: string;
   lastSwitchMs: number | null;
+  /** 本次切城的资产来源：预取缓存 / 按需网络加载；启动时为 null */
+  switchSource: 'cache' | 'network' | null;
+  /** 展示模式下最近一次另一城空闲预取的状态 */
+  prefetch: PrefetchState | null;
   buildings: number;
   bytes: number;
   edgeMeters: number;

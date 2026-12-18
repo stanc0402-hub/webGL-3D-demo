@@ -1380,6 +1380,146 @@ test('M2 展示模式：两城进出、切城保持、云 / 标签 / 相机恢�
   expect(consoleErrors).toEqual([]);
 });
 
+test('M2 切城预取：缓存命中 ≤1.5s、预取失败降级按需加载并显示反馈', async ({ page }) => {
+  const consoleErrors: string[] = [];
+  page.on('console', (message) => {
+    if (message.type() === 'error') consoleErrors.push(message.text());
+  });
+  page.on('pageerror', (error) => consoleErrors.push(`pageerror: ${error.message}`));
+
+  // 1) 进入展示模式：首帧之后才空闲预取另一城，首屏仍是当前城资产
+  await page.goto('/?view=display&city=zhuzhou&quality=high');
+  await page.waitForFunction(() => window.__PERF_API__?.ready === true, undefined, {
+    timeout: 120_000,
+  });
+  await page.waitForFunction(
+    () => {
+      const prefetch = window.__PERF_API__!.getReport().city.prefetch;
+      return prefetch?.cityId === 'changsha' && prefetch.status === 'ready';
+    },
+    undefined,
+    { timeout: 60_000 },
+  );
+
+  const before = await page.evaluate(() => window.__PERF_API__!.getReport());
+  console.log('[smoke] 预取就绪', {
+    prefetch: before.city.prefetch,
+    firstInteractiveMs: before.firstInteractiveMs,
+    currentBytes: before.city.bytes,
+  });
+  expect(before.city.id).toBe('zhuzhou');
+  // 预取只发生在首帧之后，不占首屏预算
+  expect(before.city.prefetch?.requestedAtMs ?? 0).toBeGreaterThanOrEqual(
+    before.firstInteractiveMs ?? 0,
+  );
+  expect(before.city.prefetch?.bytes ?? 0).toBeGreaterThan(before.city.bytes);
+  expect(before.city.bytes).toBeLessThanOrEqual(1024 * 1024);
+
+  // 2) 缓存命中切城：核心切换 + 到画面可交互都要 <1.5s
+  const switched = await page.evaluate(async () => {
+    const startedAt = performance.now();
+    const reportedMs = await window.__PERF_API__!.setCity('changsha');
+    const report = window.__PERF_API__!.getReport();
+    return {
+      reportedMs,
+      wallMs: Math.round(performance.now() - startedAt),
+      source: report.city.switchSource,
+      cityId: report.city.id,
+    };
+  });
+  console.log('[smoke] 预取命中切城', switched);
+  expect(switched.source).toBe('cache');
+  expect(switched.cityId).toBe('changsha');
+  expect(switched.reportedMs).toBeLessThan(1_500);
+  expect(switched.wallMs).toBeLessThan(1_500);
+
+  // 画面可交互：新城市标签重建完成且帧继续推进
+  await page.waitForFunction(
+    () => {
+      const report = window.__PERF_API__!.getReport();
+      return report.city.id === 'changsha' && report.display.active;
+    },
+    undefined,
+    { timeout: 15_000 },
+  );
+  const framesBefore = await page.evaluate(() => window.__PERF_API__!.getReport().frames);
+  await page.waitForFunction(
+    (frames) => window.__PERF_API__!.getReport().frames > frames + 2,
+    framesBefore,
+    { timeout: 15_000 },
+  );
+  await page.waitForTimeout(400);
+  await page.screenshot({ path: resolve(OUT_DIR, 'm2-prefetch-cache-hit.png') });
+
+  // 切到长沙后，空闲时把株洲重新预取好，支撑来回切
+  await page.waitForFunction(
+    () => {
+      const prefetch = window.__PERF_API__!.getReport().city.prefetch;
+      return prefetch?.cityId === 'zhuzhou' && prefetch.status === 'ready';
+    },
+    undefined,
+    { timeout: 60_000 },
+  );
+  const switchedBack = await page.evaluate(async () => {
+    const startedAt = performance.now();
+    const reportedMs = await window.__PERF_API__!.setCity('zhuzhou');
+    return {
+      reportedMs,
+      wallMs: Math.round(performance.now() - startedAt),
+      source: window.__PERF_API__!.getReport().city.switchSource,
+    };
+  });
+  console.log('[smoke] 预取命中切回株洲', switchedBack);
+  expect(switchedBack.source).toBe('cache');
+  expect(switchedBack.reportedMs).toBeLessThan(1_500);
+  expect(switchedBack.wallMs).toBeLessThan(1_500);
+
+  // 3) 预取失败：只降级，不影响页面；切城回按需加载并给加载反馈
+  await page.route('**/assets/changsha/manifest.json', (route) =>
+    route.fulfill({ status: 200, contentType: 'application/json', body: 'not-json' }),
+  );
+  await page.goto('/?view=display&city=zhuzhou&quality=high');
+  await page.waitForFunction(() => window.__PERF_API__?.ready === true, undefined, {
+    timeout: 120_000,
+  });
+  await page.waitForFunction(
+    () => {
+      const prefetch = window.__PERF_API__!.getReport().city.prefetch;
+      return prefetch?.cityId === 'changsha' && prefetch.status === 'failed';
+    },
+    undefined,
+    { timeout: 60_000 },
+  );
+  const failed = await page.evaluate(() => window.__PERF_API__!.getReport());
+  console.log('[smoke] 预取失败', failed.city.prefetch);
+  expect(failed.city.id).toBe('zhuzhou');
+  expect(failed.city.prefetch?.error).toBeTruthy();
+
+  // 解除坏响应，改成延迟放行，让按需加载的反馈可观测
+  await page.unroute('**/assets/changsha/manifest.json');
+  await page.route('**/assets/changsha/**', async (route) => {
+    await new Promise((done) => setTimeout(done, 400));
+    await route.continue();
+  });
+  await page.selectOption('#display-city-select', 'changsha');
+  await expect(page.locator('#display-loading')).toBeVisible();
+  await page.screenshot({ path: resolve(OUT_DIR, 'm2-prefetch-loading.png') });
+  await page.waitForFunction(
+    () => window.__PERF_API__!.getReport().city.id === 'changsha',
+    undefined,
+    { timeout: 30_000 },
+  );
+  await expect(page.locator('#display-loading')).toBeHidden();
+  const degraded = await page.evaluate(() => window.__PERF_API__!.getReport());
+  console.log('[smoke] 降级按需加载', {
+    switchMs: degraded.city.lastSwitchMs,
+    source: degraded.city.switchSource,
+  });
+  expect(degraded.city.switchSource).toBe('network');
+  expect(degraded.display.active).toBe(true);
+  expect(consoleErrors).toEqual([]);
+});
+
 test('M3 展示模式推近：滚轮到 500m 特写 / 云与标签收敛 / 近档 LOD / 预算', async ({ page }) => {
   const consoleErrors: string[] = [];
   page.on('console', (message) => {

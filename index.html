@@ -36,6 +36,12 @@
 
         <button type="button" id="display-exit" class="display__exit">退出展示</button>
 
+        <!-- 切城加载反馈：预取缓存未命中 / 预取未完成时显示，避免点击后无响应 -->
+        <div id="display-loading" class="display__loading" hidden role="status" aria-live="polite">
+          <span class="display__loading-spinner" aria-hidden="true"></span>
+          <span id="display-loading-text" class="display__loading-text">正在准备另一城资产…</span>
+        </div>
+
         <div id="display-labels" class="display-labels" aria-hidden="true"></div>
       </div>
 
