@@ -793,7 +793,12 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
     const bridgeColor = new THREE.Color(displayActive ? DISPLAY.roadBridge : PALETTE.roadBridge);
     const waterColor = new THREE.Color(displayActive ? DISPLAY.waterLine : PALETTE.waterLine);
 
-    const push = (paths: readonly number[][], yOffset: number, color: THREE.Color): number => {
+    const push = (
+      paths: readonly number[][],
+      yOffset: number,
+      color: THREE.Color,
+      minY = Number.NEGATIVE_INFINITY,
+    ): number => {
       const start = colors.length / 4;
       for (const path of paths) {
         const points = toPoints(path);
@@ -807,8 +812,17 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
             DIORAMA.halfExtent,
           );
           if (!clipped) continue;
-          positions.push(clipped.ax, heightAt(clipped.ax, clipped.az) + yOffset, -clipped.az);
-          positions.push(clipped.bx, heightAt(clipped.bx, clipped.bz) + yOffset, -clipped.bz);
+          // 桥名线在江面上要高于水面，否则远档红线会被水面深度遮挡
+          positions.push(
+            clipped.ax,
+            Math.max(heightAt(clipped.ax, clipped.az) + yOffset, minY),
+            -clipped.az,
+          );
+          positions.push(
+            clipped.bx,
+            Math.max(heightAt(clipped.bx, clipped.bz) + yOffset, minY),
+            -clipped.bz,
+          );
           colors.push(
             color.r,
             color.g,
@@ -835,7 +849,7 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
     // 桥名线按同名道路分别记录区间，精模近档显示时逐桥淡出，避免红线与桥面重复
     for (const road of roadsData) {
       if (!isBridgeRoad(road) || !road.name) continue;
-      const start = push([road.path], 0.75, bridgeColor);
+      const start = push([road.path], 0.75, bridgeColor, WATER_LEVEL_M + 1.2);
       const count = colors.length / 4 - start;
       if (count <= 0) continue;
       const ranges = bridgeLineRanges.get(road.name) ?? [];
