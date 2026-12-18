@@ -1,0 +1,28 @@
+{
+  "comment": "道路等级 → 路面总宽（米）。构建期建筑/公园避让与展示模式道路带共用同一张表，避免数据与渲染口径不一致。",
+  "default": 9,
+  "widths": {
+    "motorway": 40,
+    "motorway_link": 14,
+    "trunk": 34,
+    "trunk_link": 14,
+    "primary": 26,
+    "primary_link": 12,
+    "secondary": 20,
+    "secondary_link": 10,
+    "tertiary": 16,
+    "tertiary_link": 9,
+    "residential": 9,
+    "living_street": 7,
+    "unclassified": 7,
+    "service": 5,
+    "pedestrian": 5,
+    "footway": 3,
+    "cycleway": 3,
+    "path": 3,
+    "steps": 2,
+    "track": 4,
+    "road": 9,
+    "construction": 6
+  }
+}

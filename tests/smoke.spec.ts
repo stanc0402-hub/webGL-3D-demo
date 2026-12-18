@@ -562,8 +562,8 @@ test('M2 坡地建筑贴合：footprint 合并 1 draw call、基座间隙 ≤0.2
 
   // 100 个 OSM 锚点 → 1 个合并 Mesh；三角形映射与贴合统计齐全
   expect(report.footprints.count).toBe(100);
-  expect(report.footprints.sourceVertices).toBe(663);
-  expect(report.footprints.bytes).toBe(6936);
+  expect(report.footprints.sourceVertices).toBe(648);
+  expect(report.footprints.bytes).toBe(6816);
   expect(report.footprints.meshVertices).toBeGreaterThan(report.footprints.sourceVertices);
   expect(report.footprints.triangles).toBeGreaterThan(0);
   expect(report.footprints.drawCalls).toBe(1);
@@ -1124,10 +1124,10 @@ test('M2 多城市：切到长沙再切回株洲，≤1s 且无残留', async ({
 
   expect(changsha.city.id).toBe('changsha');
   expect(changsha.city.nameZh).toBe('长沙');
-  expect(changsha.assets.buildingCount).toBe(5564);
+  expect(changsha.assets.buildingCount).toBe(5519);
   expect(changsha.assets.layers.parks).toBe(10);
   expect(changsha.assets.layers.roads).toBeGreaterThan(1000);
-  expect(changsha.footprints.count).toBe(5387);
+  expect(changsha.footprints.count).toBe(5342);
   expect(changsha.poi.total).toBe(14);
   expect(changsha.labels.visible).toBeGreaterThan(0);
   expect(changsha.labels.visible).toBeLessThanOrEqual(40);
@@ -1690,7 +1690,7 @@ test('M2 建筑 LOD：两城缩放切档、预算与过渡、展示模式远档'
   expect(initial.lod.building.rebuildBytes).toBeLessThanOrEqual(1.5 * 1024 * 1024);
   expect(initial.drawCalls).toBeLessThanOrEqual(30);
 
-  // 远档全览：OSM 全量 AABB（1000 三角形）明显少于近档 footprint（1789）
+  // 远档全览：OSM 全量 AABB（990 三角形）明显少于近档 footprint（1744）
   await page.evaluate(() => window.__PERF_API__!.setView(0, 0, 3000));
   await page.waitForFunction(
     () => window.__PERF_API__!.getReport().lod.building.activeFar >= 60,
@@ -1706,7 +1706,7 @@ test('M2 建筑 LOD：两城缩放切档、预算与过渡、展示模式远档'
   expect(farZh.lod.building.level).toMatch(/far|mixed/);
   expect(farZh.lod.building.farTriangles).toBeGreaterThan(0);
   expect(farZh.lod.building.farTriangles).toBeLessThan(farZh.footprints.triangles);
-  expect(farZh.footprints.triangles).toBe(1789);
+  expect(farZh.footprints.triangles).toBe(1744);
   expect(farZh.drawCalls).toBeLessThanOrEqual(30);
   await page.screenshot({ path: resolve(OUT_DIR, 'm0-lod-zhuzhou-far.png') });
 
@@ -1760,13 +1760,13 @@ test('M2 建筑 LOD：两城缩放切档、预算与过渡、展示模式远档'
   expect(sweep.maxSwitch).toBeLessThanOrEqual(33.3);
   expect(sweep.maxBytes).toBeLessThanOrEqual(1.5 * 1024 * 1024);
 
-  // 切长沙：远档 OSM 三角形显著低于近档（53870 vs 103895）
+  // 切长沙：远档 OSM 三角形显著低于近档（45710 vs 100697）
   const switchMs = await page.evaluate(() => window.__PERF_API__!.setCity('changsha'));
   expect(switchMs).toBeLessThanOrEqual(1000);
   await page.waitForFunction(
     () =>
       window.__PERF_API__!.getReport().city.id === 'changsha' &&
-      window.__PERF_API__!.getReport().footprints.count === 5387,
+      window.__PERF_API__!.getReport().footprints.count === 5342,
     undefined,
     { timeout: 60000 },
   );

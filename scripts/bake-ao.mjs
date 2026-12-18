@@ -415,7 +415,7 @@ function sha256(buffer) {
 }
 
 /** 写 ao.bin 并把 manifest 里的旧条目替换掉（totals 重新按 assets 求和） */
-function writeCityAO(cityDir, { dryRun = false } = {}) {
+export function writeCityAO(cityDir, { dryRun = false } = {}) {
   const manifestPath = join(cityDir, 'manifest.json');
   const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
   const records = parseBuildings(readFileSync(join(cityDir, 'buildings.bin')));
