@@ -38,6 +38,7 @@ import { createContactShadow, type ContactShadow } from './dioramaShadow';
 import {
   DISPLAY_VIEW,
   DISPLAY_ZOOM,
+  LANDMARK_FOCUS,
   displayBuildingNearRadius,
   displayCloudFade,
   displayDetail,
@@ -45,7 +46,13 @@ import {
   displayLabelFade,
   displayPose,
   displayTargetLift,
+  focusEase,
+  focusProgress,
+  landmarkFocusCamera,
+  landmarkFocusLimits,
+  lerpPose,
   type DisplayPoseInput,
+  type PoseSample,
 } from './displayCamera';
 import { createFacadeMaterials } from './facadeMaterial';
 import { FLY_DURATION_MS, flightError, flightProgress, flightSample, type FlightPlan } from './flight';
@@ -54,7 +61,10 @@ import {
   buildLandmarkGeometry,
   landmarkAlpha,
   landmarkDistance,
+  landmarkFocusTargetY,
+  landmarkIdAtVertex,
   type LandmarkDefinition,
+  type LandmarkKind,
   type LandmarkStats,
 } from './landmarks';
 import {
@@ -121,6 +131,28 @@ export interface CameraState {
   raisedFromTerrain: boolean;
 }
 
+/** 地标聚焦阶段：idle → focusing → focused → returning → idle */
+export type LandmarkFocusPhase = 'idle' | 'focusing' | 'focused' | 'returning';
+
+/** 地标聚焦状态（HUD / 冒烟 / 胶囊按钮读取） */
+export interface LandmarkFocusState {
+  phase: LandmarkFocusPhase;
+  /** 当前聚焦地标 id（idle 时为 null） */
+  id: string | null;
+  titleZh: string | null;
+  /** 动画进度 0–1；focused 恒为 1，idle 为 0 */
+  progress: number;
+  /** 当前相机到目标的距离，米 */
+  distance: number;
+}
+
+/** 3D 地标拾取结果 */
+export interface LandmarkPick {
+  id: string;
+  titleZh: string;
+  kind: LandmarkKind;
+}
+
 /** 展示模式场景状态（HUD 隐藏时给脚本 / 冒烟读取） */
 export interface DisplaySceneState {
   active: boolean;
@@ -142,6 +174,10 @@ export interface DisplaySceneState {
   shadows: boolean;
   /** 展示模式道路带三角形数（描边 + 核心合并 1 个 draw call） */
   roadTriangles: number;
+  /** 地标聚焦状态（点击塔 / 桥后推近到 600m） */
+  focus: LandmarkFocusState;
+  /** 当前悬停的地标 id（仅展示模式） */
+  hover: string | null;
 }
 
 export interface ScreenPoint {
@@ -390,6 +426,20 @@ export interface SceneBundle {
   /** 展示模式沿当前视线推拉到指定距离（QA / 录屏用），返回夹紧后的距离 */
   setDisplayDistance(distance: number): number;
   getDisplayState(): DisplaySceneState;
+  /** 屏幕坐标拾取地标（复用现有 landmark mesh + faceIndex → 地标映射） */
+  pickLandmark(clientX: number, clientY: number): LandmarkPick | null;
+  /** 悬停地标：顶点色轻微提亮 / 还原，不新增 draw call 或材质 */
+  setLandmarkHover(id: string | null): void;
+  /** 聚焦地标：700ms 推到 600m 机位；返回是否开始动画 */
+  focusLandmark(id: string): boolean;
+  /** 退回进入聚焦前的全景机位与距离；返回是否开始动画 */
+  returnFromLandmarkFocus(): boolean;
+  cancelLandmarkFocus(): void;
+  getLandmarkFocus(): LandmarkFocusState;
+  /** 聚焦 / 返回动画是否进行中（动画期间不处理悬停） */
+  isLandmarkFocusAnimating(): boolean;
+  /** 地标在屏幕上的可点击点（取包围盒中心），供冒烟 / QA 定位 */
+  getLandmarkScreenPoint(id: string): ScreenPoint | null;
   getCameraState(): CameraState;
   /** 世界坐标投影到屏幕像素（标签层用） */
   projectToScreen(east: number, north: number, height?: number): ScreenPoint;
@@ -1235,15 +1285,44 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
     mesh: THREE.Mesh;
     material: THREE.MeshStandardMaterial;
     definitions: readonly LandmarkDefinition[];
-    ranges: Map<string, { start: number; count: number }>;
+    ranges: Map<string, { start: number; count: number; indexStart: number; indexCount: number }>;
+    /** 与 ranges 同序的数组副本，供 faceIndex → 地标反查 */
+    rangeList: readonly {
+      id: string;
+      start: number;
+      count: number;
+      indexStart: number;
+      indexCount: number;
+    }[];
     /** 已写入的逐地标 alpha，避免每帧重复上传 */
     applied: Map<string, number>;
+    /** 每个地标原始顶点色（rgb），悬停提亮后按它还原 */
+    baseRgb: Map<string, Float32Array>;
+    /** 每个地标的世界包围球，悬停 / 点击时先做粗筛 */
+    bounds: Map<string, { x: number; y: number; z: number; radius: number }>;
     /** 合并几何三角形数（1 次 draw call） */
     triangles: number;
   }
 
   let landmarkLayer: LandmarkLayerState | null = null;
   let landmarkStats: LandmarkStats = { ...EMPTY_LANDMARK_STATS };
+  /** 当前悬停地标（仅展示模式） */
+  let hoveredLandmarkId: string | null = null;
+  /** 地标聚焦运行时：from → to 的 700ms 机位插值 */
+  interface LandmarkFocusRuntime {
+    phase: 'focusing' | 'focused' | 'returning';
+    id: string;
+    titleZh: string;
+    from: PoseSample;
+    to: PoseSample;
+    startedAt: number;
+    durationMs: number;
+    /** 进入聚焦前的全景机位与缩放区间，返回时原样恢复 */
+    panorama: { pose: PoseSample; minDistance: number; maxDistance: number };
+  }
+  let landmarkFocus: LandmarkFocusRuntime | null = null;
+  /** 悬停提亮倍数（线性空间，幅度克制，避免破坏展示配色） */
+  const LANDMARK_HOVER_BOOST = 1.22;
   /** 近档时被精模替换的占位建筑记录下标（关档 / 远离时恢复） */
   const hiddenPlaceholders = new Set<number>();
 
@@ -1309,6 +1388,8 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
       landmarkLayer.material.dispose();
       landmarkLayer = null;
     }
+    hoveredLandmarkId = null;
+    landmarkFocus = null;
     hiddenPlaceholders.clear();
     landmarkStats = { ...EMPTY_LANDMARK_STATS };
   }
@@ -1318,6 +1399,9 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
    * 顶点色带 A 通道，逐地标 alpha 由 updateLandmarkLod 写入。
    */
   function setLandmarks(definitions: readonly LandmarkDefinition[]): void {
+    // 切城 / 重建时先清掉聚焦与悬停，避免相机停在旧地标上
+    if (landmarkFocus) cancelLandmarkFocus();
+    setLandmarkHover(null);
     disposeLandmarks();
     if (definitions.length === 0) return;
 
@@ -1346,18 +1430,68 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
     mesh.visible = false;
     scene.add(mesh);
 
-    const ranges = new Map<string, { start: number; count: number }>();
+    const colorAttribute = built.geometry.getAttribute('color') as THREE.BufferAttribute;
+    const colorArray = colorAttribute.array as Float32Array;
+    const positionAttribute = built.geometry.getAttribute('position') as THREE.BufferAttribute;
+
+    const ranges = new Map<
+      string,
+      { start: number; count: number; indexStart: number; indexCount: number }
+    >();
     const applied = new Map<string, number>();
+    const baseRgb = new Map<string, Float32Array>();
+    const bounds = new Map<string, { x: number; y: number; z: number; radius: number }>();
+
     for (const range of built.ranges) {
-      ranges.set(range.id, { start: range.start, count: range.count });
+      ranges.set(range.id, {
+        start: range.start,
+        count: range.count,
+        indexStart: range.indexStart,
+        indexCount: range.indexCount,
+      });
       applied.set(range.id, 0);
+
+      // 原始顶点色副本：悬停提亮后可无损还原
+      const base = new Float32Array(range.count * 3);
+      let minX = Number.POSITIVE_INFINITY;
+      let minY = Number.POSITIVE_INFINITY;
+      let minZ = Number.POSITIVE_INFINITY;
+      let maxX = Number.NEGATIVE_INFINITY;
+      let maxY = Number.NEGATIVE_INFINITY;
+      let maxZ = Number.NEGATIVE_INFINITY;
+      for (let i = 0; i < range.count; i += 1) {
+        const vertex = range.start + i;
+        base[i * 3] = colorArray[vertex * 4];
+        base[i * 3 + 1] = colorArray[vertex * 4 + 1];
+        base[i * 3 + 2] = colorArray[vertex * 4 + 2];
+        const x = positionAttribute.getX(vertex);
+        const y = positionAttribute.getY(vertex);
+        const z = positionAttribute.getZ(vertex);
+        if (x < minX) minX = x;
+        if (y < minY) minY = y;
+        if (z < minZ) minZ = z;
+        if (x > maxX) maxX = x;
+        if (y > maxY) maxY = y;
+        if (z > maxZ) maxZ = z;
+      }
+      baseRgb.set(range.id, base);
+      bounds.set(range.id, {
+        x: (minX + maxX) / 2,
+        y: (minY + maxY) / 2,
+        z: (minZ + maxZ) / 2,
+        radius: Math.hypot(maxX - minX, maxY - minY, maxZ - minZ) / 2,
+      });
     }
+
     landmarkLayer = {
       mesh,
       material,
       definitions,
       ranges,
+      rangeList: built.ranges,
       applied,
+      baseRgb,
+      bounds,
       triangles: built.triangles,
     };
     updateLandmarkLod();
@@ -2130,6 +2264,268 @@ ${FACADE_AO_GLSL}`,
     return result;
   }
 
+  /* ----------------------- 地标拾取 / 悬停 / 聚焦 ----------------------- */
+
+  const landmarkPickSphere = new THREE.Sphere();
+  const LANDMARK_PICK_MIN_ALPHA = 0.35;
+
+  function currentPose(): PoseSample {
+    return {
+      x: camera.position.x,
+      y: camera.position.y,
+      z: camera.position.z,
+      targetX: controls.target.x,
+      targetY: controls.target.y,
+      targetZ: controls.target.z,
+    };
+  }
+
+  function writePose(pose: PoseSample): void {
+    camera.position.set(pose.x, pose.y, pose.z);
+    controls.target.set(pose.targetX, pose.targetY, pose.targetZ);
+  }
+
+  function isLandmarkFocusAnimating(): boolean {
+    return landmarkFocus !== null && landmarkFocus.phase !== 'focused';
+  }
+
+  function getLandmarkFocus(): LandmarkFocusState {
+    const distance = camera.position.distanceTo(controls.target);
+    const runtime = landmarkFocus;
+    if (!runtime) {
+      return { phase: 'idle', id: null, titleZh: null, progress: 0, distance };
+    }
+    const progress =
+      runtime.phase === 'focused'
+        ? 1
+        : focusProgress(runtime.startedAt, performance.now(), runtime.durationMs);
+    return {
+      phase: runtime.phase,
+      id: runtime.id,
+      titleZh: runtime.titleZh,
+      progress,
+      distance,
+    };
+  }
+
+  /** 只改该地标区间的顶点色 rgb，不新增 draw call / 材质；alpha 通道留给 LOD */
+  function applyLandmarkHighlight(id: string, boosted: boolean): void {
+    const layer = landmarkLayer;
+    const range = layer?.ranges.get(id);
+    const base = layer?.baseRgb.get(id);
+    if (!layer || !range || !base) return;
+
+    const attribute = layer.mesh.geometry.getAttribute('color') as THREE.BufferAttribute;
+    const colors = attribute.array as Float32Array;
+    const boost = boosted ? LANDMARK_HOVER_BOOST : 1;
+    for (let i = 0; i < range.count; i += 1) {
+      const target = i * 4;
+      const source = i * 3;
+      colors[target] = Math.min(1, base[source] * boost);
+      colors[target + 1] = Math.min(1, base[source + 1] * boost);
+      colors[target + 2] = Math.min(1, base[source + 2] * boost);
+    }
+    attribute.addUpdateRange(range.start * 4, range.count * 4);
+    attribute.needsUpdate = true;
+  }
+
+  function setLandmarkHover(id: string | null): void {
+    const next = id !== null && landmarkLayer?.ranges.has(id) ? id : null;
+    if (next === hoveredLandmarkId) return;
+    if (hoveredLandmarkId) applyLandmarkHighlight(hoveredLandmarkId, false);
+    hoveredLandmarkId = next;
+    if (next) applyLandmarkHighlight(next, true);
+  }
+
+  /** 该地标当前是否足够可见（LOD alpha 低时不参与拾取，避免点中幽灵几何） */
+  function landmarkPickableAlpha(id: string): number {
+    const item = landmarkStats.items.find((entry) => entry.id === id);
+    return item?.alpha ?? 0;
+  }
+
+  /**
+   * 地标拾取：射线 → 地标包围球粗筛 → 把 drawRange 收到该地标的索引区间再求交。
+   * 直接复用现有 landmark mesh，不新建拾取代理；faceIndex 换回顶点后按 ranges 反查。
+   */
+  function pickLandmark(clientX: number, clientY: number): LandmarkPick | null {
+    if (!displayActive) return null;
+    const layer = landmarkLayer;
+    if (!layer || !layer.mesh.visible) return null;
+    const geometry = layer.mesh.geometry;
+    const index = geometry.getIndex();
+    if (!index) return null;
+
+    const rect = canvas.getBoundingClientRect();
+    const ndc = screenToNdc(clientX, clientY, {
+      left: rect.left,
+      top: rect.top,
+      width: rect.width,
+      height: rect.height,
+    });
+    pickRaycaster.setFromCamera(pickNdc.set(ndc.x, ndc.y), camera);
+    const ray = pickRaycaster.ray;
+
+    const candidates: { definition: LandmarkDefinition; distance: number }[] = [];
+    for (const definition of layer.definitions) {
+      if (landmarkPickableAlpha(definition.id) < LANDMARK_PICK_MIN_ALPHA) continue;
+      const bound = layer.bounds.get(definition.id);
+      if (!bound) continue;
+      landmarkPickSphere.center.set(bound.x, bound.y, bound.z);
+      landmarkPickSphere.radius = bound.radius + 2;
+      if (!ray.intersectsSphere(landmarkPickSphere)) continue;
+      candidates.push({
+        definition,
+        distance: camera.position.distanceTo(landmarkPickSphere.center),
+      });
+    }
+    if (candidates.length === 0) return null;
+    candidates.sort((a, b) => a.distance - b.distance);
+
+    const fullStart = geometry.drawRange.start;
+    const fullCount = geometry.drawRange.count;
+    let result: LandmarkPick | null = null;
+    try {
+      for (const candidate of candidates) {
+        const range = layer.ranges.get(candidate.definition.id);
+        if (!range) continue;
+        geometry.setDrawRange(range.indexStart, range.indexCount);
+        const hits = pickRaycaster.intersectObject(layer.mesh, false);
+        for (const hit of hits) {
+          const vertex =
+            hit.faceIndex === undefined || hit.faceIndex === null
+              ? undefined
+              : index.getX(hit.faceIndex * 3);
+          const id =
+            vertex === undefined ? null : landmarkIdAtVertex(layer.rangeList, vertex);
+          if (id === null) continue;
+          const definition = layer.definitions.find((item) => item.id === id);
+          if (!definition) continue;
+          result = { id: definition.id, titleZh: definition.titleZh, kind: definition.kind };
+          break;
+        }
+        if (result) break;
+      }
+    } finally {
+      geometry.setDrawRange(fullStart, fullCount);
+    }
+    return result;
+  }
+
+  /** 地标包围盒中心的屏幕位置（冒烟 / QA 定位点击点） */
+  function getLandmarkScreenPoint(id: string): ScreenPoint | null {
+    const bound = landmarkLayer?.bounds.get(id);
+    if (!bound) return null;
+    projectionVector.set(bound.x, bound.y, bound.z).project(camera);
+    return {
+      x: (projectionVector.x * 0.5 + 0.5) * viewport.width,
+      y: (-projectionVector.y * 0.5 + 0.5) * viewport.height,
+      visible: projectionVector.z > -1 && projectionVector.z < 1,
+    };
+  }
+
+  function focusLandmark(id: string): boolean {
+    if (!displayActive || !landmarkLayer) return false;
+    const definition = landmarkLayer.definitions.find((item) => item.id === id);
+    if (!definition) return false;
+
+    // 首次聚焦时保存全景机位；已聚焦时换目标仍以最初的全景为返回点
+    const panorama = landmarkFocus?.panorama ?? {
+      pose: currentPose(),
+      minDistance: controls.minDistance,
+      maxDistance: controls.maxDistance,
+    };
+    const groundY = heightAt(definition.east, -definition.north);
+    const target = {
+      x: definition.east,
+      y: landmarkFocusTargetY(definition, groundY),
+      z: -definition.north,
+    };
+    const offset = camera.position.clone().sub(controls.target);
+    const focusCamera = landmarkFocusCamera(target, offset).camera;
+
+    cancelFlight();
+    focusPoint = null;
+    landmarkFocus = {
+      phase: 'focusing',
+      id: definition.id,
+      titleZh: definition.titleZh,
+      from: currentPose(),
+      to: {
+        x: focusCamera.x,
+        y: focusCamera.y,
+        z: focusCamera.z,
+        targetX: target.x,
+        targetY: target.y,
+        targetZ: target.z,
+      },
+      startedAt: performance.now(),
+      durationMs: LANDMARK_FOCUS.durationMs,
+      panorama,
+    };
+    // 动画期间锁住轨道控制，结束后自动恢复；不阻塞渲染与其它 UI
+    controls.enabled = false;
+    clearOrbitDamping();
+    setLandmarkHover(null);
+    return true;
+  }
+
+  function returnFromLandmarkFocus(): boolean {
+    const runtime = landmarkFocus;
+    if (!runtime) return false;
+    landmarkFocus = {
+      ...runtime,
+      phase: 'returning',
+      from: currentPose(),
+      to: runtime.panorama.pose,
+      startedAt: performance.now(),
+      durationMs: LANDMARK_FOCUS.durationMs,
+    };
+    controls.enabled = false;
+    clearOrbitDamping();
+    setLandmarkHover(null);
+    return true;
+  }
+
+  function cancelLandmarkFocus(): void {
+    setLandmarkHover(null);
+    const runtime = landmarkFocus;
+    if (!runtime) return;
+    landmarkFocus = null;
+    controls.enabled = true;
+    if (displayActive) {
+      controls.minDistance = runtime.panorama.minDistance;
+      controls.maxDistance = runtime.panorama.maxDistance;
+    }
+  }
+
+  /** 每帧推进聚焦 / 返回动画；到点后恢复自由旋转与对应缩放区间 */
+  function stepLandmarkFocus(now: number): void {
+    const runtime = landmarkFocus;
+    if (!runtime || runtime.phase === 'focused') return;
+
+    const raw = focusProgress(runtime.startedAt, now, runtime.durationMs);
+    writePose(lerpPose(runtime.from, runtime.to, focusEase(raw)));
+    if (raw < 1) return;
+
+    if (runtime.phase === 'focusing') {
+      runtime.phase = 'focused';
+      runtime.from = runtime.to;
+      const limits = landmarkFocusLimits();
+      controls.minDistance = limits.minDistance;
+      controls.maxDistance = limits.maxDistance;
+      controls.enabled = true;
+      clearOrbitDamping();
+      return;
+    }
+
+    // returning：先回到全景机位，再还原进入聚焦前的缩放区间
+    controls.minDistance = runtime.panorama.minDistance;
+    controls.maxDistance = runtime.panorama.maxDistance;
+    controls.enabled = true;
+    landmarkFocus = null;
+    clearOrbitDamping();
+  }
+
   function applyInstanceLimit(): void {
     if (!currentProfile) return;
     const total = buildingGroups.reduce((sum, group) => sum + group.total, 0);
@@ -2341,6 +2737,7 @@ ${FACADE_AO_GLSL}`,
   function resetView(): void {
     cancelFlight();
     focusPoint = null;
+    cancelLandmarkFocus();
     if (displayActive) {
       applyDisplayPose();
       return;
@@ -2358,6 +2755,7 @@ ${FACADE_AO_GLSL}`,
     targetHeight?: number,
   ): void {
     cancelFlight();
+    cancelLandmarkFocus();
     focusPoint = null;
     const targetY =
       targetHeight !== undefined && Number.isFinite(targetHeight)
@@ -2419,7 +2817,8 @@ ${FACADE_AO_GLSL}`,
     if (!displayActive) return;
     const distance = camera.position.distanceTo(controls.target);
     displayDistance = distance;
-    syncDisplayTarget(distance);
+    // 聚焦时目标点由地标决定，不能再按缩放相位抬升 / 平移
+    if (!landmarkFocus) syncDisplayTarget(distance);
     const detail = displayDetail(distance);
     displayDetailValue = detail;
 
@@ -2506,6 +2905,8 @@ ${FACADE_AO_GLSL}`,
    */
   function setDisplayDistance(distance: number): number {
     if (!displayActive) return camera.position.distanceTo(controls.target);
+    // QA / 基准的「全景 ↔ 近景」推拉以沙盘中心为目标，先退出地标聚焦
+    cancelLandmarkFocus();
     const limits = displayDistanceLimits(displayBase?.distance ?? displayDistance);
     const target = Number.isFinite(distance) ? distance : displayDistance;
     const clamped = Math.min(limits.max, Math.max(limits.min, target));
@@ -2541,6 +2942,8 @@ ${FACADE_AO_GLSL}`,
 
   function setDisplayMode(active: boolean): DisplaySceneState {
     if (active === displayActive) return getDisplayState();
+    // 进出展示模式都先清掉地标聚焦 / 悬停，退出时不残留动画与缩放区间
+    cancelLandmarkFocus();
     if (active) {
       displaySaved = {
         position: camera.position.clone(),
@@ -2630,6 +3033,8 @@ ${FACADE_AO_GLSL}`,
       windows: displayWindowsOn,
       shadows: sun.castShadow,
       roadTriangles: displayRoadTriangles,
+      focus: getLandmarkFocus(),
+      hover: hoveredLandmarkId,
     };
   }
 
@@ -2692,8 +3097,9 @@ ${FACADE_AO_GLSL}`,
 
     camera.aspect = width / height;
     camera.updateProjectionMatrix();
-    // 画幅变化后重新计算展示机位距离，保证整块沙盘仍在画面内
-    if (displayActive) applyDisplayPose();
+    // 画幅变化后重新计算展示机位距离，保证整块沙盘仍在画面内；
+    // 地标聚焦期间保持当前机位，避免 resize 把镜头拉回全景
+    if (displayActive && !landmarkFocus) applyDisplayPose();
   }
 
   /* ----------------------- 阴影 texel snapping ----------------------- */
@@ -2754,12 +3160,18 @@ ${FACADE_AO_GLSL}`,
       controls.update();
       stepFocus();
     }
-    if (displayActive) updateDisplayZoom();
+    if (displayActive) {
+      // 聚焦 / 返回动画在渲染前推进，相机与目标同时插值，帧率无关且不阻塞
+      stepLandmarkFocus(performance.now());
+      updateDisplayZoom();
+    }
+    // 动画跨越的机位距离区间很大（全景 12km ↔ 聚焦 600m），期间不按缩放区间夹紧
+    const animatingLandmarkFocus = isLandmarkFocusAnimating();
     lastClamp = displayActive
       ? applyCameraConstraints(camera.position, controls.target, heightAt, {
           skipHorizontal: true,
-          minDistance: controls.minDistance,
-          maxDistance: controls.maxDistance,
+          minDistance: animatingLandmarkFocus ? 0 : controls.minDistance,
+          maxDistance: animatingLandmarkFocus ? Number.POSITIVE_INFINITY : controls.maxDistance,
           clearance: 40,
         })
       : applyCameraConstraints(camera.position, controls.target, heightAt);
@@ -2905,6 +3317,14 @@ ${FACADE_AO_GLSL}`,
     setDisplayMode,
     setDisplayDistance,
     getDisplayState,
+    pickLandmark,
+    setLandmarkHover,
+    focusLandmark,
+    returnFromLandmarkFocus,
+    cancelLandmarkFocus,
+    getLandmarkFocus,
+    isLandmarkFocusAnimating,
+    getLandmarkScreenPoint,
     getCameraState,
     projectToScreen,
     resize,

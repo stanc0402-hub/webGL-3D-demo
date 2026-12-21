@@ -51,12 +51,22 @@ import {
   type QualityProfile,
   type QualityTier,
 } from './quality/quality';
-import { createScene, type SceneBundle } from './scene/createScene';
-import { buildLandmarkDefinitions } from './scene/landmarks';
+import { createScene, type LandmarkFocusState, type SceneBundle } from './scene/createScene';
+import {
+  buildLandmarkDefinitions,
+  landmarkFocusTargetY,
+  resolveLandmarkForLabel,
+  type LandmarkDefinition,
+  type LandmarkKind,
+} from './scene/landmarks';
 import { displayDetail, displayLabelFade } from './scene/displayCamera';
 import { createBenchPanel, type BenchPanel } from './ui/benchPanel';
 import { createDetailCard } from './ui/detailCard';
-import { buildDisplayLabels, DisplayLabelLayer } from './ui/displayLabels';
+import {
+  buildDisplayLabels,
+  DisplayLabelLayer,
+  type DisplayLabelSpec,
+} from './ui/displayLabels';
 import { displayTitle, parseDisplayView, withDisplayView } from './ui/displayMode';
 import { createHud, type Hud } from './ui/hud';
 import { buildLabelSpecs, LABEL_CAP, LabelLayer, type LabelSpec } from './ui/labels';
@@ -218,8 +228,10 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
   let poiByBuildingId = buildPoiBuildingMap(pois);
 
   /** 近档地标精模：位置 / 朝向 / 桥型全部由当前城的道路、POI 与建筑记录派生 */
+  let landmarkDefinitions: LandmarkDefinition[] = [];
+
   function applyLandmarks(assets: LoadedAssets): void {
-    const definitions = buildLandmarkDefinitions({
+    landmarkDefinitions = buildLandmarkDefinitions({
       cityId: assets.cityId,
       roads: assets.roads.items,
       buildings: assets.buildings.records,
@@ -228,7 +240,7 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
       heightAt: (x, z) => sceneBundle.heightAt(x, z),
       landmarkBuildingId: sceneBundle.getLandmarkBuildingId(),
     });
-    sceneBundle.setLandmarks(definitions);
+    sceneBundle.setLandmarks(landmarkDefinitions);
   }
 
   applyLandmarks(loaded);
@@ -277,6 +289,10 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
   const displayLabels = new DisplayLabelLayer({
     root: displayLabelRoot,
     projector: (east, north) => sceneBundle.projectToScreen(east, north),
+    // 只有能对应到五处地标的标签可点击（神农城标签也能点中神农塔）
+    isSelectable: (spec) =>
+      resolveLandmarkForLabel(landmarkDefinitions, { name: spec.name }) !== null,
+    onSelect: (spec) => focusLandmarkFromLabel(spec),
   });
   displayLabels.setVisible(false);
   displayLabels.setSpecs(buildDisplayLabels(pois, loaded.water));
@@ -406,6 +422,7 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
       await applyCityAssets(assets);
       sceneBundle.applyQuality(quality.profile);
       sceneBundle.resetView();
+      clearDisplayFocusChrome();
       // 三档着色器已在冷启动预热过，切城只需换几何/纹理，不再重复预热（真机 <1s 的关键）
 
       lastCitySwitchMs = Math.round(performance.now() - startedAt);
@@ -936,6 +953,8 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
   const displayTitleEn = document.querySelector<HTMLElement>('#display-title-en');
   const displayCitySelect = document.querySelector<HTMLSelectElement>('#display-city-select');
   const displayExitButton = document.querySelector<HTMLButtonElement>('#display-exit');
+  const displayFocusButton = document.querySelector<HTMLButtonElement>('#display-focus');
+  const displayFocusName = document.querySelector<HTMLElement>('#display-focus-name');
 
   if (displayCitySelect) {
     displayCitySelect.textContent = '';
@@ -960,6 +979,45 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
     if (displayCitySelect) displayCitySelect.value = cityId;
   }
 
+  /** 右上角聚焦胶囊：只在聚焦 / 动画期间出现，文案「地标名 · 返回全景」 */
+  let focusCapsuleKey = '';
+  function syncDisplayFocusCapsule(): void {
+    const focus = sceneBundle.getLandmarkFocus();
+    const key =
+      displayActive && focus.phase !== 'idle'
+        ? `${focus.phase}:${focus.id ?? ''}:${focus.titleZh ?? ''}`
+        : '';
+    if (key === focusCapsuleKey) return;
+    focusCapsuleKey = key;
+    if (!key) {
+      displayFocusButton?.setAttribute('hidden', '');
+      return;
+    }
+    if (displayFocusName && focus.titleZh) displayFocusName.textContent = focus.titleZh;
+    displayFocusButton?.setAttribute(
+      'aria-label',
+      `${focus.titleZh ?? '地标'} · 返回全景`,
+    );
+    displayFocusButton?.removeAttribute('hidden');
+  }
+
+  /** 点击地标标签 = 点中地标本体：聚焦到对应地标 */
+  function focusLandmarkFromLabel(spec: DisplayLabelSpec): void {
+    if (!displayActive) return;
+    const definition = resolveLandmarkForLabel(landmarkDefinitions, { name: spec.name });
+    if (!definition) return;
+    sceneBundle.focusLandmark(definition.id);
+    syncDisplayFocusCapsule();
+  }
+
+  /** 退出展示 / 切城时清掉悬停光标与聚焦胶囊，避免残留 */
+  function clearDisplayFocusChrome(): void {
+    sceneBundle.setLandmarkHover(null);
+    canvas.style.cursor = '';
+    focusCapsuleKey = '';
+    displayFocusButton?.setAttribute('hidden', '');
+  }
+
   /**
    * 进入 / 退出展示模式。
    * - 进入：藏标准 HUD 与 DOM 标签，切展示机位 / 配色 / 云，写 URL `?view=display`；
@@ -979,6 +1037,7 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
       labels.setVisible(false);
       cityAtDisplayEntry = cityId;
       sceneBundle.setDisplayMode(true);
+      clearDisplayFocusChrome();
       displayLabels.setVisible(true);
       refreshDisplayChrome();
       displayRoot?.removeAttribute('hidden');
@@ -987,6 +1046,7 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
       scheduleCityPrefetch();
     } else {
       sceneBundle.setDisplayMode(false);
+      clearDisplayFocusChrome();
       displayLabels.setVisible(false);
       labels.setVisible(standardLabelsVisible);
       displayRoot?.setAttribute('hidden', '');
@@ -1006,6 +1066,13 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
   }
 
   displayExitButton?.addEventListener('click', () => setDisplayMode(false));
+
+  const handleFocusCapsuleClick = (): void => {
+    sceneBundle.returnFromLandmarkFocus();
+    syncDisplayFocusCapsule();
+  };
+  displayFocusButton?.addEventListener('click', handleFocusCapsuleClick);
+
   displayCitySelect?.addEventListener('change', () => {
     const next = displayCitySelect.value;
     if (!next || next === cityId) return;
@@ -1044,7 +1111,7 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
   const resizeObserver = new ResizeObserver(() => sceneBundle.resize());
   resizeObserver.observe(canvas);
 
-  // 点击空白（非拖拽）清除选中；点中建筑开对应卡
+  // 点击空白（非拖拽）清除选中；点中建筑开对应卡；展示模式点中地标则聚焦
   let pointerStart: { x: number; y: number } | null = null;
   const onPointerDown = (event: PointerEvent): void => {
     pointerStart = { x: event.clientX, y: event.clientY };
@@ -1053,9 +1120,17 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
     const start = pointerStart;
     pointerStart = null;
     if (!start) return;
-    // 展示模式下画布不响应拾取，避免误开详情卡破坏画面
-    if (displayActive) return;
     if (Math.hypot(event.clientX - start.x, event.clientY - start.y) > 6) return;
+
+    // 展示模式：只拾取地标，点空白不聚焦、也不误开详情卡
+    if (displayActive) {
+      const landmark = sceneBundle.pickLandmark(event.clientX, event.clientY);
+      if (!landmark) return;
+      sceneBundle.focusLandmark(landmark.id);
+      syncDisplayFocusCapsule();
+      return;
+    }
+
     // 飞行中拾取暂停：点击直接忽略，不误清当前卡片
     if (sceneBundle.isFlying()) return;
 
@@ -1066,9 +1141,52 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
     }
     selectBuilding(buildingId);
   };
+
+  // 悬停地标：光标变手型 + 顶点色轻微提亮；按帧合并，拖拽期间不拾取
+  let hoverFrame = 0;
+  let hoverPoint: { x: number; y: number } | null = null;
+  const clearLandmarkHover = (): void => {
+    if (hoverFrame !== 0) {
+      cancelAnimationFrame(hoverFrame);
+      hoverFrame = 0;
+    }
+    hoverPoint = null;
+    sceneBundle.setLandmarkHover(null);
+    canvas.style.cursor = '';
+  };
+  const onPointerMove = (event: PointerEvent): void => {
+    if (!displayActive) return;
+    if (event.buttons !== 0) {
+      clearLandmarkHover();
+      return;
+    }
+    hoverPoint = { x: event.clientX, y: event.clientY };
+    if (hoverFrame !== 0) return;
+    hoverFrame = requestAnimationFrame(() => {
+      hoverFrame = 0;
+      const point = hoverPoint;
+      if (!point || !displayActive) return;
+      if (sceneBundle.isLandmarkFocusAnimating()) {
+        sceneBundle.setLandmarkHover(null);
+        canvas.style.cursor = '';
+        return;
+      }
+      const landmark = sceneBundle.pickLandmark(point.x, point.y);
+      sceneBundle.setLandmarkHover(landmark?.id ?? null);
+      canvas.style.cursor = landmark ? 'pointer' : '';
+    });
+  };
+  const onPointerLeave = (): void => clearLandmarkHover();
+
   const onKeyDown = (event: KeyboardEvent): void => {
     if (event.key !== 'Escape') return;
     if (displayActive) {
+      // 聚焦中按 ESC 先回全景，仍在展示模式；未聚焦才退出展示
+      if (sceneBundle.getLandmarkFocus().phase !== 'idle') {
+        sceneBundle.returnFromLandmarkFocus();
+        syncDisplayFocusCapsule();
+        return;
+      }
       setDisplayMode(false);
       return;
     }
@@ -1077,6 +1195,8 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
 
   canvas.addEventListener('pointerdown', onPointerDown);
   canvas.addEventListener('pointerup', onPointerUp);
+  canvas.addEventListener('pointermove', onPointerMove);
+  canvas.addEventListener('pointerleave', onPointerLeave);
   window.addEventListener('keydown', onKeyDown);
 
   function getSnapshot(): PerfSnapshot {
@@ -1237,6 +1357,8 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
           width: cameraState.width,
           height: cameraState.height,
         });
+        // 聚焦动画在场景内推进，这里同步右上角胶囊（只在状态变化时写 DOM）
+        syncDisplayFocusCapsule();
       }
     }
 
@@ -1398,6 +1520,49 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
         north: spec.north,
       }));
     },
+    /** 地标清单（含聚焦目标高度），供冒烟 / QA 定位与断言 */
+    getLandmarks(): {
+      id: string;
+      titleZh: string;
+      kind: LandmarkKind;
+      east: number;
+      north: number;
+      targetY: number;
+    }[] {
+      return landmarkDefinitions.map((definition) => ({
+        id: definition.id,
+        titleZh: definition.titleZh,
+        kind: definition.kind,
+        east: definition.east,
+        north: definition.north,
+        targetY: landmarkFocusTargetY(
+          definition,
+          sceneBundle.heightAt(definition.east, -definition.north),
+        ),
+      }));
+    },
+    getLandmarkScreenPoint(id: string) {
+      return sceneBundle.getLandmarkScreenPoint(id);
+    },
+    pickLandmarkAt(clientX: number, clientY: number): string | null {
+      return sceneBundle.pickLandmark(clientX, clientY)?.id ?? null;
+    },
+    setLandmarkHover(id: string | null): void {
+      sceneBundle.setLandmarkHover(id);
+    },
+    focusLandmark(id: string): boolean {
+      const started = sceneBundle.focusLandmark(id);
+      syncDisplayFocusCapsule();
+      return started;
+    },
+    returnFromLandmarkFocus(): boolean {
+      const started = sceneBundle.returnFromLandmarkFocus();
+      syncDisplayFocusCapsule();
+      return started;
+    },
+    getLandmarkFocus(): LandmarkFocusState {
+      return sceneBundle.getLandmarkFocus();
+    },
     setBuildingLodEnabled(enabled: boolean): boolean {
       sceneBundle.setBuildingLodEnabled(enabled);
       hud.update(getSnapshot());
@@ -1425,6 +1590,10 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
       resizeObserver.disconnect();
       canvas.removeEventListener('pointerdown', onPointerDown);
       canvas.removeEventListener('pointerup', onPointerUp);
+      canvas.removeEventListener('pointermove', onPointerMove);
+      canvas.removeEventListener('pointerleave', onPointerLeave);
+      displayFocusButton?.removeEventListener('click', handleFocusCapsuleClick);
+      if (hoverFrame !== 0) cancelAnimationFrame(hoverFrame);
       window.removeEventListener('keydown', onKeyDown);
       unsubscribeQuality();
       labels.dispose();

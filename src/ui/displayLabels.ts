@@ -232,17 +232,26 @@ export interface DisplayLabelProjector {
 export interface DisplayLabelLayerOptions {
   root: HTMLElement;
   projector: DisplayLabelProjector;
+  /** 可点击标签（展示模式的地标）被点中时回调 */
+  onSelect?: (spec: DisplayLabelSpec) => void;
+  /** 哪些标签可点击；缺省不可点击 */
+  isSelectable?: (spec: DisplayLabelSpec) => boolean;
 }
 
 /** 展示标签 DOM 层：逐帧只写 transform / opacity */
 export class DisplayLabelLayer {
   private readonly root: HTMLElement;
   private readonly projector: DisplayLabelProjector;
+  private readonly onSelect?: (spec: DisplayLabelSpec) => void;
+  private readonly isSelectable?: (spec: DisplayLabelSpec) => boolean;
   private readonly elements = new Map<string, HTMLElement>();
   private readonly opacities = new Map<string, number>();
   /** 四层引线高度（0 / 22 / 44 / 66px）：碰撞时依次换层避让，尽量不丢标签 */
   private readonly liftIndex = new Map<string, number>();
   private readonly currentLift = new Map<string, number>();
+  /** 当前可点击的标签 id 与规格（点击时读取最新 spec） */
+  private readonly selectableIds = new Set<string>();
+  private readonly specById = new Map<string, DisplayLabelSpec>();
   private specs: readonly DisplayLabelSpec[] = [];
   private visibleCount = 0;
   private hidden = false;
@@ -252,10 +261,14 @@ export class DisplayLabelLayer {
   constructor(options: DisplayLabelLayerOptions) {
     this.root = options.root;
     this.projector = options.projector;
+    this.onSelect = options.onSelect;
+    this.isSelectable = options.isSelectable;
   }
 
   setSpecs(specs: readonly DisplayLabelSpec[]): void {
     this.specs = specs;
+    this.specById.clear();
+    this.selectableIds.clear();
     const ids = new Set(specs.map((spec) => spec.id));
     for (const [id, element] of this.elements) {
       if (ids.has(id)) continue;
@@ -266,29 +279,59 @@ export class DisplayLabelLayer {
       this.currentLift.delete(id);
     }
     specs.forEach((spec, index) => {
-      if (this.elements.has(spec.id)) return;
-      const level = index % 4;
-      const lift = level * 22;
-      const el = document.createElement('div');
-      el.className = 'display-label';
-      el.dataset.kind = spec.kind;
-      el.dataset.labelId = spec.id;
-      el.style.setProperty('--lift', `${lift}px`);
-      el.innerHTML =
-        '<span class="display-label__dot"></span>' +
-        '<span class="display-label__leader"></span>' +
-        '<span class="display-label__capsule">' +
-        `<span class="display-label__icon">${DISPLAY_ICON_SVG[spec.kind]}</span>` +
-        '<span class="display-label__name"></span>' +
-        '</span>';
+      this.specById.set(spec.id, spec);
+      const selectable = Boolean(this.onSelect) && (this.isSelectable?.(spec) ?? false);
+      if (selectable) this.selectableIds.add(spec.id);
+
+      let el = this.elements.get(spec.id);
+      if (!el) {
+        const level = index % 4;
+        const lift = level * 22;
+        el = document.createElement('div');
+        el.className = 'display-label';
+        el.dataset.kind = spec.kind;
+        el.dataset.labelId = spec.id;
+        el.style.setProperty('--lift', `${lift}px`);
+        el.innerHTML =
+          '<span class="display-label__dot"></span>' +
+          '<span class="display-label__leader"></span>' +
+          '<span class="display-label__capsule">' +
+          `<span class="display-label__icon">${DISPLAY_ICON_SVG[spec.kind]}</span>` +
+          '<span class="display-label__name"></span>' +
+          '</span>';
+        this.root.append(el);
+        this.elements.set(spec.id, el);
+        this.opacities.set(spec.id, 0);
+        this.liftIndex.set(spec.id, level);
+        this.currentLift.set(spec.id, lift);
+        // 标签点击 / 回车也算点中地标；是否生效由 selectableIds 决定
+        el.addEventListener('click', () => this.handleSelect(spec.id));
+        el.addEventListener('keydown', (event) => {
+          if (event.key !== 'Enter' && event.key !== ' ') return;
+          event.preventDefault();
+          this.handleSelect(spec.id);
+        });
+      }
       const nameEl = el.querySelector<HTMLElement>('.display-label__name');
       if (nameEl) nameEl.textContent = spec.name;
-      this.root.append(el);
-      this.elements.set(spec.id, el);
-      this.opacities.set(spec.id, 0);
-      this.liftIndex.set(spec.id, level);
-      this.currentLift.set(spec.id, lift);
+      // 可点击标签加手型与键盘可达性；不可点击的保持纯装饰
+      el.classList.toggle('display-label--selectable', selectable);
+      if (selectable) {
+        el.setAttribute('role', 'button');
+        el.tabIndex = 0;
+      } else {
+        el.removeAttribute('role');
+        el.removeAttribute('tabindex');
+      }
+      const currentOpacity = this.opacities.get(spec.id) ?? 0;
+      el.style.pointerEvents = currentOpacity > 0 && selectable ? 'auto' : 'none';
     });
+  }
+
+  private handleSelect(id: string): void {
+    if (!this.onSelect || !this.selectableIds.has(id)) return;
+    const spec = this.specById.get(id);
+    if (spec) this.onSelect(spec);
   }
 
   setVisible(visible: boolean): void {
@@ -321,7 +364,10 @@ export class DisplayLabelLayer {
     if (this.opacities.get(id) === value) return;
     this.opacities.set(id, value);
     const el = this.elements.get(id);
-    if (el) el.style.opacity = String(value);
+    if (!el) return;
+    el.style.opacity = String(value);
+    // 只有「可见 + 可点击」的标签接收指针事件，淡出 / 剔重后的标签不拦截画布点击
+    el.style.pointerEvents = value > 0 && this.selectableIds.has(id) ? 'auto' : 'none';
   }
 
   update(viewport: DisplayLabelViewport): void {
@@ -417,6 +463,8 @@ export class DisplayLabelLayer {
     this.opacities.clear();
     this.liftIndex.clear();
     this.currentLift.clear();
+    this.selectableIds.clear();
+    this.specById.clear();
     this.specs = [];
     this.visibleCount = 0;
   }
