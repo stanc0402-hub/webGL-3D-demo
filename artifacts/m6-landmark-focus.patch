@@ -1,0 +1,1887 @@
+diff --git a/index.html b/index.html
+index 87c9d73..d752217 100644
+--- a/index.html
++++ b/index.html
+@@ -34,6 +34,20 @@
+           <select id="display-city-select" class="display__city-select" aria-label="切换城市"></select>
+         </div>
+ 
++        <!-- 地标聚焦胶囊：点地标 / 标签后出现，点它或按 ESC 回到原全景机位 -->
++        <button
++          type="button"
++          id="display-focus"
++          class="display__focus"
++          aria-label="返回全景"
++          hidden
++        >
++          <span class="display__focus-dot" aria-hidden="true"></span>
++          <span id="display-focus-name" class="display__focus-name">地标</span>
++          <span class="display__focus-sep" aria-hidden="true">·</span>
++          <span class="display__focus-action">返回全景</span>
++        </button>
++
+         <button type="button" id="display-exit" class="display__exit">退出展示</button>
+ 
+         <!-- 切城加载反馈：预取缓存未命中 / 预取未完成时显示，避免点击后无响应 -->
+@@ -42,7 +56,7 @@
+           <span id="display-loading-text" class="display__loading-text">正在准备另一城资产…</span>
+         </div>
+ 
+-        <div id="display-labels" class="display-labels" aria-hidden="true"></div>
++        <div id="display-labels" class="display-labels"></div>
+       </div>
+ 
+       <aside id="detail-card" class="card" hidden></aside>
+diff --git a/src/app.ts b/src/app.ts
+index c7e1b8f..d5ae9b3 100644
+--- a/src/app.ts
++++ b/src/app.ts
+@@ -51,12 +51,22 @@ import {
+   type QualityProfile,
+   type QualityTier,
+ } from './quality/quality';
+-import { createScene, type SceneBundle } from './scene/createScene';
+-import { buildLandmarkDefinitions } from './scene/landmarks';
++import { createScene, type LandmarkFocusState, type SceneBundle } from './scene/createScene';
++import {
++  buildLandmarkDefinitions,
++  landmarkFocusTargetY,
++  resolveLandmarkForLabel,
++  type LandmarkDefinition,
++  type LandmarkKind,
++} from './scene/landmarks';
+ import { displayDetail, displayLabelFade } from './scene/displayCamera';
+ import { createBenchPanel, type BenchPanel } from './ui/benchPanel';
+ import { createDetailCard } from './ui/detailCard';
+-import { buildDisplayLabels, DisplayLabelLayer } from './ui/displayLabels';
++import {
++  buildDisplayLabels,
++  DisplayLabelLayer,
++  type DisplayLabelSpec,
++} from './ui/displayLabels';
+ import { displayTitle, parseDisplayView, withDisplayView } from './ui/displayMode';
+ import { createHud, type Hud } from './ui/hud';
+ import { buildLabelSpecs, LABEL_CAP, LabelLayer, type LabelSpec } from './ui/labels';
+@@ -218,8 +228,10 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
+   let poiByBuildingId = buildPoiBuildingMap(pois);
+ 
+   /** 近档地标精模：位置 / 朝向 / 桥型全部由当前城的道路、POI 与建筑记录派生 */
++  let landmarkDefinitions: LandmarkDefinition[] = [];
++
+   function applyLandmarks(assets: LoadedAssets): void {
+-    const definitions = buildLandmarkDefinitions({
++    landmarkDefinitions = buildLandmarkDefinitions({
+       cityId: assets.cityId,
+       roads: assets.roads.items,
+       buildings: assets.buildings.records,
+@@ -228,7 +240,7 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
+       heightAt: (x, z) => sceneBundle.heightAt(x, z),
+       landmarkBuildingId: sceneBundle.getLandmarkBuildingId(),
+     });
+-    sceneBundle.setLandmarks(definitions);
++    sceneBundle.setLandmarks(landmarkDefinitions);
+   }
+ 
+   applyLandmarks(loaded);
+@@ -277,6 +289,10 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
+   const displayLabels = new DisplayLabelLayer({
+     root: displayLabelRoot,
+     projector: (east, north) => sceneBundle.projectToScreen(east, north),
++    // 只有能对应到五处地标的标签可点击（神农城标签也能点中神农塔）
++    isSelectable: (spec) =>
++      resolveLandmarkForLabel(landmarkDefinitions, { name: spec.name }) !== null,
++    onSelect: (spec) => focusLandmarkFromLabel(spec),
+   });
+   displayLabels.setVisible(false);
+   displayLabels.setSpecs(buildDisplayLabels(pois, loaded.water));
+@@ -406,6 +422,7 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
+       await applyCityAssets(assets);
+       sceneBundle.applyQuality(quality.profile);
+       sceneBundle.resetView();
++      clearDisplayFocusChrome();
+       // 三档着色器已在冷启动预热过，切城只需换几何/纹理，不再重复预热（真机 <1s 的关键）
+ 
+       lastCitySwitchMs = Math.round(performance.now() - startedAt);
+@@ -936,6 +953,8 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
+   const displayTitleEn = document.querySelector<HTMLElement>('#display-title-en');
+   const displayCitySelect = document.querySelector<HTMLSelectElement>('#display-city-select');
+   const displayExitButton = document.querySelector<HTMLButtonElement>('#display-exit');
++  const displayFocusButton = document.querySelector<HTMLButtonElement>('#display-focus');
++  const displayFocusName = document.querySelector<HTMLElement>('#display-focus-name');
+ 
+   if (displayCitySelect) {
+     displayCitySelect.textContent = '';
+@@ -960,6 +979,45 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
+     if (displayCitySelect) displayCitySelect.value = cityId;
+   }
+ 
++  /** 右上角聚焦胶囊：只在聚焦 / 动画期间出现，文案「地标名 · 返回全景」 */
++  let focusCapsuleKey = '';
++  function syncDisplayFocusCapsule(): void {
++    const focus = sceneBundle.getLandmarkFocus();
++    const key =
++      displayActive && focus.phase !== 'idle'
++        ? `${focus.phase}:${focus.id ?? ''}:${focus.titleZh ?? ''}`
++        : '';
++    if (key === focusCapsuleKey) return;
++    focusCapsuleKey = key;
++    if (!key) {
++      displayFocusButton?.setAttribute('hidden', '');
++      return;
++    }
++    if (displayFocusName && focus.titleZh) displayFocusName.textContent = focus.titleZh;
++    displayFocusButton?.setAttribute(
++      'aria-label',
++      `${focus.titleZh ?? '地标'} · 返回全景`,
++    );
++    displayFocusButton?.removeAttribute('hidden');
++  }
++
++  /** 点击地标标签 = 点中地标本体：聚焦到对应地标 */
++  function focusLandmarkFromLabel(spec: DisplayLabelSpec): void {
++    if (!displayActive) return;
++    const definition = resolveLandmarkForLabel(landmarkDefinitions, { name: spec.name });
++    if (!definition) return;
++    sceneBundle.focusLandmark(definition.id);
++    syncDisplayFocusCapsule();
++  }
++
++  /** 退出展示 / 切城时清掉悬停光标与聚焦胶囊，避免残留 */
++  function clearDisplayFocusChrome(): void {
++    sceneBundle.setLandmarkHover(null);
++    canvas.style.cursor = '';
++    focusCapsuleKey = '';
++    displayFocusButton?.setAttribute('hidden', '');
++  }
++
+   /**
+    * 进入 / 退出展示模式。
+    * - 进入：藏标准 HUD 与 DOM 标签，切展示机位 / 配色 / 云，写 URL `?view=display`；
+@@ -979,6 +1037,7 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
+       labels.setVisible(false);
+       cityAtDisplayEntry = cityId;
+       sceneBundle.setDisplayMode(true);
++      clearDisplayFocusChrome();
+       displayLabels.setVisible(true);
+       refreshDisplayChrome();
+       displayRoot?.removeAttribute('hidden');
+@@ -987,6 +1046,7 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
+       scheduleCityPrefetch();
+     } else {
+       sceneBundle.setDisplayMode(false);
++      clearDisplayFocusChrome();
+       displayLabels.setVisible(false);
+       labels.setVisible(standardLabelsVisible);
+       displayRoot?.setAttribute('hidden', '');
+@@ -1006,6 +1066,13 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
+   }
+ 
+   displayExitButton?.addEventListener('click', () => setDisplayMode(false));
++
++  const handleFocusCapsuleClick = (): void => {
++    sceneBundle.returnFromLandmarkFocus();
++    syncDisplayFocusCapsule();
++  };
++  displayFocusButton?.addEventListener('click', handleFocusCapsuleClick);
++
+   displayCitySelect?.addEventListener('change', () => {
+     const next = displayCitySelect.value;
+     if (!next || next === cityId) return;
+@@ -1044,7 +1111,7 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
+   const resizeObserver = new ResizeObserver(() => sceneBundle.resize());
+   resizeObserver.observe(canvas);
+ 
+-  // 点击空白（非拖拽）清除选中；点中建筑开对应卡
++  // 点击空白（非拖拽）清除选中；点中建筑开对应卡；展示模式点中地标则聚焦
+   let pointerStart: { x: number; y: number } | null = null;
+   const onPointerDown = (event: PointerEvent): void => {
+     pointerStart = { x: event.clientX, y: event.clientY };
+@@ -1053,9 +1120,17 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
+     const start = pointerStart;
+     pointerStart = null;
+     if (!start) return;
+-    // 展示模式下画布不响应拾取，避免误开详情卡破坏画面
+-    if (displayActive) return;
+     if (Math.hypot(event.clientX - start.x, event.clientY - start.y) > 6) return;
++
++    // 展示模式：只拾取地标，点空白不聚焦、也不误开详情卡
++    if (displayActive) {
++      const landmark = sceneBundle.pickLandmark(event.clientX, event.clientY);
++      if (!landmark) return;
++      sceneBundle.focusLandmark(landmark.id);
++      syncDisplayFocusCapsule();
++      return;
++    }
++
+     // 飞行中拾取暂停：点击直接忽略，不误清当前卡片
+     if (sceneBundle.isFlying()) return;
+ 
+@@ -1066,9 +1141,52 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
+     }
+     selectBuilding(buildingId);
+   };
++
++  // 悬停地标：光标变手型 + 顶点色轻微提亮；按帧合并，拖拽期间不拾取
++  let hoverFrame = 0;
++  let hoverPoint: { x: number; y: number } | null = null;
++  const clearLandmarkHover = (): void => {
++    if (hoverFrame !== 0) {
++      cancelAnimationFrame(hoverFrame);
++      hoverFrame = 0;
++    }
++    hoverPoint = null;
++    sceneBundle.setLandmarkHover(null);
++    canvas.style.cursor = '';
++  };
++  const onPointerMove = (event: PointerEvent): void => {
++    if (!displayActive) return;
++    if (event.buttons !== 0) {
++      clearLandmarkHover();
++      return;
++    }
++    hoverPoint = { x: event.clientX, y: event.clientY };
++    if (hoverFrame !== 0) return;
++    hoverFrame = requestAnimationFrame(() => {
++      hoverFrame = 0;
++      const point = hoverPoint;
++      if (!point || !displayActive) return;
++      if (sceneBundle.isLandmarkFocusAnimating()) {
++        sceneBundle.setLandmarkHover(null);
++        canvas.style.cursor = '';
++        return;
++      }
++      const landmark = sceneBundle.pickLandmark(point.x, point.y);
++      sceneBundle.setLandmarkHover(landmark?.id ?? null);
++      canvas.style.cursor = landmark ? 'pointer' : '';
++    });
++  };
++  const onPointerLeave = (): void => clearLandmarkHover();
++
+   const onKeyDown = (event: KeyboardEvent): void => {
+     if (event.key !== 'Escape') return;
+     if (displayActive) {
++      // 聚焦中按 ESC 先回全景，仍在展示模式；未聚焦才退出展示
++      if (sceneBundle.getLandmarkFocus().phase !== 'idle') {
++        sceneBundle.returnFromLandmarkFocus();
++        syncDisplayFocusCapsule();
++        return;
++      }
+       setDisplayMode(false);
+       return;
+     }
+@@ -1077,6 +1195,8 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
+ 
+   canvas.addEventListener('pointerdown', onPointerDown);
+   canvas.addEventListener('pointerup', onPointerUp);
++  canvas.addEventListener('pointermove', onPointerMove);
++  canvas.addEventListener('pointerleave', onPointerLeave);
+   window.addEventListener('keydown', onKeyDown);
+ 
+   function getSnapshot(): PerfSnapshot {
+@@ -1237,6 +1357,8 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
+           width: cameraState.width,
+           height: cameraState.height,
+         });
++        // 聚焦动画在场景内推进，这里同步右上角胶囊（只在状态变化时写 DOM）
++        syncDisplayFocusCapsule();
+       }
+     }
+ 
+@@ -1398,6 +1520,49 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
+         north: spec.north,
+       }));
+     },
++    /** 地标清单（含聚焦目标高度），供冒烟 / QA 定位与断言 */
++    getLandmarks(): {
++      id: string;
++      titleZh: string;
++      kind: LandmarkKind;
++      east: number;
++      north: number;
++      targetY: number;
++    }[] {
++      return landmarkDefinitions.map((definition) => ({
++        id: definition.id,
++        titleZh: definition.titleZh,
++        kind: definition.kind,
++        east: definition.east,
++        north: definition.north,
++        targetY: landmarkFocusTargetY(
++          definition,
++          sceneBundle.heightAt(definition.east, -definition.north),
++        ),
++      }));
++    },
++    getLandmarkScreenPoint(id: string) {
++      return sceneBundle.getLandmarkScreenPoint(id);
++    },
++    pickLandmarkAt(clientX: number, clientY: number): string | null {
++      return sceneBundle.pickLandmark(clientX, clientY)?.id ?? null;
++    },
++    setLandmarkHover(id: string | null): void {
++      sceneBundle.setLandmarkHover(id);
++    },
++    focusLandmark(id: string): boolean {
++      const started = sceneBundle.focusLandmark(id);
++      syncDisplayFocusCapsule();
++      return started;
++    },
++    returnFromLandmarkFocus(): boolean {
++      const started = sceneBundle.returnFromLandmarkFocus();
++      syncDisplayFocusCapsule();
++      return started;
++    },
++    getLandmarkFocus(): LandmarkFocusState {
++      return sceneBundle.getLandmarkFocus();
++    },
+     setBuildingLodEnabled(enabled: boolean): boolean {
+       sceneBundle.setBuildingLodEnabled(enabled);
+       hud.update(getSnapshot());
+@@ -1425,6 +1590,10 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
+       resizeObserver.disconnect();
+       canvas.removeEventListener('pointerdown', onPointerDown);
+       canvas.removeEventListener('pointerup', onPointerUp);
++      canvas.removeEventListener('pointermove', onPointerMove);
++      canvas.removeEventListener('pointerleave', onPointerLeave);
++      displayFocusButton?.removeEventListener('click', handleFocusCapsuleClick);
++      if (hoverFrame !== 0) cancelAnimationFrame(hoverFrame);
+       window.removeEventListener('keydown', onKeyDown);
+       unsubscribeQuality();
+       labels.dispose();
+diff --git a/src/perf/api.ts b/src/perf/api.ts
+index 3d52d3c..aab143d 100644
+--- a/src/perf/api.ts
++++ b/src/perf/api.ts
+@@ -6,6 +6,7 @@ import type {
+   BuildingLodStats,
+   DisplaySceneState,
+   FootprintStats,
++  LandmarkFocusState,
+   RoadNameStats,
+ } from '../scene/createScene';
+ import type { TerrainLodStats } from '../scene/terrainLodMesh';
+@@ -187,6 +188,26 @@ export interface PerfApi {
+     east: number;
+     north: number;
+   }[];
++  /** 当前城市地标清单（含聚焦目标高度） */
++  getLandmarks(): {
++    id: string;
++    titleZh: string;
++    kind: 'tower' | 'bridge' | 'pavilion';
++    east: number;
++    north: number;
++    targetY: number;
++  }[];
++  /** 地标包围盒中心的屏幕坐标（冒烟定位点击点） */
++  getLandmarkScreenPoint(id: string): { x: number; y: number; visible: boolean } | null;
++  /** 只做地标拾取、不聚焦，返回地标 id */
++  pickLandmarkAt(clientX: number, clientY: number): string | null;
++  /** 手动设置 / 清除地标悬停（高亮验证用） */
++  setLandmarkHover(id: string | null): void;
++  /** 聚焦地标：700ms 推到 600m 机位，返回是否开始动画 */
++  focusLandmark(id: string): boolean;
++  /** 从聚焦退回全景机位，返回是否开始动画 */
++  returnFromLandmarkFocus(): boolean;
++  getLandmarkFocus(): LandmarkFocusState;
+   /** 建筑 LOD 开关（?lod=0 对照用），返回切换后的状态 */
+   setBuildingLodEnabled(enabled: boolean): boolean;
+   isBuildingLodEnabled(): boolean;
+diff --git a/src/scene/createScene.ts b/src/scene/createScene.ts
+index bcfecb9..e3b536d 100644
+--- a/src/scene/createScene.ts
++++ b/src/scene/createScene.ts
+@@ -38,6 +38,7 @@ import { createContactShadow, type ContactShadow } from './dioramaShadow';
+ import {
+   DISPLAY_VIEW,
+   DISPLAY_ZOOM,
++  LANDMARK_FOCUS,
+   displayBuildingNearRadius,
+   displayCloudFade,
+   displayDetail,
+@@ -45,7 +46,13 @@ import {
+   displayLabelFade,
+   displayPose,
+   displayTargetLift,
++  focusEase,
++  focusProgress,
++  landmarkFocusCamera,
++  landmarkFocusLimits,
++  lerpPose,
+   type DisplayPoseInput,
++  type PoseSample,
+ } from './displayCamera';
+ import { createFacadeMaterials } from './facadeMaterial';
+ import { FLY_DURATION_MS, flightError, flightProgress, flightSample, type FlightPlan } from './flight';
+@@ -54,7 +61,10 @@ import {
+   buildLandmarkGeometry,
+   landmarkAlpha,
+   landmarkDistance,
++  landmarkFocusTargetY,
++  landmarkIdAtVertex,
+   type LandmarkDefinition,
++  type LandmarkKind,
+   type LandmarkStats,
+ } from './landmarks';
+ import {
+@@ -121,6 +131,28 @@ export interface CameraState {
+   raisedFromTerrain: boolean;
+ }
+ 
++/** 地标聚焦阶段：idle → focusing → focused → returning → idle */
++export type LandmarkFocusPhase = 'idle' | 'focusing' | 'focused' | 'returning';
++
++/** 地标聚焦状态（HUD / 冒烟 / 胶囊按钮读取） */
++export interface LandmarkFocusState {
++  phase: LandmarkFocusPhase;
++  /** 当前聚焦地标 id（idle 时为 null） */
++  id: string | null;
++  titleZh: string | null;
++  /** 动画进度 0–1；focused 恒为 1，idle 为 0 */
++  progress: number;
++  /** 当前相机到目标的距离，米 */
++  distance: number;
++}
++
++/** 3D 地标拾取结果 */
++export interface LandmarkPick {
++  id: string;
++  titleZh: string;
++  kind: LandmarkKind;
++}
++
+ /** 展示模式场景状态（HUD 隐藏时给脚本 / 冒烟读取） */
+ export interface DisplaySceneState {
+   active: boolean;
+@@ -142,6 +174,10 @@ export interface DisplaySceneState {
+   shadows: boolean;
+   /** 展示模式道路带三角形数（描边 + 核心合并 1 个 draw call） */
+   roadTriangles: number;
++  /** 地标聚焦状态（点击塔 / 桥后推近到 600m） */
++  focus: LandmarkFocusState;
++  /** 当前悬停的地标 id（仅展示模式） */
++  hover: string | null;
+ }
+ 
+ export interface ScreenPoint {
+@@ -390,6 +426,20 @@ export interface SceneBundle {
+   /** 展示模式沿当前视线推拉到指定距离（QA / 录屏用），返回夹紧后的距离 */
+   setDisplayDistance(distance: number): number;
+   getDisplayState(): DisplaySceneState;
++  /** 屏幕坐标拾取地标（复用现有 landmark mesh + faceIndex → 地标映射） */
++  pickLandmark(clientX: number, clientY: number): LandmarkPick | null;
++  /** 悬停地标：顶点色轻微提亮 / 还原，不新增 draw call 或材质 */
++  setLandmarkHover(id: string | null): void;
++  /** 聚焦地标：700ms 推到 600m 机位；返回是否开始动画 */
++  focusLandmark(id: string): boolean;
++  /** 退回进入聚焦前的全景机位与距离；返回是否开始动画 */
++  returnFromLandmarkFocus(): boolean;
++  cancelLandmarkFocus(): void;
++  getLandmarkFocus(): LandmarkFocusState;
++  /** 聚焦 / 返回动画是否进行中（动画期间不处理悬停） */
++  isLandmarkFocusAnimating(): boolean;
++  /** 地标在屏幕上的可点击点（取包围盒中心），供冒烟 / QA 定位 */
++  getLandmarkScreenPoint(id: string): ScreenPoint | null;
+   getCameraState(): CameraState;
+   /** 世界坐标投影到屏幕像素（标签层用） */
+   projectToScreen(east: number, north: number, height?: number): ScreenPoint;
+@@ -1235,15 +1285,44 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
+     mesh: THREE.Mesh;
+     material: THREE.MeshStandardMaterial;
+     definitions: readonly LandmarkDefinition[];
+-    ranges: Map<string, { start: number; count: number }>;
++    ranges: Map<string, { start: number; count: number; indexStart: number; indexCount: number }>;
++    /** 与 ranges 同序的数组副本，供 faceIndex → 地标反查 */
++    rangeList: readonly {
++      id: string;
++      start: number;
++      count: number;
++      indexStart: number;
++      indexCount: number;
++    }[];
+     /** 已写入的逐地标 alpha，避免每帧重复上传 */
+     applied: Map<string, number>;
++    /** 每个地标原始顶点色（rgb），悬停提亮后按它还原 */
++    baseRgb: Map<string, Float32Array>;
++    /** 每个地标的世界包围球，悬停 / 点击时先做粗筛 */
++    bounds: Map<string, { x: number; y: number; z: number; radius: number }>;
+     /** 合并几何三角形数（1 次 draw call） */
+     triangles: number;
+   }
+ 
+   let landmarkLayer: LandmarkLayerState | null = null;
+   let landmarkStats: LandmarkStats = { ...EMPTY_LANDMARK_STATS };
++  /** 当前悬停地标（仅展示模式） */
++  let hoveredLandmarkId: string | null = null;
++  /** 地标聚焦运行时：from → to 的 700ms 机位插值 */
++  interface LandmarkFocusRuntime {
++    phase: 'focusing' | 'focused' | 'returning';
++    id: string;
++    titleZh: string;
++    from: PoseSample;
++    to: PoseSample;
++    startedAt: number;
++    durationMs: number;
++    /** 进入聚焦前的全景机位与缩放区间，返回时原样恢复 */
++    panorama: { pose: PoseSample; minDistance: number; maxDistance: number };
++  }
++  let landmarkFocus: LandmarkFocusRuntime | null = null;
++  /** 悬停提亮倍数（线性空间，幅度克制，避免破坏展示配色） */
++  const LANDMARK_HOVER_BOOST = 1.22;
+   /** 近档时被精模替换的占位建筑记录下标（关档 / 远离时恢复） */
+   const hiddenPlaceholders = new Set<number>();
+ 
+@@ -1309,6 +1388,8 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
+       landmarkLayer.material.dispose();
+       landmarkLayer = null;
+     }
++    hoveredLandmarkId = null;
++    landmarkFocus = null;
+     hiddenPlaceholders.clear();
+     landmarkStats = { ...EMPTY_LANDMARK_STATS };
+   }
+@@ -1318,6 +1399,9 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
+    * 顶点色带 A 通道，逐地标 alpha 由 updateLandmarkLod 写入。
+    */
+   function setLandmarks(definitions: readonly LandmarkDefinition[]): void {
++    // 切城 / 重建时先清掉聚焦与悬停，避免相机停在旧地标上
++    if (landmarkFocus) cancelLandmarkFocus();
++    setLandmarkHover(null);
+     disposeLandmarks();
+     if (definitions.length === 0) return;
+ 
+@@ -1346,18 +1430,68 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
+     mesh.visible = false;
+     scene.add(mesh);
+ 
+-    const ranges = new Map<string, { start: number; count: number }>();
++    const colorAttribute = built.geometry.getAttribute('color') as THREE.BufferAttribute;
++    const colorArray = colorAttribute.array as Float32Array;
++    const positionAttribute = built.geometry.getAttribute('position') as THREE.BufferAttribute;
++
++    const ranges = new Map<
++      string,
++      { start: number; count: number; indexStart: number; indexCount: number }
++    >();
+     const applied = new Map<string, number>();
++    const baseRgb = new Map<string, Float32Array>();
++    const bounds = new Map<string, { x: number; y: number; z: number; radius: number }>();
++
+     for (const range of built.ranges) {
+-      ranges.set(range.id, { start: range.start, count: range.count });
++      ranges.set(range.id, {
++        start: range.start,
++        count: range.count,
++        indexStart: range.indexStart,
++        indexCount: range.indexCount,
++      });
+       applied.set(range.id, 0);
++
++      // 原始顶点色副本：悬停提亮后可无损还原
++      const base = new Float32Array(range.count * 3);
++      let minX = Number.POSITIVE_INFINITY;
++      let minY = Number.POSITIVE_INFINITY;
++      let minZ = Number.POSITIVE_INFINITY;
++      let maxX = Number.NEGATIVE_INFINITY;
++      let maxY = Number.NEGATIVE_INFINITY;
++      let maxZ = Number.NEGATIVE_INFINITY;
++      for (let i = 0; i < range.count; i += 1) {
++        const vertex = range.start + i;
++        base[i * 3] = colorArray[vertex * 4];
++        base[i * 3 + 1] = colorArray[vertex * 4 + 1];
++        base[i * 3 + 2] = colorArray[vertex * 4 + 2];
++        const x = positionAttribute.getX(vertex);
++        const y = positionAttribute.getY(vertex);
++        const z = positionAttribute.getZ(vertex);
++        if (x < minX) minX = x;
++        if (y < minY) minY = y;
++        if (z < minZ) minZ = z;
++        if (x > maxX) maxX = x;
++        if (y > maxY) maxY = y;
++        if (z > maxZ) maxZ = z;
++      }
++      baseRgb.set(range.id, base);
++      bounds.set(range.id, {
++        x: (minX + maxX) / 2,
++        y: (minY + maxY) / 2,
++        z: (minZ + maxZ) / 2,
++        radius: Math.hypot(maxX - minX, maxY - minY, maxZ - minZ) / 2,
++      });
+     }
++
+     landmarkLayer = {
+       mesh,
+       material,
+       definitions,
+       ranges,
++      rangeList: built.ranges,
+       applied,
++      baseRgb,
++      bounds,
+       triangles: built.triangles,
+     };
+     updateLandmarkLod();
+@@ -2130,6 +2264,268 @@ ${FACADE_AO_GLSL}`,
+     return result;
+   }
+ 
++  /* ----------------------- 地标拾取 / 悬停 / 聚焦 ----------------------- */
++
++  const landmarkPickSphere = new THREE.Sphere();
++  const LANDMARK_PICK_MIN_ALPHA = 0.35;
++
++  function currentPose(): PoseSample {
++    return {
++      x: camera.position.x,
++      y: camera.position.y,
++      z: camera.position.z,
++      targetX: controls.target.x,
++      targetY: controls.target.y,
++      targetZ: controls.target.z,
++    };
++  }
++
++  function writePose(pose: PoseSample): void {
++    camera.position.set(pose.x, pose.y, pose.z);
++    controls.target.set(pose.targetX, pose.targetY, pose.targetZ);
++  }
++
++  function isLandmarkFocusAnimating(): boolean {
++    return landmarkFocus !== null && landmarkFocus.phase !== 'focused';
++  }
++
++  function getLandmarkFocus(): LandmarkFocusState {
++    const distance = camera.position.distanceTo(controls.target);
++    const runtime = landmarkFocus;
++    if (!runtime) {
++      return { phase: 'idle', id: null, titleZh: null, progress: 0, distance };
++    }
++    const progress =
++      runtime.phase === 'focused'
++        ? 1
++        : focusProgress(runtime.startedAt, performance.now(), runtime.durationMs);
++    return {
++      phase: runtime.phase,
++      id: runtime.id,
++      titleZh: runtime.titleZh,
++      progress,
++      distance,
++    };
++  }
++
++  /** 只改该地标区间的顶点色 rgb，不新增 draw call / 材质；alpha 通道留给 LOD */
++  function applyLandmarkHighlight(id: string, boosted: boolean): void {
++    const layer = landmarkLayer;
++    const range = layer?.ranges.get(id);
++    const base = layer?.baseRgb.get(id);
++    if (!layer || !range || !base) return;
++
++    const attribute = layer.mesh.geometry.getAttribute('color') as THREE.BufferAttribute;
++    const colors = attribute.array as Float32Array;
++    const boost = boosted ? LANDMARK_HOVER_BOOST : 1;
++    for (let i = 0; i < range.count; i += 1) {
++      const target = i * 4;
++      const source = i * 3;
++      colors[target] = Math.min(1, base[source] * boost);
++      colors[target + 1] = Math.min(1, base[source + 1] * boost);
++      colors[target + 2] = Math.min(1, base[source + 2] * boost);
++    }
++    attribute.addUpdateRange(range.start * 4, range.count * 4);
++    attribute.needsUpdate = true;
++  }
++
++  function setLandmarkHover(id: string | null): void {
++    const next = id !== null && landmarkLayer?.ranges.has(id) ? id : null;
++    if (next === hoveredLandmarkId) return;
++    if (hoveredLandmarkId) applyLandmarkHighlight(hoveredLandmarkId, false);
++    hoveredLandmarkId = next;
++    if (next) applyLandmarkHighlight(next, true);
++  }
++
++  /** 该地标当前是否足够可见（LOD alpha 低时不参与拾取，避免点中幽灵几何） */
++  function landmarkPickableAlpha(id: string): number {
++    const item = landmarkStats.items.find((entry) => entry.id === id);
++    return item?.alpha ?? 0;
++  }
++
++  /**
++   * 地标拾取：射线 → 地标包围球粗筛 → 把 drawRange 收到该地标的索引区间再求交。
++   * 直接复用现有 landmark mesh，不新建拾取代理；faceIndex 换回顶点后按 ranges 反查。
++   */
++  function pickLandmark(clientX: number, clientY: number): LandmarkPick | null {
++    if (!displayActive) return null;
++    const layer = landmarkLayer;
++    if (!layer || !layer.mesh.visible) return null;
++    const geometry = layer.mesh.geometry;
++    const index = geometry.getIndex();
++    if (!index) return null;
++
++    const rect = canvas.getBoundingClientRect();
++    const ndc = screenToNdc(clientX, clientY, {
++      left: rect.left,
++      top: rect.top,
++      width: rect.width,
++      height: rect.height,
++    });
++    pickRaycaster.setFromCamera(pickNdc.set(ndc.x, ndc.y), camera);
++    const ray = pickRaycaster.ray;
++
++    const candidates: { definition: LandmarkDefinition; distance: number }[] = [];
++    for (const definition of layer.definitions) {
++      if (landmarkPickableAlpha(definition.id) < LANDMARK_PICK_MIN_ALPHA) continue;
++      const bound = layer.bounds.get(definition.id);
++      if (!bound) continue;
++      landmarkPickSphere.center.set(bound.x, bound.y, bound.z);
++      landmarkPickSphere.radius = bound.radius + 2;
++      if (!ray.intersectsSphere(landmarkPickSphere)) continue;
++      candidates.push({
++        definition,
++        distance: camera.position.distanceTo(landmarkPickSphere.center),
++      });
++    }
++    if (candidates.length === 0) return null;
++    candidates.sort((a, b) => a.distance - b.distance);
++
++    const fullStart = geometry.drawRange.start;
++    const fullCount = geometry.drawRange.count;
++    let result: LandmarkPick | null = null;
++    try {
++      for (const candidate of candidates) {
++        const range = layer.ranges.get(candidate.definition.id);
++        if (!range) continue;
++        geometry.setDrawRange(range.indexStart, range.indexCount);
++        const hits = pickRaycaster.intersectObject(layer.mesh, false);
++        for (const hit of hits) {
++          const vertex =
++            hit.faceIndex === undefined || hit.faceIndex === null
++              ? undefined
++              : index.getX(hit.faceIndex * 3);
++          const id =
++            vertex === undefined ? null : landmarkIdAtVertex(layer.rangeList, vertex);
++          if (id === null) continue;
++          const definition = layer.definitions.find((item) => item.id === id);
++          if (!definition) continue;
++          result = { id: definition.id, titleZh: definition.titleZh, kind: definition.kind };
++          break;
++        }
++        if (result) break;
++      }
++    } finally {
++      geometry.setDrawRange(fullStart, fullCount);
++    }
++    return result;
++  }
++
++  /** 地标包围盒中心的屏幕位置（冒烟 / QA 定位点击点） */
++  function getLandmarkScreenPoint(id: string): ScreenPoint | null {
++    const bound = landmarkLayer?.bounds.get(id);
++    if (!bound) return null;
++    projectionVector.set(bound.x, bound.y, bound.z).project(camera);
++    return {
++      x: (projectionVector.x * 0.5 + 0.5) * viewport.width,
++      y: (-projectionVector.y * 0.5 + 0.5) * viewport.height,
++      visible: projectionVector.z > -1 && projectionVector.z < 1,
++    };
++  }
++
++  function focusLandmark(id: string): boolean {
++    if (!displayActive || !landmarkLayer) return false;
++    const definition = landmarkLayer.definitions.find((item) => item.id === id);
++    if (!definition) return false;
++
++    // 首次聚焦时保存全景机位；已聚焦时换目标仍以最初的全景为返回点
++    const panorama = landmarkFocus?.panorama ?? {
++      pose: currentPose(),
++      minDistance: controls.minDistance,
++      maxDistance: controls.maxDistance,
++    };
++    const groundY = heightAt(definition.east, -definition.north);
++    const target = {
++      x: definition.east,
++      y: landmarkFocusTargetY(definition, groundY),
++      z: -definition.north,
++    };
++    const offset = camera.position.clone().sub(controls.target);
++    const focusCamera = landmarkFocusCamera(target, offset).camera;
++
++    cancelFlight();
++    focusPoint = null;
++    landmarkFocus = {
++      phase: 'focusing',
++      id: definition.id,
++      titleZh: definition.titleZh,
++      from: currentPose(),
++      to: {
++        x: focusCamera.x,
++        y: focusCamera.y,
++        z: focusCamera.z,
++        targetX: target.x,
++        targetY: target.y,
++        targetZ: target.z,
++      },
++      startedAt: performance.now(),
++      durationMs: LANDMARK_FOCUS.durationMs,
++      panorama,
++    };
++    // 动画期间锁住轨道控制，结束后自动恢复；不阻塞渲染与其它 UI
++    controls.enabled = false;
++    clearOrbitDamping();
++    setLandmarkHover(null);
++    return true;
++  }
++
++  function returnFromLandmarkFocus(): boolean {
++    const runtime = landmarkFocus;
++    if (!runtime) return false;
++    landmarkFocus = {
++      ...runtime,
++      phase: 'returning',
++      from: currentPose(),
++      to: runtime.panorama.pose,
++      startedAt: performance.now(),
++      durationMs: LANDMARK_FOCUS.durationMs,
++    };
++    controls.enabled = false;
++    clearOrbitDamping();
++    setLandmarkHover(null);
++    return true;
++  }
++
++  function cancelLandmarkFocus(): void {
++    setLandmarkHover(null);
++    const runtime = landmarkFocus;
++    if (!runtime) return;
++    landmarkFocus = null;
++    controls.enabled = true;
++    if (displayActive) {
++      controls.minDistance = runtime.panorama.minDistance;
++      controls.maxDistance = runtime.panorama.maxDistance;
++    }
++  }
++
++  /** 每帧推进聚焦 / 返回动画；到点后恢复自由旋转与对应缩放区间 */
++  function stepLandmarkFocus(now: number): void {
++    const runtime = landmarkFocus;
++    if (!runtime || runtime.phase === 'focused') return;
++
++    const raw = focusProgress(runtime.startedAt, now, runtime.durationMs);
++    writePose(lerpPose(runtime.from, runtime.to, focusEase(raw)));
++    if (raw < 1) return;
++
++    if (runtime.phase === 'focusing') {
++      runtime.phase = 'focused';
++      runtime.from = runtime.to;
++      const limits = landmarkFocusLimits();
++      controls.minDistance = limits.minDistance;
++      controls.maxDistance = limits.maxDistance;
++      controls.enabled = true;
++      clearOrbitDamping();
++      return;
++    }
++
++    // returning：先回到全景机位，再还原进入聚焦前的缩放区间
++    controls.minDistance = runtime.panorama.minDistance;
++    controls.maxDistance = runtime.panorama.maxDistance;
++    controls.enabled = true;
++    landmarkFocus = null;
++    clearOrbitDamping();
++  }
++
+   function applyInstanceLimit(): void {
+     if (!currentProfile) return;
+     const total = buildingGroups.reduce((sum, group) => sum + group.total, 0);
+@@ -2341,6 +2737,7 @@ ${FACADE_AO_GLSL}`,
+   function resetView(): void {
+     cancelFlight();
+     focusPoint = null;
++    cancelLandmarkFocus();
+     if (displayActive) {
+       applyDisplayPose();
+       return;
+@@ -2358,6 +2755,7 @@ ${FACADE_AO_GLSL}`,
+     targetHeight?: number,
+   ): void {
+     cancelFlight();
++    cancelLandmarkFocus();
+     focusPoint = null;
+     const targetY =
+       targetHeight !== undefined && Number.isFinite(targetHeight)
+@@ -2419,7 +2817,8 @@ ${FACADE_AO_GLSL}`,
+     if (!displayActive) return;
+     const distance = camera.position.distanceTo(controls.target);
+     displayDistance = distance;
+-    syncDisplayTarget(distance);
++    // 聚焦时目标点由地标决定，不能再按缩放相位抬升 / 平移
++    if (!landmarkFocus) syncDisplayTarget(distance);
+     const detail = displayDetail(distance);
+     displayDetailValue = detail;
+ 
+@@ -2506,6 +2905,8 @@ ${FACADE_AO_GLSL}`,
+    */
+   function setDisplayDistance(distance: number): number {
+     if (!displayActive) return camera.position.distanceTo(controls.target);
++    // QA / 基准的「全景 ↔ 近景」推拉以沙盘中心为目标，先退出地标聚焦
++    cancelLandmarkFocus();
+     const limits = displayDistanceLimits(displayBase?.distance ?? displayDistance);
+     const target = Number.isFinite(distance) ? distance : displayDistance;
+     const clamped = Math.min(limits.max, Math.max(limits.min, target));
+@@ -2541,6 +2942,8 @@ ${FACADE_AO_GLSL}`,
+ 
+   function setDisplayMode(active: boolean): DisplaySceneState {
+     if (active === displayActive) return getDisplayState();
++    // 进出展示模式都先清掉地标聚焦 / 悬停，退出时不残留动画与缩放区间
++    cancelLandmarkFocus();
+     if (active) {
+       displaySaved = {
+         position: camera.position.clone(),
+@@ -2630,6 +3033,8 @@ ${FACADE_AO_GLSL}`,
+       windows: displayWindowsOn,
+       shadows: sun.castShadow,
+       roadTriangles: displayRoadTriangles,
++      focus: getLandmarkFocus(),
++      hover: hoveredLandmarkId,
+     };
+   }
+ 
+@@ -2692,8 +3097,9 @@ ${FACADE_AO_GLSL}`,
+ 
+     camera.aspect = width / height;
+     camera.updateProjectionMatrix();
+-    // 画幅变化后重新计算展示机位距离，保证整块沙盘仍在画面内
+-    if (displayActive) applyDisplayPose();
++    // 画幅变化后重新计算展示机位距离，保证整块沙盘仍在画面内；
++    // 地标聚焦期间保持当前机位，避免 resize 把镜头拉回全景
++    if (displayActive && !landmarkFocus) applyDisplayPose();
+   }
+ 
+   /* ----------------------- 阴影 texel snapping ----------------------- */
+@@ -2754,12 +3160,18 @@ ${FACADE_AO_GLSL}`,
+       controls.update();
+       stepFocus();
+     }
+-    if (displayActive) updateDisplayZoom();
++    if (displayActive) {
++      // 聚焦 / 返回动画在渲染前推进，相机与目标同时插值，帧率无关且不阻塞
++      stepLandmarkFocus(performance.now());
++      updateDisplayZoom();
++    }
++    // 动画跨越的机位距离区间很大（全景 12km ↔ 聚焦 600m），期间不按缩放区间夹紧
++    const animatingLandmarkFocus = isLandmarkFocusAnimating();
+     lastClamp = displayActive
+       ? applyCameraConstraints(camera.position, controls.target, heightAt, {
+           skipHorizontal: true,
+-          minDistance: controls.minDistance,
+-          maxDistance: controls.maxDistance,
++          minDistance: animatingLandmarkFocus ? 0 : controls.minDistance,
++          maxDistance: animatingLandmarkFocus ? Number.POSITIVE_INFINITY : controls.maxDistance,
+           clearance: 40,
+         })
+       : applyCameraConstraints(camera.position, controls.target, heightAt);
+@@ -2905,6 +3317,14 @@ ${FACADE_AO_GLSL}`,
+     setDisplayMode,
+     setDisplayDistance,
+     getDisplayState,
++    pickLandmark,
++    setLandmarkHover,
++    focusLandmark,
++    returnFromLandmarkFocus,
++    cancelLandmarkFocus,
++    getLandmarkFocus,
++    isLandmarkFocusAnimating,
++    getLandmarkScreenPoint,
+     getCameraState,
+     projectToScreen,
+     resize,
+diff --git a/src/scene/displayCamera.test.ts b/src/scene/displayCamera.test.ts
+index 3cb37ce..1abc82a 100644
+--- a/src/scene/displayCamera.test.ts
++++ b/src/scene/displayCamera.test.ts
+@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
+ import {
+   DISPLAY_VIEW,
+   DISPLAY_ZOOM,
++  LANDMARK_FOCUS,
+   boardCorners,
+   clampDisplayOrbit,
+   displayBuildingNearRadius,
+@@ -13,6 +14,11 @@ import {
+   displayTargetLift,
+   displayViewDirection,
+   fitDisplayDistance,
++  focusEase,
++  focusProgress,
++  landmarkFocusCamera,
++  landmarkFocusLimits,
++  lerpPose,
+   projectToNdc,
+ } from './displayCamera';
+ 
+@@ -149,3 +155,75 @@ describe('展示缩放相位', () => {
+     expect(displayBuildingNearRadius(10_000)).toBe(2400);
+   });
+ });
++
++describe('地标聚焦机位与动画', () => {
++  it('参数：600m 机位、700ms、聚焦后夹在 300–1500m', () => {
++    expect(LANDMARK_FOCUS.distanceMeters).toBe(600);
++    expect(LANDMARK_FOCUS.durationMs).toBe(700);
++    const limits = landmarkFocusLimits();
++    expect(limits.minDistance).toBe(300);
++    expect(limits.maxDistance).toBe(1500);
++  });
++
++  it('保持视线方向，把相机放到目标点外 600m', () => {
++    const target = { x: 120, y: 180, z: -60 };
++    const direction = { x: -3, y: 5, z: 4 };
++    const { camera, distance } = landmarkFocusCamera(target, direction);
++    expect(distance).toBe(600);
++
++    const offset = {
++      x: camera.x - target.x,
++      y: camera.y - target.y,
++      z: camera.z - target.z,
++    };
++    const length = Math.hypot(offset.x, offset.y, offset.z);
++    expect(length).toBeCloseTo(600, 6);
++    // 方向不变（仅归一化）
++    const source = Math.hypot(direction.x, direction.y, direction.z);
++    expect(offset.x / length).toBeCloseTo(direction.x / source, 6);
++    expect(offset.y / length).toBeCloseTo(direction.y / source, 6);
++    expect(offset.z / length).toBeCloseTo(direction.z / source, 6);
++  });
++
++  it('零方向退回默认展示视线，非法距离回退 600m', () => {
++    const target = { x: 0, y: 100, z: 0 };
++    const { camera, distance } = landmarkFocusCamera(target, { x: 0, y: 0, z: 0 }, Number.NaN);
++    expect(distance).toBe(LANDMARK_FOCUS.distanceMeters);
++    const direction = displayViewDirection();
++    const offset = {
++      x: camera.x - target.x,
++      y: camera.y - target.y,
++      z: camera.z - target.z,
++    };
++    expect(offset.x).toBeCloseTo(direction.x * 600, 6);
++    expect(offset.y).toBeCloseTo(direction.y * 600, 6);
++    expect(offset.z).toBeCloseTo(direction.z * 600, 6);
++  });
++
++  it('进度按时间线性推进并夹到 0–1，缓动两端速度为 0', () => {
++    expect(focusProgress(1000, 1000, 700)).toBe(0);
++    expect(focusProgress(1000, 1350, 700)).toBeCloseTo(0.5, 6);
++    expect(focusProgress(1000, 2000, 700)).toBe(1);
++    expect(focusProgress(Number.NaN, 2000, 700)).toBe(0);
++
++    expect(focusEase(0)).toBe(0);
++    expect(focusEase(0.5)).toBeCloseTo(0.5, 6);
++    expect(focusEase(1)).toBe(1);
++    // smoothstep：靠近两端的变化量小于中段
++    expect(focusEase(0.1) - focusEase(0)).toBeLessThan(focusEase(0.55) - focusEase(0.45));
++    expect(focusEase(1) - focusEase(0.9)).toBeLessThan(focusEase(0.55) - focusEase(0.45));
++  });
++
++  it('机位插值端点精确、中点取平均', () => {
++    const from = { x: 0, y: 300, z: 0, targetX: 0, targetY: 0, targetZ: 0 };
++    const to = { x: 600, y: 700, z: -400, targetX: 100, targetY: 160, targetZ: -40 };
++    expect(lerpPose(from, to, 0)).toEqual(from);
++    expect(lerpPose(from, to, 1)).toEqual(to);
++    const middle = lerpPose(from, to, 0.5);
++    expect(middle.x).toBeCloseTo(300, 6);
++    expect(middle.y).toBeCloseTo(500, 6);
++    expect(middle.targetY).toBeCloseTo(80, 6);
++    // 越界 t 自动夹紧
++    expect(lerpPose(from, to, 2)).toEqual(to);
++  });
++});
+diff --git a/src/scene/displayCamera.ts b/src/scene/displayCamera.ts
+index bc3a254..2a75c74 100644
+--- a/src/scene/displayCamera.ts
++++ b/src/scene/displayCamera.ts
+@@ -59,12 +59,37 @@ export const DISPLAY_ZOOM = {
+   buildingNearMaxM: 2400,
+ } as const;
+ 
++/**
++ * 地标聚焦（展示模式）：点击地标后 700ms 推到 600m 机位，
++ * 到达后仍可自由旋转 / 缩放，距离夹在 300–1500m。
++ */
++export const LANDMARK_FOCUS = {
++  /** 聚焦机位到地标的距离，米 */
++  distanceMeters: 600,
++  /** 聚焦后的近景缩放下限，米 */
++  minDistanceMeters: 300,
++  /** 聚焦后的缩放上限，米 */
++  maxDistanceMeters: 1500,
++  /** 推近 / 退回动画时长，毫秒 */
++  durationMs: 700,
++} as const;
++
+ export interface Vec3 {
+   x: number;
+   y: number;
+   z: number;
+ }
+ 
++/** 相机 + 目标的完整机位采样（聚焦动画的插值单位） */
++export interface PoseSample {
++  x: number;
++  y: number;
++  z: number;
++  targetX: number;
++  targetY: number;
++  targetZ: number;
++}
++
+ export interface DisplayPoseInput {
+   /** 画幅比例 width / height */
+   aspect: number;
+@@ -173,6 +198,71 @@ export function displayViewDirection(
+   };
+ }
+ 
++/* ------------------------------------------------------------------ *
++ * 地标聚焦：机位、缩放夹紧与 700ms 缓动（纯函数，可单测）
++ * ------------------------------------------------------------------ */
++
++/** 聚焦后的缩放区间：300–1500m */
++export function landmarkFocusLimits(): { minDistance: number; maxDistance: number } {
++  return {
++    minDistance: LANDMARK_FOCUS.minDistanceMeters,
++    maxDistance: LANDMARK_FOCUS.maxDistanceMeters,
++  };
++}
++
++/**
++ * 聚焦机位：保持当前视线方向，把相机放到目标点外 `distanceMeters` 处。
++ * direction 为「相机 − 目标」方向（无需预先归一化），零向量时退回默认展示视线。
++ */
++export function landmarkFocusCamera(
++  target: Vec3,
++  direction: Vec3,
++  distanceMeters: number = LANDMARK_FOCUS.distanceMeters,
++): { camera: Vec3; distance: number } {
++  const safeDistance =
++    Number.isFinite(distanceMeters) && distanceMeters > 0
++      ? distanceMeters
++      : LANDMARK_FOCUS.distanceMeters;
++  const length = Math.hypot(direction.x, direction.y, direction.z);
++  const unit =
++    length > 1e-6
++      ? { x: direction.x / length, y: direction.y / length, z: direction.z / length }
++      : displayViewDirection();
++  return {
++    camera: {
++      x: target.x + unit.x * safeDistance,
++      y: target.y + unit.y * safeDistance,
++      z: target.z + unit.z * safeDistance,
++    },
++    distance: safeDistance,
++  };
++}
++
++/** 动画进度 0–1（基于时间戳，与帧率无关） */
++export function focusProgress(startedAt: number, now: number, durationMs: number): number {
++  if (!Number.isFinite(startedAt) || !Number.isFinite(now)) return 0;
++  const duration = Number.isFinite(durationMs) ? Math.max(1, durationMs) : LANDMARK_FOCUS.durationMs;
++  return clamp01((now - startedAt) / duration);
++}
++
++/** 缓动曲线：smoothstep，两端速度为 0，起步 / 收尾都不突兀 */
++export function focusEase(progress: number): number {
++  return smoothstep(0, 1, clamp01(progress));
++}
++
++/** 机位线性插值（相机与目标同时插值，用于聚焦 / 返回动画） */
++export function lerpPose(from: PoseSample, to: PoseSample, t: number): PoseSample {
++  const k = clamp01(Number.isFinite(t) ? t : 0);
++  return {
++    x: from.x + (to.x - from.x) * k,
++    y: from.y + (to.y - from.y) * k,
++    z: from.z + (to.z - from.z) * k,
++    targetX: from.targetX + (to.targetX - from.targetX) * k,
++    targetY: from.targetY + (to.targetY - from.targetY) * k,
++    targetZ: from.targetZ + (to.targetZ - from.targetZ) * k,
++  };
++}
++
+ /** 世界点 → 相机 NDC（x/y ∈ [-1,1]，depth 为相机前方距离） */
+ export function projectToNdc(
+   point: Vec3,
+diff --git a/src/scene/landmarks.test.ts b/src/scene/landmarks.test.ts
+index 7f95af7..5a28f75 100644
+--- a/src/scene/landmarks.test.ts
++++ b/src/scene/landmarks.test.ts
+@@ -7,6 +7,9 @@ import {
+   buildLandmarkGeometry,
+   landmarkAlpha,
+   landmarkDistance,
++  landmarkFocusTargetY,
++  landmarkIdAtVertex,
++  resolveLandmarkForLabel,
+   type LandmarkDefinition,
+ } from './landmarks';
+ 
+@@ -159,3 +162,95 @@ describe('地标 LOD 与几何预算', () => {
+     }
+   });
+ });
++
++describe('地标面拾取与聚焦参数', () => {
++  it('合并几何记录每段索引区间，faceIndex 换回顶点后能反查地标', () => {
++    const definitions = buildLandmarkDefinitions({
++      cityId: 'zhuzhou',
++      roads: zhuzhouRoads,
++      buildings: [building(182.7, 152, 117)],
++      poiFile: null,
++      frame: { toEnu: () => ({ east: 0, north: 0, up: 0 }) },
++      heightAt: () => HEIGHT,
++      landmarkBuildingId: 0,
++    });
++    const built = buildLandmarkGeometry(definitions, () => HEIGHT);
++    const index = built.geometry.getIndex()!;
++    expect(index).not.toBeNull();
++
++    expect(built.ranges.length).toBe(3);
++    for (const range of built.ranges) {
++      expect(range.indexCount).toBeGreaterThan(0);
++      expect(range.count).toBeGreaterThanOrEqual(range.indexCount / 3);
++      // 区间首尾顶点都能反查到自己
++      expect(landmarkIdAtVertex(built.ranges, range.start)).toBe(range.id);
++      expect(landmarkIdAtVertex(built.ranges, range.start + range.count - 1)).toBe(range.id);
++      // 索引区间里的顶点必须落在该地标的顶点区间内
++      const firstVertex = index.getX(range.indexStart);
++      expect(firstVertex).toBeGreaterThanOrEqual(range.start);
++      expect(firstVertex).toBeLessThan(range.start + range.count);
++    }
++
++    expect(landmarkIdAtVertex(built.ranges, -1)).toBeNull();
++    expect(landmarkIdAtVertex(built.ranges, Number.NaN)).toBeNull();
++    expect(landmarkIdAtVertex(built.ranges, built.vertices)).toBeNull();
++  });
++
++  it('展示标签按名称 / 别名匹配到地标，不误匹配旁边的其它 POI', () => {
++    const definitions = buildLandmarkDefinitions({
++      cityId: 'zhuzhou',
++      roads: zhuzhouRoads,
++      buildings: [building(182.7, 152, 117)],
++      poiFile: null,
++      frame: { toEnu: () => ({ east: 0, north: 0, up: 0 }) },
++      heightAt: () => HEIGHT,
++      landmarkBuildingId: 0,
++    });
++
++    // 名称精确匹配
++    expect(resolveLandmarkForLabel(definitions, { name: '株洲大桥' })?.id).toBe(
++      'zz-zhuzhou-bridge',
++    );
++    expect(resolveLandmarkForLabel(definitions, { name: '天元大桥' })?.id).toBe(
++      'zz-tianyuan-bridge',
++    );
++    // 「神农城」标签与神农塔名称不同，走别名
++    expect(resolveLandmarkForLabel(definitions, { name: '神农城' })?.id).toBe(
++      'zz-shennong-tower',
++    );
++    // 普通 POI 标签不可点击（即使位置就在地标旁边）
++    expect(resolveLandmarkForLabel(definitions, { name: '某公园' })).toBeNull();
++    expect(resolveLandmarkForLabel(definitions, { name: '神农湖' })).toBeNull();
++  });
++
++  it('聚焦目标高度：塔 55%、楼阁半高、桥面 +10m', () => {
++    const definition: LandmarkDefinition = {
++      id: 'tower',
++      kind: 'tower',
++      titleZh: '测试塔',
++      east: 0,
++      north: 0,
++      yaw: 0,
++      height: 293,
++    };
++    expect(landmarkFocusTargetY(definition, 50)).toBeCloseTo(50 + 293 * 0.55, 6);
++
++    const pavilion: LandmarkDefinition = {
++      ...definition,
++      kind: 'pavilion',
++      height: 32,
++    };
++    expect(landmarkFocusTargetY(pavilion, 20)).toBeCloseTo(36, 6);
++
++    const bridge: LandmarkDefinition = {
++      id: 'bridge',
++      kind: 'bridge',
++      titleZh: '测试桥',
++      east: 0,
++      north: 0,
++      yaw: 0,
++      deckTopY: 80,
++    };
++    expect(landmarkFocusTargetY(bridge, 10)).toBeCloseTo(90, 6);
++  });
++});
+diff --git a/src/scene/landmarks.ts b/src/scene/landmarks.ts
+index 7fa794f..c2ca7ab 100644
+--- a/src/scene/landmarks.ts
++++ b/src/scene/landmarks.ts
+@@ -65,6 +65,9 @@ export interface LandmarkRange {
+   /** 起始顶点（不是 float 下标） */
+   start: number;
+   count: number;
++  /** 该地标在索引缓冲里的起始下标（拾取时用 drawRange 限定求交范围） */
++  indexStart: number;
++  indexCount: number;
+ }
+ 
+ export interface LandmarkGeometryResult {
+@@ -353,6 +356,68 @@ export function landmarkDistance(
+   return Math.hypot(cameraEast - definition.east, cameraNorth - definition.north);
+ }
+ 
++/**
++ * 合并几何顶点下标 → 地标 id。
++ * 拾取时先用索引缓冲把 faceIndex 换成顶点下标，再按地标的连续顶点区间反查。
++ */
++export function landmarkIdAtVertex(
++  ranges: readonly Pick<LandmarkRange, 'id' | 'start' | 'count'>[],
++  vertexIndex: number,
++): string | null {
++  if (!Number.isInteger(vertexIndex) || vertexIndex < 0) return null;
++  for (const range of ranges) {
++    if (vertexIndex >= range.start && vertexIndex < range.start + range.count) {
++      return range.id;
++    }
++  }
++  return null;
++}
++
++/** 展示标签名与地标名不一致时的别名（神农城标签对应神农塔） */
++export const LANDMARK_LABEL_ALIASES: Readonly<Record<string, string>> = {
++  神农城: 'zz-shennong-tower',
++};
++
++export interface LandmarkLabelPoint {
++  name: string;
++}
++
++/**
++ * 展示标签 → 地标：先按名称精确匹配（株洲大桥 / 杜甫江阁 等），
++ * 名称不同时查别名（神农城 → 神农塔）。不做距离兜底，避免旁边的公园 / 邮局
++ * 标签被误当成地标点击入口。
++ */
++export function resolveLandmarkForLabel(
++  definitions: readonly LandmarkDefinition[],
++  label: LandmarkLabelPoint,
++): LandmarkDefinition | null {
++  const exact = definitions.find((definition) => definition.titleZh === label.name);
++  if (exact) return exact;
++  const aliasId = LANDMARK_LABEL_ALIASES[label.name];
++  if (!aliasId) return null;
++  return definitions.find((definition) => definition.id === aliasId) ?? null;
++}
++
++/**
++ * 聚焦目标高度：塔取 55% 塔高、楼阁取半高、桥取桥面上方 10m，
++ * 让 600m 机位把塔身 / 桥面放在画面中心，而不是只看地基。
++ */
++export function landmarkFocusTargetY(
++  definition: LandmarkDefinition,
++  groundY: number,
++): number {
++  if (definition.kind === 'tower') {
++    return groundY + (definition.height ?? 200) * 0.55;
++  }
++  if (definition.kind === 'pavilion') {
++    return groundY + (definition.height ?? 32) * 0.5;
++  }
++  if (definition.kind === 'bridge') {
++    return (definition.deckTopY ?? groundY + 15) + 10;
++  }
++  return groundY + 20;
++}
++
+ /** 近档 alpha：与建筑 LOD 同一条 410–560m 曲线，64 档量化 */
+ export function landmarkAlpha(
+   distance: number,
+@@ -945,8 +1010,15 @@ export function buildLandmarkGeometry(
+     if (shell.indices.length === 0) continue;
+ 
+     const start = merged.positions.length / 3;
++    const indexStart = merged.indices.length;
+     appendTransformed(merged, shell, definition);
+-    ranges.push({ id: definition.id, start, count: merged.positions.length / 3 - start });
++    ranges.push({
++      id: definition.id,
++      start,
++      count: merged.positions.length / 3 - start,
++      indexStart,
++      indexCount: merged.indices.length - indexStart,
++    });
+   }
+ 
+   const geometry = new THREE.BufferGeometry();
+diff --git a/src/styles.css b/src/styles.css
+index af52ec1..1864eda 100644
+--- a/src/styles.css
++++ b/src/styles.css
+@@ -661,6 +661,66 @@ html[data-display='1'] #bench-panel {
+   border-radius: 4px;
+ }
+ 
++/* 地标聚焦胶囊：右上角、城市切换下方，「地标名 · 返回全景」 */
++.display__focus {
++  position: absolute;
++  top: 76px;
++  right: 34px;
++  display: flex;
++  align-items: center;
++  gap: 7px;
++  padding: 7px 15px 7px 11px;
++  border: 1px solid rgba(93, 77, 55, 0.22);
++  border-radius: 999px;
++  background: rgba(255, 251, 242, 0.9);
++  box-shadow: 0 8px 22px rgba(93, 77, 55, 0.14);
++  color: #5a4c38;
++  font: inherit;
++  font-size: 12px;
++  letter-spacing: 0.04em;
++  cursor: pointer;
++  pointer-events: auto;
++  transition:
++    border-color 160ms ease,
++    box-shadow 160ms ease,
++    color 160ms ease;
++}
++
++.display__focus[hidden] {
++  display: none;
++}
++
++.display__focus:hover {
++  border-color: rgba(93, 77, 55, 0.44);
++  box-shadow: 0 10px 26px rgba(93, 77, 55, 0.2);
++  color: #3c3328;
++}
++
++.display__focus:focus-visible {
++  outline: 1px solid rgba(93, 77, 55, 0.5);
++  outline-offset: 2px;
++}
++
++.display__focus-dot {
++  width: 6px;
++  height: 6px;
++  border-radius: 50%;
++  background: #c0593f;
++  box-shadow: 0 0 0 2px rgba(192, 89, 63, 0.18);
++}
++
++.display__focus-name {
++  font-weight: 600;
++}
++
++.display__focus-sep {
++  color: #a99a82;
++}
++
++.display__focus-action {
++  color: #8d7c63;
++}
++
+ .display__exit {
+   position: absolute;
+   right: 32px;
+@@ -804,3 +864,21 @@ html[data-display='1'] #bench-panel {
+ .display-label__name {
+   padding-right: 2px;
+ }
++
++/* 可点击的地标标签：手型光标 + 悬停描边，表示「点标签 = 点地标」 */
++.display-label--selectable {
++  cursor: pointer;
++}
++
++.display-label--selectable .display-label__capsule {
++  transition:
++    border-color 140ms ease,
++    box-shadow 140ms ease,
++    transform 140ms ease;
++}
++
++.display-label--selectable:hover .display-label__capsule {
++  border-color: rgba(93, 77, 55, 0.42);
++  box-shadow: 0 6px 18px rgba(93, 77, 55, 0.22);
++  transform: translate(-50%, -100%) scale(1.03);
++}
+diff --git a/src/ui/displayLabels.ts b/src/ui/displayLabels.ts
+index e5920c2..5b6aa66 100644
+--- a/src/ui/displayLabels.ts
++++ b/src/ui/displayLabels.ts
+@@ -232,17 +232,26 @@ export interface DisplayLabelProjector {
+ export interface DisplayLabelLayerOptions {
+   root: HTMLElement;
+   projector: DisplayLabelProjector;
++  /** 可点击标签（展示模式的地标）被点中时回调 */
++  onSelect?: (spec: DisplayLabelSpec) => void;
++  /** 哪些标签可点击；缺省不可点击 */
++  isSelectable?: (spec: DisplayLabelSpec) => boolean;
+ }
+ 
+ /** 展示标签 DOM 层：逐帧只写 transform / opacity */
+ export class DisplayLabelLayer {
+   private readonly root: HTMLElement;
+   private readonly projector: DisplayLabelProjector;
++  private readonly onSelect?: (spec: DisplayLabelSpec) => void;
++  private readonly isSelectable?: (spec: DisplayLabelSpec) => boolean;
+   private readonly elements = new Map<string, HTMLElement>();
+   private readonly opacities = new Map<string, number>();
+   /** 四层引线高度（0 / 22 / 44 / 66px）：碰撞时依次换层避让，尽量不丢标签 */
+   private readonly liftIndex = new Map<string, number>();
+   private readonly currentLift = new Map<string, number>();
++  /** 当前可点击的标签 id 与规格（点击时读取最新 spec） */
++  private readonly selectableIds = new Set<string>();
++  private readonly specById = new Map<string, DisplayLabelSpec>();
+   private specs: readonly DisplayLabelSpec[] = [];
+   private visibleCount = 0;
+   private hidden = false;
+@@ -252,10 +261,14 @@ export class DisplayLabelLayer {
+   constructor(options: DisplayLabelLayerOptions) {
+     this.root = options.root;
+     this.projector = options.projector;
++    this.onSelect = options.onSelect;
++    this.isSelectable = options.isSelectable;
+   }
+ 
+   setSpecs(specs: readonly DisplayLabelSpec[]): void {
+     this.specs = specs;
++    this.specById.clear();
++    this.selectableIds.clear();
+     const ids = new Set(specs.map((spec) => spec.id));
+     for (const [id, element] of this.elements) {
+       if (ids.has(id)) continue;
+@@ -266,31 +279,61 @@ export class DisplayLabelLayer {
+       this.currentLift.delete(id);
+     }
+     specs.forEach((spec, index) => {
+-      if (this.elements.has(spec.id)) return;
+-      const level = index % 4;
+-      const lift = level * 22;
+-      const el = document.createElement('div');
+-      el.className = 'display-label';
+-      el.dataset.kind = spec.kind;
+-      el.dataset.labelId = spec.id;
+-      el.style.setProperty('--lift', `${lift}px`);
+-      el.innerHTML =
+-        '<span class="display-label__dot"></span>' +
+-        '<span class="display-label__leader"></span>' +
+-        '<span class="display-label__capsule">' +
+-        `<span class="display-label__icon">${DISPLAY_ICON_SVG[spec.kind]}</span>` +
+-        '<span class="display-label__name"></span>' +
+-        '</span>';
++      this.specById.set(spec.id, spec);
++      const selectable = Boolean(this.onSelect) && (this.isSelectable?.(spec) ?? false);
++      if (selectable) this.selectableIds.add(spec.id);
++
++      let el = this.elements.get(spec.id);
++      if (!el) {
++        const level = index % 4;
++        const lift = level * 22;
++        el = document.createElement('div');
++        el.className = 'display-label';
++        el.dataset.kind = spec.kind;
++        el.dataset.labelId = spec.id;
++        el.style.setProperty('--lift', `${lift}px`);
++        el.innerHTML =
++          '<span class="display-label__dot"></span>' +
++          '<span class="display-label__leader"></span>' +
++          '<span class="display-label__capsule">' +
++          `<span class="display-label__icon">${DISPLAY_ICON_SVG[spec.kind]}</span>` +
++          '<span class="display-label__name"></span>' +
++          '</span>';
++        this.root.append(el);
++        this.elements.set(spec.id, el);
++        this.opacities.set(spec.id, 0);
++        this.liftIndex.set(spec.id, level);
++        this.currentLift.set(spec.id, lift);
++        // 标签点击 / 回车也算点中地标；是否生效由 selectableIds 决定
++        el.addEventListener('click', () => this.handleSelect(spec.id));
++        el.addEventListener('keydown', (event) => {
++          if (event.key !== 'Enter' && event.key !== ' ') return;
++          event.preventDefault();
++          this.handleSelect(spec.id);
++        });
++      }
+       const nameEl = el.querySelector<HTMLElement>('.display-label__name');
+       if (nameEl) nameEl.textContent = spec.name;
+-      this.root.append(el);
+-      this.elements.set(spec.id, el);
+-      this.opacities.set(spec.id, 0);
+-      this.liftIndex.set(spec.id, level);
+-      this.currentLift.set(spec.id, lift);
++      // 可点击标签加手型与键盘可达性；不可点击的保持纯装饰
++      el.classList.toggle('display-label--selectable', selectable);
++      if (selectable) {
++        el.setAttribute('role', 'button');
++        el.tabIndex = 0;
++      } else {
++        el.removeAttribute('role');
++        el.removeAttribute('tabindex');
++      }
++      const currentOpacity = this.opacities.get(spec.id) ?? 0;
++      el.style.pointerEvents = currentOpacity > 0 && selectable ? 'auto' : 'none';
+     });
+   }
+ 
++  private handleSelect(id: string): void {
++    if (!this.onSelect || !this.selectableIds.has(id)) return;
++    const spec = this.specById.get(id);
++    if (spec) this.onSelect(spec);
++  }
++
+   setVisible(visible: boolean): void {
+     this.hidden = !visible;
+     this.root.hidden = !visible;
+@@ -321,7 +364,10 @@ export class DisplayLabelLayer {
+     if (this.opacities.get(id) === value) return;
+     this.opacities.set(id, value);
+     const el = this.elements.get(id);
+-    if (el) el.style.opacity = String(value);
++    if (!el) return;
++    el.style.opacity = String(value);
++    // 只有「可见 + 可点击」的标签接收指针事件，淡出 / 剔重后的标签不拦截画布点击
++    el.style.pointerEvents = value > 0 && this.selectableIds.has(id) ? 'auto' : 'none';
+   }
+ 
+   update(viewport: DisplayLabelViewport): void {
+@@ -417,6 +463,8 @@ export class DisplayLabelLayer {
+     this.opacities.clear();
+     this.liftIndex.clear();
+     this.currentLift.clear();
++    this.selectableIds.clear();
++    this.specById.clear();
+     this.specs = [];
+     this.visibleCount = 0;
+   }
+diff --git a/tests/smoke.spec.ts b/tests/smoke.spec.ts
+index 81d805e..8a2441d 100644
+--- a/tests/smoke.spec.ts
++++ b/tests/smoke.spec.ts
+@@ -1834,3 +1834,222 @@ test('M2 建筑 LOD 关闭对照：?lod=0 全部近档', async ({ page }) => {
+   expect(report.drawCalls).toBeLessThanOrEqual(30);
+   expect(consoleErrors).toEqual([]);
+ });
++
++test('M6 展示模式：悬停地标高亮、点击聚焦 600m、缩放夹紧、胶囊 / ESC 返回', async ({ page }) => {
++  const consoleErrors: string[] = [];
++  page.on('console', (message) => {
++    if (message.type() === 'error') consoleErrors.push(message.text());
++  });
++  page.on('pageerror', (error) => consoleErrors.push(`pageerror: ${error.message}`));
++
++  await page.goto('/?view=display&city=zhuzhou&quality=high');
++  await page.waitForFunction(() => window.__PERF_API__?.ready === true, undefined, {
++    timeout: 120000,
++  });
++  await page.waitForTimeout(1200);
++
++  const initial = await page.evaluate(() => window.__PERF_API__!.getReport());
++  const panoramaDistance = initial.camera.distance;
++  const landmarks = await page.evaluate(() => window.__PERF_API__!.getLandmarks());
++  console.log('[smoke] M6 初始', {
++    panoramaDistance,
++    landmarks: landmarks.map((item) => item.id),
++    focus: initial.display.focus,
++  });
++  expect(initial.display.active).toBe(true);
++  expect(panoramaDistance).toBeGreaterThan(3000);
++  expect(initial.display.focus.phase).toBe('idle');
++  expect(landmarks.map((item) => item.id)).toEqual([
++    'zz-shennong-tower',
++    'zz-zhuzhou-bridge',
++    'zz-tianyuan-bridge',
++  ]);
++  const tower = landmarks.find((item) => item.id === 'zz-shennong-tower')!;
++
++  // 推近到 1200m 让地标进入近档，等拾取链路就绪
++  await page.evaluate(() => window.__PERF_API__!.setDisplayDistance(1200));
++  await page.waitForFunction(
++    () => {
++      const api = window.__PERF_API__!;
++      const point = api.getLandmarkScreenPoint('zz-shennong-tower');
++      return Boolean(point && point.visible && api.pickLandmarkAt(point.x, point.y));
++    },
++    undefined,
++    { timeout: 40_000 },
++  );
++  const towerPoint = await page.evaluate(
++    () => window.__PERF_API__!.getLandmarkScreenPoint('zz-shennong-tower'),
++  );
++  expect(towerPoint).not.toBeNull();
++  expect(towerPoint!.visible).toBe(true);
++  expect(
++    await page.evaluate(
++      ({ x, y }) => window.__PERF_API__!.pickLandmarkAt(x, y),
++      { x: towerPoint!.x, y: towerPoint!.y },
++    ),
++  ).toBe('zz-shennong-tower');
++
++  // 悬停：光标手型 + 地标 id 进入快照，landmark 仍只有 1 个 draw call
++  const beforeHover = await page.evaluate(() => window.__PERF_API__!.getReport());
++  await page.mouse.move(towerPoint!.x, towerPoint!.y);
++  await page.waitForTimeout(700);
++  const hovered = await page.evaluate(() => window.__PERF_API__!.getReport());
++  const canvasCursor = await page.evaluate(
++    () => document.querySelector<HTMLCanvasElement>('#scene-canvas')!.style.cursor,
++  );
++  console.log('[smoke] M6 悬停', {
++    cursor: canvasCursor,
++    hover: hovered.display.hover,
++    drawCalls: `${beforeHover.drawCalls} → ${hovered.drawCalls}`,
++    landmarkDrawCalls: hovered.lod.landmarks.drawCalls,
++  });
++  expect(canvasCursor).toBe('pointer');
++  expect(hovered.display.hover).toBe('zz-shennong-tower');
++  expect(hovered.lod.landmarks.drawCalls).toBe(1);
++  // 仅顶点色提亮，不新增 draw call / 材质
++  expect(hovered.drawCalls).toBe(beforeHover.drawCalls);
++
++  // 点击地标：700ms 动画 → 600m 机位，到达后夹在 300–1500m
++  await page.mouse.down();
++  await page.mouse.up();
++  await page.waitForFunction(
++    () => window.__PERF_API__!.getLandmarkFocus().phase === 'focused',
++    undefined,
++    { timeout: 30_000 },
++  );
++  const focused = await page.evaluate(() => window.__PERF_API__!.getReport());
++  const capsuleText = await page.locator('#display-focus').textContent();
++  console.log('[smoke] M6 聚焦', {
++    focus: focused.display.focus,
++    camera: focused.camera,
++    min: focused.display.minDistance,
++    max: focused.display.maxDistance,
++  });
++  expect(focused.display.focus.phase).toBe('focused');
++  expect(focused.display.focus.id).toBe('zz-shennong-tower');
++  expect(focused.display.focus.titleZh).toBe('神农塔');
++  expect(focused.camera.distance).toBeCloseTo(600, 0);
++  expect(focused.camera.targetX).toBeCloseTo(tower.east, 0);
++  expect(focused.camera.targetY).toBeCloseTo(tower.targetY, 0);
++  expect(focused.camera.targetZ).toBeCloseTo(-tower.north, 0);
++  expect(focused.display.minDistance).toBe(300);
++  expect(focused.display.maxDistance).toBe(1500);
++  expect(focused.lod.landmarks.drawCalls).toBe(1);
++  await expect(page.locator('#display-focus')).toBeVisible();
++  expect(capsuleText?.replace(/\s+/g, '')).toContain('神农塔·返回全景');
++  await page.screenshot({ path: resolve(OUT_DIR, 'm6-focus-600m.png') });
++
++  // 到达后仍可自由缩放，距离夹在 300–1500m
++  await page.mouse.move(720, 450);
++  for (let i = 0; i < 12; i += 1) await page.mouse.wheel(0, 500);
++  await page.waitForTimeout(800);
++  const zoomOut = await page.evaluate(() => window.__PERF_API__!.getReport());
++  for (let i = 0; i < 22; i += 1) await page.mouse.wheel(0, -500);
++  await page.waitForTimeout(800);
++  const zoomIn = await page.evaluate(() => window.__PERF_API__!.getReport());
++  console.log('[smoke] M6 聚焦缩放', {
++    out: zoomOut.camera.distance,
++    in: zoomIn.camera.distance,
++  });
++  expect(zoomOut.camera.distance).toBeLessThanOrEqual(1502);
++  expect(zoomOut.camera.distance).toBeGreaterThan(1400);
++  expect(zoomIn.camera.distance).toBeGreaterThanOrEqual(298);
++  expect(zoomIn.camera.distance).toBeLessThan(400);
++  expect(zoomIn.display.focus.phase).toBe('focused');
++
++  // 胶囊按钮返回进入聚焦前的机位与缩放区间
++  await page.click('#display-focus');
++  await page.waitForFunction(
++    () => window.__PERF_API__!.getLandmarkFocus().phase === 'idle',
++    undefined,
++    { timeout: 30_000 },
++  );
++  const returned = await page.evaluate(() => window.__PERF_API__!.getReport());
++  console.log('[smoke] M6 胶囊返回', {
++    distance: returned.camera.distance,
++    min: returned.display.minDistance,
++    max: returned.display.maxDistance,
++  });
++  expect(returned.display.active).toBe(true);
++  expect(returned.display.focus.phase).toBe('idle');
++  expect(returned.camera.distance).toBeCloseTo(1200, 0);
++  expect(returned.display.minDistance).toBe(500);
++  await expect(page.locator('#display-focus')).toBeHidden();
++
++  // 全景下点「神农城」标签 = 点中神农塔
++  await page.evaluate(() => window.__PERF_API__!.resetView());
++  await page.waitForFunction(
++    () => {
++      const host = document.querySelector<HTMLElement>(
++        '#display-labels [data-label-id="landmark-shennongcheng"]',
++      );
++      return Boolean(host && Number(host.style.opacity) > 0.9 && host.style.pointerEvents === 'auto');
++    },
++    undefined,
++    { timeout: 30_000 },
++  );
++  const labelBox = await page
++    .locator('#display-labels [data-label-id="landmark-shennongcheng"] .display-label__capsule')
++    .boundingBox();
++  expect(labelBox).not.toBeNull();
++  await page.mouse.click(
++    (labelBox?.x ?? 0) + (labelBox?.width ?? 0) / 2,
++    (labelBox?.y ?? 0) + (labelBox?.height ?? 0) / 2,
++  );
++  await page.waitForFunction(
++    () => window.__PERF_API__!.getLandmarkFocus().phase === 'focused',
++    undefined,
++    { timeout: 30_000 },
++  );
++  const labelFocused = await page.evaluate(() => window.__PERF_API__!.getReport());
++  expect(labelFocused.display.focus.id).toBe('zz-shennong-tower');
++  expect(labelFocused.camera.distance).toBeCloseTo(600, 0);
++
++  // ESC 回全景，仍留在展示模式
++  await page.keyboard.press('Escape');
++  await page.waitForFunction(
++    () => window.__PERF_API__!.getLandmarkFocus().phase === 'idle',
++    undefined,
++    { timeout: 30_000 },
++  );
++  const escaped = await page.evaluate(() => window.__PERF_API__!.getReport());
++  console.log('[smoke] M6 ESC 返回', { distance: escaped.camera.distance, active: escaped.display.active });
++  expect(escaped.display.active).toBe(true);
++  expect(escaped.display.focus.phase).toBe('idle');
++  expect(escaped.camera.distance).toBeCloseTo(panoramaDistance, 0);
++  await expect(page.locator('#display-focus')).toBeHidden();
++
++  // 点空白不聚焦
++  await page.mouse.click(150, 800);
++  await page.waitForTimeout(400);
++  expect(await page.evaluate(() => window.__PERF_API__!.getReport().display.focus.phase)).toBe(
++    'idle',
++  );
++
++  // 聚焦中退出展示：状态 / 控制区间 / 胶囊 / 光标全部清理
++  await page.evaluate(() => window.__PERF_API__!.focusLandmark('zz-shennong-tower'));
++  await page.waitForFunction(
++    () => window.__PERF_API__!.getLandmarkFocus().phase === 'focused',
++    undefined,
++    { timeout: 30_000 },
++  );
++  await page.evaluate(() => window.__PERF_API__!.setDisplayMode(false));
++  await page.waitForTimeout(500);
++  const exited = await page.evaluate(() => ({
++    display: window.__PERF_API__!.isDisplayMode(),
++    focus: window.__PERF_API__!.getLandmarkFocus(),
++    capsuleHidden: document.querySelector('#display-focus')?.hasAttribute('hidden') ?? null,
++    cursor: document.querySelector<HTMLCanvasElement>('#scene-canvas')!.style.cursor,
++  }));
++  console.log('[smoke] M6 退出清理', exited);
++  expect(exited.display).toBe(false);
++  expect(exited.focus.phase).toBe('idle');
++  expect(exited.capsuleHidden).toBe(true);
++  expect(exited.cursor).toBe('');
++  // 标准模式不受影响：聚焦入口直接拒绝
++  expect(
++    await page.evaluate(() => window.__PERF_API__!.focusLandmark('zz-shennong-tower')),
++  ).toBe(false);
++
++  expect(consoleErrors).toEqual([]);
++});

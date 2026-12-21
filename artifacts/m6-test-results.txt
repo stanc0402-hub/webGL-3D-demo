@@ -1,0 +1,80 @@
+M6 展示模式「点地标聚焦」测试结果
+==================================
+
+基线提交：52fc875
+实现提交：dba2fb4（分支 trae/agent-27832993effe4060）
+补丁：artifacts/m6-landmark-focus.patch
+  - 字节数：72680
+  - sha256：26c201f7bd8ed37d1516806fd75ccd9f5e0141552d2ea7d827d9d740fb3cfe8c
+  - 改动文件数：11
+
+一、静态检查与单元测试
+------------------------
+1) npm run typecheck
+   tsc --noEmit 通过，0 error。
+
+2) npm test（vitest）
+   Test Files  38 passed (38)
+   Tests       341 passed (341)
+   其中新增：
+   - src/scene/displayCamera.test.ts：地标聚焦参数 / 机位保持视线方向 / 进度与缓动 / 机位插值
+   - src/scene/landmarks.test.ts：faceIndex → 地标反查区间、标签→地标（含「神农城」别名）、聚焦目标高度
+
+二、生产构建
+------------
+npm run build 通过（tsc --noEmit + vite build）。
+dist/assets/index-*.js 760.37 kB（gzip 209.89 kB），仅原有 chunk 体积提示，无新增构建错误。
+
+三、Playwright 冒烟（本地 Vite，SwiftShader 软件渲染）
+------------------------------------------------------
+命令：CI= npx playwright test -g "M6 展示模式"
+
+✓ M6 展示模式：悬停地标高亮、点击聚焦 600m、缩放夹紧、胶囊 / ESC 返回
+  1 passed (2.5m)
+
+关键断言 / 实测值：
+- 初始展示全景距离 12068m，focus.phase = idle
+- 悬停神农塔：canvas cursor = pointer，display.hover = zz-shennong-tower
+  draw call 21 → 21（不新增），地标合并 mesh draw call = 1
+- 点击后动画 phase = focusing → focused，相机距离 = 600m
+  目标点 = (182.7, 207.7, 152.0)，与地标锚点 / 聚焦目标高度一致
+  聚焦缩放区间 min/max = 300 / 1500
+- 聚焦后滚轮缩放：外扩 1500m、内收 300m，均被夹紧
+- 胶囊「神农塔 · 返回全景」可见，点击后回到 1200m（进入聚焦前的机位），
+  缩放区间恢复 500 / 14964.5m
+- 全景下点击「神农城」图标标签 → 同样聚焦神农塔（600m），文案显示「神农塔 · 返回全景」
+- 聚焦时按 ESC → 回到原全景 12068m，仍在展示模式
+- 点空白处（150, 800）→ focus.phase 保持 idle
+- 聚焦中退出展示 → display=false、focus=idle、胶囊隐藏、光标清空
+- 标准模式调用 focusLandmark 返回 false（不受影响）
+- 全程 console error / pageerror 为空
+
+四、相关既有回归（同一环境）
+----------------------------
+✓ M2 展示模式：两城进出、切城保持、云 / 标签 / 相机恢复
+✓ M3 展示模式推近：滚轮到 500m 特写 / 云与标签收敛 / 近档 LOD / 预算
+  2 passed (2.6m)
+
+✓ M2 多城市：切到长沙再切回株洲，≤1s 且无残留
+✓ M2 建筑 LOD：两城缩放切档、预算与过渡、展示模式远档
+✓ 新增基准场景 display：五阶段进入 / 500m / 还原 / 退出
+  3 passed (2.6m)
+
+五、交付物
+----------
+- artifacts/focus-demo.gif        聚焦 → 600m 特写 → 返回全景（动图，3.4MB）
+- artifacts/focus-demo.webm       同一段录屏（856KB，已裁掉加载遮罩）
+- artifacts/focus-600m.png        聚焦 600m 截图（含右上角胶囊）
+- artifacts/focus-returned-panorama.png  返回后的全景截图
+- artifacts/m6-landmark-focus.patch       相对 52fc875 的代码补丁
+- artifacts/m6-test-results.txt           本文件
+
+六、人工复核补充
+----------------
+- 悬停提亮只改 landmark 合并几何的顶点色 rgb；未新增材质、mesh 或 draw call。
+- 拾取复用现有 landmark mesh：射线 → 地标包围球粗筛 → drawRange 收到该地标索引区间
+  → faceIndex 换顶点 → ranges 反查地标；未创建拾取代理物体。
+- 动画按 performance.now() 驱动，700ms 与帧率无关；动画期间只锁 OrbitControls，
+  不阻塞渲染与其它 UI。
+- 五处地标均实测可聚焦：神农塔、株洲大桥、天元大桥、橘子洲大桥、杜甫江阁。
+- 聚焦中切城：focus 归零、胶囊隐藏，新城地标正常。
