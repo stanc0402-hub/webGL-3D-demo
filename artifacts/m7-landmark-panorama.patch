@@ -1,0 +1,238 @@
+diff --git a/src/scene/createScene.ts b/src/scene/createScene.ts
+index e3b536d..fc19983 100644
+--- a/src/scene/createScene.ts
++++ b/src/scene/createScene.ts
+@@ -59,7 +59,7 @@ import { FLY_DURATION_MS, flightError, flightProgress, flightSample, type Flight
+ import {
+   EMPTY_LANDMARK_STATS,
+   buildLandmarkGeometry,
+-  landmarkAlpha,
++  landmarkAlphaForMode,
+   landmarkDistance,
+   landmarkFocusTargetY,
+   landmarkIdAtVertex,
+@@ -1550,8 +1550,9 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
+ 
+   /**
+    * 每帧推进地标 LOD：
+-   * - 距离按桥轴线段 / 点锚点计算，alpha 与建筑 LOD 同一条 410–560m 曲线；
+-   * - alpha > 0.98 时隐藏占位体块（此时精模已几乎不透明且完全包住体块，不会闪）；
++   * - 距离按桥轴线段 / 点锚点计算；
++   * - 展示模式常驻不透明（全景也能看见 / 悬停 / 拾取），标准模式仍按 410–560m 曲线淡入；
++   * - alpha > 0.98 时隐藏占位体块（展示模式全景同样隐藏，避免精模与占位体块重复渲染）；
+    * - 整城只有 1 个合并 mesh，draw call 至多 +1。
+    */
+   function updateLandmarkLod(): void {
+@@ -1573,7 +1574,7 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
+       const range = layer.ranges.get(definition.id);
+       if (!range) continue;
+       const distance = landmarkDistance(definition, cameraEast, cameraNorth);
+-      const alpha = landmarkAlpha(distance, near, buildingLodEnabled);
++      const alpha = landmarkAlphaForMode(distance, near, buildingLodEnabled, displayActive);
+       const previous = layer.applied.get(definition.id) ?? 0;
+       if (Math.abs(previous - alpha) > 1e-6) {
+         for (let i = range.start; i < range.start + range.count; i += 1) {
+diff --git a/src/scene/landmarks.test.ts b/src/scene/landmarks.test.ts
+index 5a28f75..7b303ea 100644
+--- a/src/scene/landmarks.test.ts
++++ b/src/scene/landmarks.test.ts
+@@ -6,6 +6,7 @@ import {
+   buildLandmarkDefinitions,
+   buildLandmarkGeometry,
+   landmarkAlpha,
++  landmarkAlphaForMode,
+   landmarkDistance,
+   landmarkFocusTargetY,
+   landmarkIdAtVertex,
+@@ -118,6 +119,17 @@ describe('地标 LOD 与几何预算', () => {
+     expect(landmarkAlpha(700, 500, false)).toBe(1);
+   });
+ 
++  it('展示模式全景常驻不透明，标准模式仍按近档曲线淡出', () => {
++    // 全景 12km：展示模式必须可见（不透明），标准模式保持 0
++    expect(landmarkAlphaForMode(12000, 2400, true, true)).toBe(1);
++    expect(landmarkAlphaForMode(12000, 2400, true, false)).toBe(0);
++    // 近距离与过渡带：两种模式都不低于建筑 LOD 的原始 alpha
++    expect(landmarkAlphaForMode(300, 500, true, true)).toBe(1);
++    const mid = landmarkAlphaForMode(485, 500, true, true);
++    expect(mid).toBe(1);
++    expect(landmarkAlphaForMode(485, 500, true, false)).toBe(landmarkAlpha(485, 500));
++  });
++
+   it('两城精模三角形数均低于 30k，塔顶高程 = 地面 + 293m', () => {
+     const zhuzhou = buildLandmarkDefinitions({
+       cityId: 'zhuzhou',
+diff --git a/src/scene/landmarks.ts b/src/scene/landmarks.ts
+index c2ca7ab..8332e3f 100644
+--- a/src/scene/landmarks.ts
++++ b/src/scene/landmarks.ts
+@@ -14,10 +14,10 @@ import { WATER_LEVEL_M } from './palette';
+  * 两城地标精模（程序化生成，不引入外部模型文件）。
+  *
+  * 设计约束：
+- * - 每个地标只在近档显示；远档继续用建筑数据里的占位体块。
++ * - 展示模式地标常驻可见（远档也保持不透明，占位体块让位，不出现透明消失）；
++ *   标准模式仍按 410–560m 近档曲线淡入，远档用建筑数据里的占位体块。
+  * - 同城全部地标合并成 1 个 BufferGeometry / 1 次 draw call，逐地标 alpha 写顶点色 A 通道。
+- * - 顶点色 rgba，A 通道由场景每帧按「相机到地标（桥取线段）距离」写 64 档量化 alpha，
+- *   与建筑 LOD 的 410–560m 过渡带完全同口径，因此缩放时不会闪。
++ * - 顶点色 rgba，A 通道由场景每帧按「相机到地标（桥取线段）距离」写 64 档量化 alpha。
+  * - 塔高 293m（神农塔，含塔身分层 / 塔檐 / 185m 观景层 / 塔刹）；
+  *   桥型按真实结构区分：株洲大桥双箱连续梁、天元大桥三塔部分斜拉、橘子洲大桥双曲拱。
+  */
+@@ -428,6 +428,27 @@ export function landmarkAlpha(
+   return quantizeBuildingAlpha(buildingNearAlpha(distance, nearDistanceMeters));
+ }
+ 
++/**
++ * 展示模式地标不透明度下限：全景 12km 处也要实体可见，
++ * 不允许淡出成 0（占位体块随 alpha > 0.98 让位，不会和精模重复渲染）。
++ */
++export const LANDMARK_DISPLAY_MIN_ALPHA = 1;
++
++/**
++ * 按模式取地标 alpha：
++ * - 展示模式：常驻 1，远档也能看见并参与拾取 / 悬停；
++ * - 标准模式：沿用建筑近档曲线，保持原有「近档淡入、远档占位体块」行为。
++ */
++export function landmarkAlphaForMode(
++  distance: number,
++  nearDistanceMeters: number,
++  enabled: boolean,
++  displayActive: boolean,
++): number {
++  const alpha = landmarkAlpha(distance, nearDistanceMeters, enabled);
++  return displayActive ? Math.max(alpha, LANDMARK_DISPLAY_MIN_ALPHA) : alpha;
++}
++
+ /* ------------------------------------------------------------------ *
+  * 几何构建
+  * ------------------------------------------------------------------ */
+diff --git a/src/styles.css b/src/styles.css
+index 1864eda..bf5f1f2 100644
+--- a/src/styles.css
++++ b/src/styles.css
+@@ -824,6 +824,12 @@ html[data-display='1'] #bench-panel {
+   background: linear-gradient(to top, rgba(93, 77, 55, 0.06), rgba(93, 77, 55, 0.42));
+ }
+ 
++/* 圆点与引线不拦截画布指针：全景悬停 / 点击地标本体时不被标签细线挡住 */
++.display-label__dot,
++.display-label__leader {
++  pointer-events: none;
++}
++
+ .display-label__capsule {
+   position: absolute;
+   left: 0;
+diff --git a/tests/smoke.spec.ts b/tests/smoke.spec.ts
+index 8a2441d..a8ebd37 100644
+--- a/tests/smoke.spec.ts
++++ b/tests/smoke.spec.ts
+@@ -1866,17 +1866,42 @@ test('M6 展示模式：悬停地标高亮、点击聚焦 600m、缩放夹紧、
+   ]);
+   const tower = landmarks.find((item) => item.id === 'zz-shennong-tower')!;
+ 
+-  // 推近到 1200m 让地标进入近档，等拾取链路就绪
+-  await page.evaluate(() => window.__PERF_API__!.setDisplayDistance(1200));
++  // 全景地标常驻可见：alpha=1、地标合并 mesh 1 个 draw call、占位体块让位
+   await page.waitForFunction(
+     () => {
+-      const api = window.__PERF_API__!;
+-      const point = api.getLandmarkScreenPoint('zz-shennong-tower');
+-      return Boolean(point && point.visible && api.pickLandmarkAt(point.x, point.y));
++      const stats = window.__PERF_API__!.getReport().lod.landmarks;
++      return stats.drawCalls === 1 && stats.items.every((item) => item.alpha === 1 && item.visible);
+     },
+     undefined,
+     { timeout: 40_000 },
+   );
++  const panoLandmarks = await page.evaluate(() => window.__PERF_API__!.getReport());
++  console.log('[smoke] M6 全景地标', {
++    drawCalls: panoLandmarks.drawCalls,
++    landmarkDrawCalls: panoLandmarks.lod.landmarks.drawCalls,
++    hiddenPlaceholders: panoLandmarks.lod.landmarks.hiddenPlaceholders,
++    maxAlpha: panoLandmarks.lod.landmarks.maxAlpha,
++  });
++  expect(panoLandmarks.lod.landmarks.maxAlpha).toBe(1);
++  expect(panoLandmarks.lod.landmarks.drawCalls).toBe(1);
++  // 占位建筑让位，精模与体块不重复渲染
++  expect(panoLandmarks.lod.landmarks.hiddenPlaceholders).toBeGreaterThanOrEqual(1);
++
++  // 远档可辨识性：293m 塔在 12km 全景应保持 ≥24px 高（实测约 38px）
++  const towerPixelHeight = await page.evaluate(
++    (item) => {
++      const api = window.__PERF_API__!;
++      const ground = item.targetY - 293 * 0.55;
++      const base = api.projectToScreen(item.east, item.north, ground);
++      const top = api.projectToScreen(item.east, item.north, ground + 293);
++      return Math.abs(base.y - top.y);
++    },
++    tower,
++  );
++  console.log('[smoke] M6 塔远档像素高度', towerPixelHeight);
++  expect(towerPixelHeight).toBeGreaterThan(24);
++
++  // 全景直接拾取塔身，无需先推近
+   const towerPoint = await page.evaluate(
+     () => window.__PERF_API__!.getLandmarkScreenPoint('zz-shennong-tower'),
+   );
+@@ -1972,7 +1997,7 @@ test('M6 展示模式：悬停地标高亮、点击聚焦 600m、缩放夹紧、
+   });
+   expect(returned.display.active).toBe(true);
+   expect(returned.display.focus.phase).toBe('idle');
+-  expect(returned.camera.distance).toBeCloseTo(1200, 0);
++  expect(returned.camera.distance).toBeCloseTo(panoramaDistance, 0);
+   expect(returned.display.minDistance).toBe(500);
+   await expect(page.locator('#display-focus')).toBeHidden();
+ 
+@@ -2019,6 +2044,49 @@ test('M6 展示模式：悬停地标高亮、点击聚焦 600m、缩放夹紧、
+   expect(escaped.camera.distance).toBeCloseTo(panoramaDistance, 0);
+   await expect(page.locator('#display-focus')).toBeHidden();
+ 
++  // 全景直接点桥身：细长桥体按像素射线拾取，画内可见段落都能点中并聚焦
++  const bridgeHit = await page.evaluate(() => {
++    const api = window.__PERF_API__!;
++    const center = api.getLandmarkScreenPoint('zz-tianyuan-bridge');
++    if (!center) return null;
++    const canvas = document.querySelector<HTMLCanvasElement>('#scene-canvas')!;
++    for (let dy = -120; dy <= 120; dy += 2) {
++      for (let dx = -200; dx <= 200; dx += 2) {
++        const x = center.x + dx;
++        const y = center.y + dy;
++        if (x < 0 || y < 0 || x >= canvas.clientWidth || y >= canvas.clientHeight) continue;
++        if (api.pickLandmarkAt(x, y) === 'zz-tianyuan-bridge') return { x, y };
++      }
++    }
++    return null;
++  });
++  expect(bridgeHit).not.toBeNull();
++  console.log('[smoke] M6 全景点桥', bridgeHit);
++  await page.mouse.move(bridgeHit!.x, bridgeHit!.y);
++  await page.waitForFunction(
++    () => window.__PERF_API__!.getReport().display.hover === 'zz-tianyuan-bridge',
++    undefined,
++    { timeout: 20_000 },
++  );
++  await page.mouse.down();
++  await page.mouse.up();
++  await page.waitForFunction(
++    () => window.__PERF_API__!.getLandmarkFocus().phase === 'focused',
++    undefined,
++    { timeout: 30_000 },
++  );
++  const bridgeFocused = await page.evaluate(() => window.__PERF_API__!.getReport());
++  expect(bridgeFocused.display.focus.id).toBe('zz-tianyuan-bridge');
++  expect(bridgeFocused.camera.distance).toBeCloseTo(600, 0);
++  await expect(page.locator('#display-focus')).toBeVisible();
++  await page.screenshot({ path: resolve(OUT_DIR, 'm6-bridge-focus-600m.png') });
++  await page.keyboard.press('Escape');
++  await page.waitForFunction(
++    () => window.__PERF_API__!.getLandmarkFocus().phase === 'idle',
++    undefined,
++    { timeout: 30_000 },
++  );
++
+   // 点空白不聚焦
+   await page.mouse.click(150, 800);
+   await page.waitForTimeout(400);
