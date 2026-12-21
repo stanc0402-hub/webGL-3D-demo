@@ -824,6 +824,12 @@ html[data-display='1'] #bench-panel {
   background: linear-gradient(to top, rgba(93, 77, 55, 0.06), rgba(93, 77, 55, 0.42));
 }
 
+/* 圆点与引线不拦截画布指针：全景悬停 / 点击地标本体时不被标签细线挡住 */
+.display-label__dot,
+.display-label__leader {
+  pointer-events: none;
+}
+
 .display-label__capsule {
   position: absolute;
   left: 0;

@@ -1866,17 +1866,42 @@ test('M6 展示模式：悬停地标高亮、点击聚焦 600m、缩放夹紧、
   ]);
   const tower = landmarks.find((item) => item.id === 'zz-shennong-tower')!;
 
-  // 推近到 1200m 让地标进入近档，等拾取链路就绪
-  await page.evaluate(() => window.__PERF_API__!.setDisplayDistance(1200));
+  // 全景地标常驻可见：alpha=1、地标合并 mesh 1 个 draw call、占位体块让位
   await page.waitForFunction(
     () => {
-      const api = window.__PERF_API__!;
-      const point = api.getLandmarkScreenPoint('zz-shennong-tower');
-      return Boolean(point && point.visible && api.pickLandmarkAt(point.x, point.y));
+      const stats = window.__PERF_API__!.getReport().lod.landmarks;
+      return stats.drawCalls === 1 && stats.items.every((item) => item.alpha === 1 && item.visible);
     },
     undefined,
     { timeout: 40_000 },
   );
+  const panoLandmarks = await page.evaluate(() => window.__PERF_API__!.getReport());
+  console.log('[smoke] M6 全景地标', {
+    drawCalls: panoLandmarks.drawCalls,
+    landmarkDrawCalls: panoLandmarks.lod.landmarks.drawCalls,
+    hiddenPlaceholders: panoLandmarks.lod.landmarks.hiddenPlaceholders,
+    maxAlpha: panoLandmarks.lod.landmarks.maxAlpha,
+  });
+  expect(panoLandmarks.lod.landmarks.maxAlpha).toBe(1);
+  expect(panoLandmarks.lod.landmarks.drawCalls).toBe(1);
+  // 占位建筑让位，精模与体块不重复渲染
+  expect(panoLandmarks.lod.landmarks.hiddenPlaceholders).toBeGreaterThanOrEqual(1);
+
+  // 远档可辨识性：293m 塔在 12km 全景应保持 ≥24px 高（实测约 38px）
+  const towerPixelHeight = await page.evaluate(
+    (item) => {
+      const api = window.__PERF_API__!;
+      const ground = item.targetY - 293 * 0.55;
+      const base = api.projectToScreen(item.east, item.north, ground);
+      const top = api.projectToScreen(item.east, item.north, ground + 293);
+      return Math.abs(base.y - top.y);
+    },
+    tower,
+  );
+  console.log('[smoke] M6 塔远档像素高度', towerPixelHeight);
+  expect(towerPixelHeight).toBeGreaterThan(24);
+
+  // 全景直接拾取塔身，无需先推近
   const towerPoint = await page.evaluate(
     () => window.__PERF_API__!.getLandmarkScreenPoint('zz-shennong-tower'),
   );
@@ -1972,7 +1997,7 @@ test('M6 展示模式：悬停地标高亮、点击聚焦 600m、缩放夹紧、
   });
   expect(returned.display.active).toBe(true);
   expect(returned.display.focus.phase).toBe('idle');
-  expect(returned.camera.distance).toBeCloseTo(1200, 0);
+  expect(returned.camera.distance).toBeCloseTo(panoramaDistance, 0);
   expect(returned.display.minDistance).toBe(500);
   await expect(page.locator('#display-focus')).toBeHidden();
 
@@ -2018,6 +2043,49 @@ test('M6 展示模式：悬停地标高亮、点击聚焦 600m、缩放夹紧、
   expect(escaped.display.focus.phase).toBe('idle');
   expect(escaped.camera.distance).toBeCloseTo(panoramaDistance, 0);
   await expect(page.locator('#display-focus')).toBeHidden();
+
+  // 全景直接点桥身：细长桥体按像素射线拾取，画内可见段落都能点中并聚焦
+  const bridgeHit = await page.evaluate(() => {
+    const api = window.__PERF_API__!;
+    const center = api.getLandmarkScreenPoint('zz-tianyuan-bridge');
+    if (!center) return null;
+    const canvas = document.querySelector<HTMLCanvasElement>('#scene-canvas')!;
+    for (let dy = -120; dy <= 120; dy += 2) {
+      for (let dx = -200; dx <= 200; dx += 2) {
+        const x = center.x + dx;
+        const y = center.y + dy;
+        if (x < 0 || y < 0 || x >= canvas.clientWidth || y >= canvas.clientHeight) continue;
+        if (api.pickLandmarkAt(x, y) === 'zz-tianyuan-bridge') return { x, y };
+      }
+    }
+    return null;
+  });
+  expect(bridgeHit).not.toBeNull();
+  console.log('[smoke] M6 全景点桥', bridgeHit);
+  await page.mouse.move(bridgeHit!.x, bridgeHit!.y);
+  await page.waitForFunction(
+    () => window.__PERF_API__!.getReport().display.hover === 'zz-tianyuan-bridge',
+    undefined,
+    { timeout: 20_000 },
+  );
+  await page.mouse.down();
+  await page.mouse.up();
+  await page.waitForFunction(
+    () => window.__PERF_API__!.getLandmarkFocus().phase === 'focused',
+    undefined,
+    { timeout: 30_000 },
+  );
+  const bridgeFocused = await page.evaluate(() => window.__PERF_API__!.getReport());
+  expect(bridgeFocused.display.focus.id).toBe('zz-tianyuan-bridge');
+  expect(bridgeFocused.camera.distance).toBeCloseTo(600, 0);
+  await expect(page.locator('#display-focus')).toBeVisible();
+  await page.screenshot({ path: resolve(OUT_DIR, 'm6-bridge-focus-600m.png') });
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(
+    () => window.__PERF_API__!.getLandmarkFocus().phase === 'idle',
+    undefined,
+    { timeout: 30_000 },
+  );
 
   // 点空白不聚焦
   await page.mouse.click(150, 800);

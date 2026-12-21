@@ -14,10 +14,10 @@ import { WATER_LEVEL_M } from './palette';
  * 两城地标精模（程序化生成，不引入外部模型文件）。
  *
  * 设计约束：
- * - 每个地标只在近档显示；远档继续用建筑数据里的占位体块。
+ * - 展示模式地标常驻可见（远档也保持不透明，占位体块让位，不出现透明消失）；
+ *   标准模式仍按 410–560m 近档曲线淡入，远档用建筑数据里的占位体块。
  * - 同城全部地标合并成 1 个 BufferGeometry / 1 次 draw call，逐地标 alpha 写顶点色 A 通道。
- * - 顶点色 rgba，A 通道由场景每帧按「相机到地标（桥取线段）距离」写 64 档量化 alpha，
- *   与建筑 LOD 的 410–560m 过渡带完全同口径，因此缩放时不会闪。
+ * - 顶点色 rgba，A 通道由场景每帧按「相机到地标（桥取线段）距离」写 64 档量化 alpha。
  * - 塔高 293m（神农塔，含塔身分层 / 塔檐 / 185m 观景层 / 塔刹）；
  *   桥型按真实结构区分：株洲大桥双箱连续梁、天元大桥三塔部分斜拉、橘子洲大桥双曲拱。
  */
@@ -426,6 +426,27 @@ export function landmarkAlpha(
 ): number {
   if (!enabled) return 1;
   return quantizeBuildingAlpha(buildingNearAlpha(distance, nearDistanceMeters));
+}
+
+/**
+ * 展示模式地标不透明度下限：全景 12km 处也要实体可见，
+ * 不允许淡出成 0（占位体块随 alpha > 0.98 让位，不会和精模重复渲染）。
+ */
+export const LANDMARK_DISPLAY_MIN_ALPHA = 1;
+
+/**
+ * 按模式取地标 alpha：
+ * - 展示模式：常驻 1，远档也能看见并参与拾取 / 悬停；
+ * - 标准模式：沿用建筑近档曲线，保持原有「近档淡入、远档占位体块」行为。
+ */
+export function landmarkAlphaForMode(
+  distance: number,
+  nearDistanceMeters: number,
+  enabled: boolean,
+  displayActive: boolean,
+): number {
+  const alpha = landmarkAlpha(distance, nearDistanceMeters, enabled);
+  return displayActive ? Math.max(alpha, LANDMARK_DISPLAY_MIN_ALPHA) : alpha;
 }
 
 /* ------------------------------------------------------------------ *

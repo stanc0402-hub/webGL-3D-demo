@@ -6,6 +6,7 @@ import {
   buildLandmarkDefinitions,
   buildLandmarkGeometry,
   landmarkAlpha,
+  landmarkAlphaForMode,
   landmarkDistance,
   landmarkFocusTargetY,
   landmarkIdAtVertex,
@@ -116,6 +117,17 @@ describe('地标 LOD 与几何预算', () => {
     expect(mid).toBeLessThan(1);
     expect(mid).toBeCloseTo(Math.round(mid * 64) / 64, 8);
     expect(landmarkAlpha(700, 500, false)).toBe(1);
+  });
+
+  it('展示模式全景常驻不透明，标准模式仍按近档曲线淡出', () => {
+    // 全景 12km：展示模式必须可见（不透明），标准模式保持 0
+    expect(landmarkAlphaForMode(12000, 2400, true, true)).toBe(1);
+    expect(landmarkAlphaForMode(12000, 2400, true, false)).toBe(0);
+    // 近距离与过渡带：两种模式都不低于建筑 LOD 的原始 alpha
+    expect(landmarkAlphaForMode(300, 500, true, true)).toBe(1);
+    const mid = landmarkAlphaForMode(485, 500, true, true);
+    expect(mid).toBe(1);
+    expect(landmarkAlphaForMode(485, 500, true, false)).toBe(landmarkAlpha(485, 500));
   });
 
   it('两城精模三角形数均低于 30k，塔顶高程 = 地面 + 293m', () => {
