@@ -59,7 +59,7 @@ import { FLY_DURATION_MS, flightError, flightProgress, flightSample, type Flight
 import {
   EMPTY_LANDMARK_STATS,
   buildLandmarkGeometry,
-  landmarkAlpha,
+  landmarkAlphaForMode,
   landmarkDistance,
   landmarkFocusTargetY,
   landmarkIdAtVertex,
@@ -1550,8 +1550,9 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
 
   /**
    * 每帧推进地标 LOD：
-   * - 距离按桥轴线段 / 点锚点计算，alpha 与建筑 LOD 同一条 410–560m 曲线；
-   * - alpha > 0.98 时隐藏占位体块（此时精模已几乎不透明且完全包住体块，不会闪）；
+   * - 距离按桥轴线段 / 点锚点计算；
+   * - 展示模式常驻不透明（全景也能看见 / 悬停 / 拾取），标准模式仍按 410–560m 曲线淡入；
+   * - alpha > 0.98 时隐藏占位体块（展示模式全景同样隐藏，避免精模与占位体块重复渲染）；
    * - 整城只有 1 个合并 mesh，draw call 至多 +1。
    */
   function updateLandmarkLod(): void {
@@ -1573,7 +1574,7 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
       const range = layer.ranges.get(definition.id);
       if (!range) continue;
       const distance = landmarkDistance(definition, cameraEast, cameraNorth);
-      const alpha = landmarkAlpha(distance, near, buildingLodEnabled);
+      const alpha = landmarkAlphaForMode(distance, near, buildingLodEnabled, displayActive);
       const previous = layer.applied.get(definition.id) ?? 0;
       if (Math.abs(previous - alpha) > 1e-6) {
         for (let i = range.start; i < range.start + range.count; i += 1) {
