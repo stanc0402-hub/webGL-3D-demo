@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   DISPLAY_VIEW,
   DISPLAY_ZOOM,
+  LANDMARK_FOCUS,
   boardCorners,
   clampDisplayOrbit,
   displayBuildingNearRadius,
@@ -13,6 +14,11 @@ import {
   displayTargetLift,
   displayViewDirection,
   fitDisplayDistance,
+  focusEase,
+  focusProgress,
+  landmarkFocusCamera,
+  landmarkFocusLimits,
+  lerpPose,
   projectToNdc,
 } from './displayCamera';
 
@@ -147,5 +153,77 @@ describe('展示缩放相位', () => {
     expect(displayBuildingNearRadius(DISPLAY_ZOOM.minDistanceMeters)).toBeGreaterThan(500);
     expect(displayBuildingNearRadius(10)).toBe(700);
     expect(displayBuildingNearRadius(10_000)).toBe(2400);
+  });
+});
+
+describe('地标聚焦机位与动画', () => {
+  it('参数：600m 机位、700ms、聚焦后夹在 300–1500m', () => {
+    expect(LANDMARK_FOCUS.distanceMeters).toBe(600);
+    expect(LANDMARK_FOCUS.durationMs).toBe(700);
+    const limits = landmarkFocusLimits();
+    expect(limits.minDistance).toBe(300);
+    expect(limits.maxDistance).toBe(1500);
+  });
+
+  it('保持视线方向，把相机放到目标点外 600m', () => {
+    const target = { x: 120, y: 180, z: -60 };
+    const direction = { x: -3, y: 5, z: 4 };
+    const { camera, distance } = landmarkFocusCamera(target, direction);
+    expect(distance).toBe(600);
+
+    const offset = {
+      x: camera.x - target.x,
+      y: camera.y - target.y,
+      z: camera.z - target.z,
+    };
+    const length = Math.hypot(offset.x, offset.y, offset.z);
+    expect(length).toBeCloseTo(600, 6);
+    // 方向不变（仅归一化）
+    const source = Math.hypot(direction.x, direction.y, direction.z);
+    expect(offset.x / length).toBeCloseTo(direction.x / source, 6);
+    expect(offset.y / length).toBeCloseTo(direction.y / source, 6);
+    expect(offset.z / length).toBeCloseTo(direction.z / source, 6);
+  });
+
+  it('零方向退回默认展示视线，非法距离回退 600m', () => {
+    const target = { x: 0, y: 100, z: 0 };
+    const { camera, distance } = landmarkFocusCamera(target, { x: 0, y: 0, z: 0 }, Number.NaN);
+    expect(distance).toBe(LANDMARK_FOCUS.distanceMeters);
+    const direction = displayViewDirection();
+    const offset = {
+      x: camera.x - target.x,
+      y: camera.y - target.y,
+      z: camera.z - target.z,
+    };
+    expect(offset.x).toBeCloseTo(direction.x * 600, 6);
+    expect(offset.y).toBeCloseTo(direction.y * 600, 6);
+    expect(offset.z).toBeCloseTo(direction.z * 600, 6);
+  });
+
+  it('进度按时间线性推进并夹到 0–1，缓动两端速度为 0', () => {
+    expect(focusProgress(1000, 1000, 700)).toBe(0);
+    expect(focusProgress(1000, 1350, 700)).toBeCloseTo(0.5, 6);
+    expect(focusProgress(1000, 2000, 700)).toBe(1);
+    expect(focusProgress(Number.NaN, 2000, 700)).toBe(0);
+
+    expect(focusEase(0)).toBe(0);
+    expect(focusEase(0.5)).toBeCloseTo(0.5, 6);
+    expect(focusEase(1)).toBe(1);
+    // smoothstep：靠近两端的变化量小于中段
+    expect(focusEase(0.1) - focusEase(0)).toBeLessThan(focusEase(0.55) - focusEase(0.45));
+    expect(focusEase(1) - focusEase(0.9)).toBeLessThan(focusEase(0.55) - focusEase(0.45));
+  });
+
+  it('机位插值端点精确、中点取平均', () => {
+    const from = { x: 0, y: 300, z: 0, targetX: 0, targetY: 0, targetZ: 0 };
+    const to = { x: 600, y: 700, z: -400, targetX: 100, targetY: 160, targetZ: -40 };
+    expect(lerpPose(from, to, 0)).toEqual(from);
+    expect(lerpPose(from, to, 1)).toEqual(to);
+    const middle = lerpPose(from, to, 0.5);
+    expect(middle.x).toBeCloseTo(300, 6);
+    expect(middle.y).toBeCloseTo(500, 6);
+    expect(middle.targetY).toBeCloseTo(80, 6);
+    // 越界 t 自动夹紧
+    expect(lerpPose(from, to, 2)).toEqual(to);
   });
 });

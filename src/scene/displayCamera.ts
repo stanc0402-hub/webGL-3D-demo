@@ -59,10 +59,35 @@ export const DISPLAY_ZOOM = {
   buildingNearMaxM: 2400,
 } as const;
 
+/**
+ * 地标聚焦（展示模式）：点击地标后 700ms 推到 600m 机位，
+ * 到达后仍可自由旋转 / 缩放，距离夹在 300–1500m。
+ */
+export const LANDMARK_FOCUS = {
+  /** 聚焦机位到地标的距离，米 */
+  distanceMeters: 600,
+  /** 聚焦后的近景缩放下限，米 */
+  minDistanceMeters: 300,
+  /** 聚焦后的缩放上限，米 */
+  maxDistanceMeters: 1500,
+  /** 推近 / 退回动画时长，毫秒 */
+  durationMs: 700,
+} as const;
+
 export interface Vec3 {
   x: number;
   y: number;
   z: number;
+}
+
+/** 相机 + 目标的完整机位采样（聚焦动画的插值单位） */
+export interface PoseSample {
+  x: number;
+  y: number;
+  z: number;
+  targetX: number;
+  targetY: number;
+  targetZ: number;
 }
 
 export interface DisplayPoseInput {
@@ -170,6 +195,71 @@ export function displayViewDirection(
     x: Math.sin(azimuth) * horizontal,
     y: Math.sin(depression),
     z: Math.cos(azimuth) * horizontal,
+  };
+}
+
+/* ------------------------------------------------------------------ *
+ * 地标聚焦：机位、缩放夹紧与 700ms 缓动（纯函数，可单测）
+ * ------------------------------------------------------------------ */
+
+/** 聚焦后的缩放区间：300–1500m */
+export function landmarkFocusLimits(): { minDistance: number; maxDistance: number } {
+  return {
+    minDistance: LANDMARK_FOCUS.minDistanceMeters,
+    maxDistance: LANDMARK_FOCUS.maxDistanceMeters,
+  };
+}
+
+/**
+ * 聚焦机位：保持当前视线方向，把相机放到目标点外 `distanceMeters` 处。
+ * direction 为「相机 − 目标」方向（无需预先归一化），零向量时退回默认展示视线。
+ */
+export function landmarkFocusCamera(
+  target: Vec3,
+  direction: Vec3,
+  distanceMeters: number = LANDMARK_FOCUS.distanceMeters,
+): { camera: Vec3; distance: number } {
+  const safeDistance =
+    Number.isFinite(distanceMeters) && distanceMeters > 0
+      ? distanceMeters
+      : LANDMARK_FOCUS.distanceMeters;
+  const length = Math.hypot(direction.x, direction.y, direction.z);
+  const unit =
+    length > 1e-6
+      ? { x: direction.x / length, y: direction.y / length, z: direction.z / length }
+      : displayViewDirection();
+  return {
+    camera: {
+      x: target.x + unit.x * safeDistance,
+      y: target.y + unit.y * safeDistance,
+      z: target.z + unit.z * safeDistance,
+    },
+    distance: safeDistance,
+  };
+}
+
+/** 动画进度 0–1（基于时间戳，与帧率无关） */
+export function focusProgress(startedAt: number, now: number, durationMs: number): number {
+  if (!Number.isFinite(startedAt) || !Number.isFinite(now)) return 0;
+  const duration = Number.isFinite(durationMs) ? Math.max(1, durationMs) : LANDMARK_FOCUS.durationMs;
+  return clamp01((now - startedAt) / duration);
+}
+
+/** 缓动曲线：smoothstep，两端速度为 0，起步 / 收尾都不突兀 */
+export function focusEase(progress: number): number {
+  return smoothstep(0, 1, clamp01(progress));
+}
+
+/** 机位线性插值（相机与目标同时插值，用于聚焦 / 返回动画） */
+export function lerpPose(from: PoseSample, to: PoseSample, t: number): PoseSample {
+  const k = clamp01(Number.isFinite(t) ? t : 0);
+  return {
+    x: from.x + (to.x - from.x) * k,
+    y: from.y + (to.y - from.y) * k,
+    z: from.z + (to.z - from.z) * k,
+    targetX: from.targetX + (to.targetX - from.targetX) * k,
+    targetY: from.targetY + (to.targetY - from.targetY) * k,
+    targetZ: from.targetZ + (to.targetZ - from.targetZ) * k,
   };
 }
 

@@ -34,6 +34,20 @@
           <select id="display-city-select" class="display__city-select" aria-label="切换城市"></select>
         </div>
 
+        <!-- 地标聚焦胶囊：点地标 / 标签后出现，点它或按 ESC 回到原全景机位 -->
+        <button
+          type="button"
+          id="display-focus"
+          class="display__focus"
+          aria-label="返回全景"
+          hidden
+        >
+          <span class="display__focus-dot" aria-hidden="true"></span>
+          <span id="display-focus-name" class="display__focus-name">地标</span>
+          <span class="display__focus-sep" aria-hidden="true">·</span>
+          <span class="display__focus-action">返回全景</span>
+        </button>
+
         <button type="button" id="display-exit" class="display__exit">退出展示</button>
 
         <!-- 切城加载反馈：预取缓存未命中 / 预取未完成时显示，避免点击后无响应 -->
@@ -42,7 +56,7 @@
           <span id="display-loading-text" class="display__loading-text">正在准备另一城资产…</span>
         </div>
 
-        <div id="display-labels" class="display-labels" aria-hidden="true"></div>
+        <div id="display-labels" class="display-labels"></div>
       </div>
 
       <aside id="detail-card" class="card" hidden></aside>

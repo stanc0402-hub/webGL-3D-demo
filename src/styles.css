@@ -661,6 +661,66 @@ html[data-display='1'] #bench-panel {
   border-radius: 4px;
 }
 
+/* 地标聚焦胶囊：右上角、城市切换下方，「地标名 · 返回全景」 */
+.display__focus {
+  position: absolute;
+  top: 76px;
+  right: 34px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 15px 7px 11px;
+  border: 1px solid rgba(93, 77, 55, 0.22);
+  border-radius: 999px;
+  background: rgba(255, 251, 242, 0.9);
+  box-shadow: 0 8px 22px rgba(93, 77, 55, 0.14);
+  color: #5a4c38;
+  font: inherit;
+  font-size: 12px;
+  letter-spacing: 0.04em;
+  cursor: pointer;
+  pointer-events: auto;
+  transition:
+    border-color 160ms ease,
+    box-shadow 160ms ease,
+    color 160ms ease;
+}
+
+.display__focus[hidden] {
+  display: none;
+}
+
+.display__focus:hover {
+  border-color: rgba(93, 77, 55, 0.44);
+  box-shadow: 0 10px 26px rgba(93, 77, 55, 0.2);
+  color: #3c3328;
+}
+
+.display__focus:focus-visible {
+  outline: 1px solid rgba(93, 77, 55, 0.5);
+  outline-offset: 2px;
+}
+
+.display__focus-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #c0593f;
+  box-shadow: 0 0 0 2px rgba(192, 89, 63, 0.18);
+}
+
+.display__focus-name {
+  font-weight: 600;
+}
+
+.display__focus-sep {
+  color: #a99a82;
+}
+
+.display__focus-action {
+  color: #8d7c63;
+}
+
 .display__exit {
   position: absolute;
   right: 32px;
@@ -803,4 +863,22 @@ html[data-display='1'] #bench-panel {
 
 .display-label__name {
   padding-right: 2px;
+}
+
+/* 可点击的地标标签：手型光标 + 悬停描边，表示「点标签 = 点地标」 */
+.display-label--selectable {
+  cursor: pointer;
+}
+
+.display-label--selectable .display-label__capsule {
+  transition:
+    border-color 140ms ease,
+    box-shadow 140ms ease,
+    transform 140ms ease;
+}
+
+.display-label--selectable:hover .display-label__capsule {
+  border-color: rgba(93, 77, 55, 0.42);
+  box-shadow: 0 6px 18px rgba(93, 77, 55, 0.22);
+  transform: translate(-50%, -100%) scale(1.03);
 }

@@ -1834,3 +1834,222 @@ test('M2 建筑 LOD 关闭对照：?lod=0 全部近档', async ({ page }) => {
   expect(report.drawCalls).toBeLessThanOrEqual(30);
   expect(consoleErrors).toEqual([]);
 });
+
+test('M6 展示模式：悬停地标高亮、点击聚焦 600m、缩放夹紧、胶囊 / ESC 返回', async ({ page }) => {
+  const consoleErrors: string[] = [];
+  page.on('console', (message) => {
+    if (message.type() === 'error') consoleErrors.push(message.text());
+  });
+  page.on('pageerror', (error) => consoleErrors.push(`pageerror: ${error.message}`));
+
+  await page.goto('/?view=display&city=zhuzhou&quality=high');
+  await page.waitForFunction(() => window.__PERF_API__?.ready === true, undefined, {
+    timeout: 120000,
+  });
+  await page.waitForTimeout(1200);
+
+  const initial = await page.evaluate(() => window.__PERF_API__!.getReport());
+  const panoramaDistance = initial.camera.distance;
+  const landmarks = await page.evaluate(() => window.__PERF_API__!.getLandmarks());
+  console.log('[smoke] M6 初始', {
+    panoramaDistance,
+    landmarks: landmarks.map((item) => item.id),
+    focus: initial.display.focus,
+  });
+  expect(initial.display.active).toBe(true);
+  expect(panoramaDistance).toBeGreaterThan(3000);
+  expect(initial.display.focus.phase).toBe('idle');
+  expect(landmarks.map((item) => item.id)).toEqual([
+    'zz-shennong-tower',
+    'zz-zhuzhou-bridge',
+    'zz-tianyuan-bridge',
+  ]);
+  const tower = landmarks.find((item) => item.id === 'zz-shennong-tower')!;
+
+  // 推近到 1200m 让地标进入近档，等拾取链路就绪
+  await page.evaluate(() => window.__PERF_API__!.setDisplayDistance(1200));
+  await page.waitForFunction(
+    () => {
+      const api = window.__PERF_API__!;
+      const point = api.getLandmarkScreenPoint('zz-shennong-tower');
+      return Boolean(point && point.visible && api.pickLandmarkAt(point.x, point.y));
+    },
+    undefined,
+    { timeout: 40_000 },
+  );
+  const towerPoint = await page.evaluate(
+    () => window.__PERF_API__!.getLandmarkScreenPoint('zz-shennong-tower'),
+  );
+  expect(towerPoint).not.toBeNull();
+  expect(towerPoint!.visible).toBe(true);
+  expect(
+    await page.evaluate(
+      ({ x, y }) => window.__PERF_API__!.pickLandmarkAt(x, y),
+      { x: towerPoint!.x, y: towerPoint!.y },
+    ),
+  ).toBe('zz-shennong-tower');
+
+  // 悬停：光标手型 + 地标 id 进入快照，landmark 仍只有 1 个 draw call
+  const beforeHover = await page.evaluate(() => window.__PERF_API__!.getReport());
+  await page.mouse.move(towerPoint!.x, towerPoint!.y);
+  await page.waitForTimeout(700);
+  const hovered = await page.evaluate(() => window.__PERF_API__!.getReport());
+  const canvasCursor = await page.evaluate(
+    () => document.querySelector<HTMLCanvasElement>('#scene-canvas')!.style.cursor,
+  );
+  console.log('[smoke] M6 悬停', {
+    cursor: canvasCursor,
+    hover: hovered.display.hover,
+    drawCalls: `${beforeHover.drawCalls} → ${hovered.drawCalls}`,
+    landmarkDrawCalls: hovered.lod.landmarks.drawCalls,
+  });
+  expect(canvasCursor).toBe('pointer');
+  expect(hovered.display.hover).toBe('zz-shennong-tower');
+  expect(hovered.lod.landmarks.drawCalls).toBe(1);
+  // 仅顶点色提亮，不新增 draw call / 材质
+  expect(hovered.drawCalls).toBe(beforeHover.drawCalls);
+
+  // 点击地标：700ms 动画 → 600m 机位，到达后夹在 300–1500m
+  await page.mouse.down();
+  await page.mouse.up();
+  await page.waitForFunction(
+    () => window.__PERF_API__!.getLandmarkFocus().phase === 'focused',
+    undefined,
+    { timeout: 30_000 },
+  );
+  const focused = await page.evaluate(() => window.__PERF_API__!.getReport());
+  const capsuleText = await page.locator('#display-focus').textContent();
+  console.log('[smoke] M6 聚焦', {
+    focus: focused.display.focus,
+    camera: focused.camera,
+    min: focused.display.minDistance,
+    max: focused.display.maxDistance,
+  });
+  expect(focused.display.focus.phase).toBe('focused');
+  expect(focused.display.focus.id).toBe('zz-shennong-tower');
+  expect(focused.display.focus.titleZh).toBe('神农塔');
+  expect(focused.camera.distance).toBeCloseTo(600, 0);
+  expect(focused.camera.targetX).toBeCloseTo(tower.east, 0);
+  expect(focused.camera.targetY).toBeCloseTo(tower.targetY, 0);
+  expect(focused.camera.targetZ).toBeCloseTo(-tower.north, 0);
+  expect(focused.display.minDistance).toBe(300);
+  expect(focused.display.maxDistance).toBe(1500);
+  expect(focused.lod.landmarks.drawCalls).toBe(1);
+  await expect(page.locator('#display-focus')).toBeVisible();
+  expect(capsuleText?.replace(/\s+/g, '')).toContain('神农塔·返回全景');
+  await page.screenshot({ path: resolve(OUT_DIR, 'm6-focus-600m.png') });
+
+  // 到达后仍可自由缩放，距离夹在 300–1500m
+  await page.mouse.move(720, 450);
+  for (let i = 0; i < 12; i += 1) await page.mouse.wheel(0, 500);
+  await page.waitForTimeout(800);
+  const zoomOut = await page.evaluate(() => window.__PERF_API__!.getReport());
+  for (let i = 0; i < 22; i += 1) await page.mouse.wheel(0, -500);
+  await page.waitForTimeout(800);
+  const zoomIn = await page.evaluate(() => window.__PERF_API__!.getReport());
+  console.log('[smoke] M6 聚焦缩放', {
+    out: zoomOut.camera.distance,
+    in: zoomIn.camera.distance,
+  });
+  expect(zoomOut.camera.distance).toBeLessThanOrEqual(1502);
+  expect(zoomOut.camera.distance).toBeGreaterThan(1400);
+  expect(zoomIn.camera.distance).toBeGreaterThanOrEqual(298);
+  expect(zoomIn.camera.distance).toBeLessThan(400);
+  expect(zoomIn.display.focus.phase).toBe('focused');
+
+  // 胶囊按钮返回进入聚焦前的机位与缩放区间
+  await page.click('#display-focus');
+  await page.waitForFunction(
+    () => window.__PERF_API__!.getLandmarkFocus().phase === 'idle',
+    undefined,
+    { timeout: 30_000 },
+  );
+  const returned = await page.evaluate(() => window.__PERF_API__!.getReport());
+  console.log('[smoke] M6 胶囊返回', {
+    distance: returned.camera.distance,
+    min: returned.display.minDistance,
+    max: returned.display.maxDistance,
+  });
+  expect(returned.display.active).toBe(true);
+  expect(returned.display.focus.phase).toBe('idle');
+  expect(returned.camera.distance).toBeCloseTo(1200, 0);
+  expect(returned.display.minDistance).toBe(500);
+  await expect(page.locator('#display-focus')).toBeHidden();
+
+  // 全景下点「神农城」标签 = 点中神农塔
+  await page.evaluate(() => window.__PERF_API__!.resetView());
+  await page.waitForFunction(
+    () => {
+      const host = document.querySelector<HTMLElement>(
+        '#display-labels [data-label-id="landmark-shennongcheng"]',
+      );
+      return Boolean(host && Number(host.style.opacity) > 0.9 && host.style.pointerEvents === 'auto');
+    },
+    undefined,
+    { timeout: 30_000 },
+  );
+  const labelBox = await page
+    .locator('#display-labels [data-label-id="landmark-shennongcheng"] .display-label__capsule')
+    .boundingBox();
+  expect(labelBox).not.toBeNull();
+  await page.mouse.click(
+    (labelBox?.x ?? 0) + (labelBox?.width ?? 0) / 2,
+    (labelBox?.y ?? 0) + (labelBox?.height ?? 0) / 2,
+  );
+  await page.waitForFunction(
+    () => window.__PERF_API__!.getLandmarkFocus().phase === 'focused',
+    undefined,
+    { timeout: 30_000 },
+  );
+  const labelFocused = await page.evaluate(() => window.__PERF_API__!.getReport());
+  expect(labelFocused.display.focus.id).toBe('zz-shennong-tower');
+  expect(labelFocused.camera.distance).toBeCloseTo(600, 0);
+
+  // ESC 回全景，仍留在展示模式
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(
+    () => window.__PERF_API__!.getLandmarkFocus().phase === 'idle',
+    undefined,
+    { timeout: 30_000 },
+  );
+  const escaped = await page.evaluate(() => window.__PERF_API__!.getReport());
+  console.log('[smoke] M6 ESC 返回', { distance: escaped.camera.distance, active: escaped.display.active });
+  expect(escaped.display.active).toBe(true);
+  expect(escaped.display.focus.phase).toBe('idle');
+  expect(escaped.camera.distance).toBeCloseTo(panoramaDistance, 0);
+  await expect(page.locator('#display-focus')).toBeHidden();
+
+  // 点空白不聚焦
+  await page.mouse.click(150, 800);
+  await page.waitForTimeout(400);
+  expect(await page.evaluate(() => window.__PERF_API__!.getReport().display.focus.phase)).toBe(
+    'idle',
+  );
+
+  // 聚焦中退出展示：状态 / 控制区间 / 胶囊 / 光标全部清理
+  await page.evaluate(() => window.__PERF_API__!.focusLandmark('zz-shennong-tower'));
+  await page.waitForFunction(
+    () => window.__PERF_API__!.getLandmarkFocus().phase === 'focused',
+    undefined,
+    { timeout: 30_000 },
+  );
+  await page.evaluate(() => window.__PERF_API__!.setDisplayMode(false));
+  await page.waitForTimeout(500);
+  const exited = await page.evaluate(() => ({
+    display: window.__PERF_API__!.isDisplayMode(),
+    focus: window.__PERF_API__!.getLandmarkFocus(),
+    capsuleHidden: document.querySelector('#display-focus')?.hasAttribute('hidden') ?? null,
+    cursor: document.querySelector<HTMLCanvasElement>('#scene-canvas')!.style.cursor,
+  }));
+  console.log('[smoke] M6 退出清理', exited);
+  expect(exited.display).toBe(false);
+  expect(exited.focus.phase).toBe('idle');
+  expect(exited.capsuleHidden).toBe(true);
+  expect(exited.cursor).toBe('');
+  // 标准模式不受影响：聚焦入口直接拒绝
+  expect(
+    await page.evaluate(() => window.__PERF_API__!.focusLandmark('zz-shennong-tower')),
+  ).toBe(false);
+
+  expect(consoleErrors).toEqual([]);
+});

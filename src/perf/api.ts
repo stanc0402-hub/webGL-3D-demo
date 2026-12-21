@@ -6,6 +6,7 @@ import type {
   BuildingLodStats,
   DisplaySceneState,
   FootprintStats,
+  LandmarkFocusState,
   RoadNameStats,
 } from '../scene/createScene';
 import type { TerrainLodStats } from '../scene/terrainLodMesh';
@@ -187,6 +188,26 @@ export interface PerfApi {
     east: number;
     north: number;
   }[];
+  /** 当前城市地标清单（含聚焦目标高度） */
+  getLandmarks(): {
+    id: string;
+    titleZh: string;
+    kind: 'tower' | 'bridge' | 'pavilion';
+    east: number;
+    north: number;
+    targetY: number;
+  }[];
+  /** 地标包围盒中心的屏幕坐标（冒烟定位点击点） */
+  getLandmarkScreenPoint(id: string): { x: number; y: number; visible: boolean } | null;
+  /** 只做地标拾取、不聚焦，返回地标 id */
+  pickLandmarkAt(clientX: number, clientY: number): string | null;
+  /** 手动设置 / 清除地标悬停（高亮验证用） */
+  setLandmarkHover(id: string | null): void;
+  /** 聚焦地标：700ms 推到 600m 机位，返回是否开始动画 */
+  focusLandmark(id: string): boolean;
+  /** 从聚焦退回全景机位，返回是否开始动画 */
+  returnFromLandmarkFocus(): boolean;
+  getLandmarkFocus(): LandmarkFocusState;
   /** 建筑 LOD 开关（?lod=0 对照用），返回切换后的状态 */
   setBuildingLodEnabled(enabled: boolean): boolean;
   isBuildingLodEnabled(): boolean;

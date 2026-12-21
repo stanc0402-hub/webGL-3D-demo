@@ -7,6 +7,9 @@ import {
   buildLandmarkGeometry,
   landmarkAlpha,
   landmarkDistance,
+  landmarkFocusTargetY,
+  landmarkIdAtVertex,
+  resolveLandmarkForLabel,
   type LandmarkDefinition,
 } from './landmarks';
 
@@ -157,5 +160,97 @@ describe('地标 LOD 与几何预算', () => {
       const expected = HEIGHT + (range!.id.includes('shennong') ? 293 : 32);
       expect(maxY).toBeCloseTo(expected, 1);
     }
+  });
+});
+
+describe('地标面拾取与聚焦参数', () => {
+  it('合并几何记录每段索引区间，faceIndex 换回顶点后能反查地标', () => {
+    const definitions = buildLandmarkDefinitions({
+      cityId: 'zhuzhou',
+      roads: zhuzhouRoads,
+      buildings: [building(182.7, 152, 117)],
+      poiFile: null,
+      frame: { toEnu: () => ({ east: 0, north: 0, up: 0 }) },
+      heightAt: () => HEIGHT,
+      landmarkBuildingId: 0,
+    });
+    const built = buildLandmarkGeometry(definitions, () => HEIGHT);
+    const index = built.geometry.getIndex()!;
+    expect(index).not.toBeNull();
+
+    expect(built.ranges.length).toBe(3);
+    for (const range of built.ranges) {
+      expect(range.indexCount).toBeGreaterThan(0);
+      expect(range.count).toBeGreaterThanOrEqual(range.indexCount / 3);
+      // 区间首尾顶点都能反查到自己
+      expect(landmarkIdAtVertex(built.ranges, range.start)).toBe(range.id);
+      expect(landmarkIdAtVertex(built.ranges, range.start + range.count - 1)).toBe(range.id);
+      // 索引区间里的顶点必须落在该地标的顶点区间内
+      const firstVertex = index.getX(range.indexStart);
+      expect(firstVertex).toBeGreaterThanOrEqual(range.start);
+      expect(firstVertex).toBeLessThan(range.start + range.count);
+    }
+
+    expect(landmarkIdAtVertex(built.ranges, -1)).toBeNull();
+    expect(landmarkIdAtVertex(built.ranges, Number.NaN)).toBeNull();
+    expect(landmarkIdAtVertex(built.ranges, built.vertices)).toBeNull();
+  });
+
+  it('展示标签按名称 / 别名匹配到地标，不误匹配旁边的其它 POI', () => {
+    const definitions = buildLandmarkDefinitions({
+      cityId: 'zhuzhou',
+      roads: zhuzhouRoads,
+      buildings: [building(182.7, 152, 117)],
+      poiFile: null,
+      frame: { toEnu: () => ({ east: 0, north: 0, up: 0 }) },
+      heightAt: () => HEIGHT,
+      landmarkBuildingId: 0,
+    });
+
+    // 名称精确匹配
+    expect(resolveLandmarkForLabel(definitions, { name: '株洲大桥' })?.id).toBe(
+      'zz-zhuzhou-bridge',
+    );
+    expect(resolveLandmarkForLabel(definitions, { name: '天元大桥' })?.id).toBe(
+      'zz-tianyuan-bridge',
+    );
+    // 「神农城」标签与神农塔名称不同，走别名
+    expect(resolveLandmarkForLabel(definitions, { name: '神农城' })?.id).toBe(
+      'zz-shennong-tower',
+    );
+    // 普通 POI 标签不可点击（即使位置就在地标旁边）
+    expect(resolveLandmarkForLabel(definitions, { name: '某公园' })).toBeNull();
+    expect(resolveLandmarkForLabel(definitions, { name: '神农湖' })).toBeNull();
+  });
+
+  it('聚焦目标高度：塔 55%、楼阁半高、桥面 +10m', () => {
+    const definition: LandmarkDefinition = {
+      id: 'tower',
+      kind: 'tower',
+      titleZh: '测试塔',
+      east: 0,
+      north: 0,
+      yaw: 0,
+      height: 293,
+    };
+    expect(landmarkFocusTargetY(definition, 50)).toBeCloseTo(50 + 293 * 0.55, 6);
+
+    const pavilion: LandmarkDefinition = {
+      ...definition,
+      kind: 'pavilion',
+      height: 32,
+    };
+    expect(landmarkFocusTargetY(pavilion, 20)).toBeCloseTo(36, 6);
+
+    const bridge: LandmarkDefinition = {
+      id: 'bridge',
+      kind: 'bridge',
+      titleZh: '测试桥',
+      east: 0,
+      north: 0,
+      yaw: 0,
+      deckTopY: 80,
+    };
+    expect(landmarkFocusTargetY(bridge, 10)).toBeCloseTo(90, 6);
   });
 });

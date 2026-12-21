@@ -65,6 +65,9 @@ export interface LandmarkRange {
   /** 起始顶点（不是 float 下标） */
   start: number;
   count: number;
+  /** 该地标在索引缓冲里的起始下标（拾取时用 drawRange 限定求交范围） */
+  indexStart: number;
+  indexCount: number;
 }
 
 export interface LandmarkGeometryResult {
@@ -351,6 +354,68 @@ export function landmarkDistance(
     );
   }
   return Math.hypot(cameraEast - definition.east, cameraNorth - definition.north);
+}
+
+/**
+ * 合并几何顶点下标 → 地标 id。
+ * 拾取时先用索引缓冲把 faceIndex 换成顶点下标，再按地标的连续顶点区间反查。
+ */
+export function landmarkIdAtVertex(
+  ranges: readonly Pick<LandmarkRange, 'id' | 'start' | 'count'>[],
+  vertexIndex: number,
+): string | null {
+  if (!Number.isInteger(vertexIndex) || vertexIndex < 0) return null;
+  for (const range of ranges) {
+    if (vertexIndex >= range.start && vertexIndex < range.start + range.count) {
+      return range.id;
+    }
+  }
+  return null;
+}
+
+/** 展示标签名与地标名不一致时的别名（神农城标签对应神农塔） */
+export const LANDMARK_LABEL_ALIASES: Readonly<Record<string, string>> = {
+  神农城: 'zz-shennong-tower',
+};
+
+export interface LandmarkLabelPoint {
+  name: string;
+}
+
+/**
+ * 展示标签 → 地标：先按名称精确匹配（株洲大桥 / 杜甫江阁 等），
+ * 名称不同时查别名（神农城 → 神农塔）。不做距离兜底，避免旁边的公园 / 邮局
+ * 标签被误当成地标点击入口。
+ */
+export function resolveLandmarkForLabel(
+  definitions: readonly LandmarkDefinition[],
+  label: LandmarkLabelPoint,
+): LandmarkDefinition | null {
+  const exact = definitions.find((definition) => definition.titleZh === label.name);
+  if (exact) return exact;
+  const aliasId = LANDMARK_LABEL_ALIASES[label.name];
+  if (!aliasId) return null;
+  return definitions.find((definition) => definition.id === aliasId) ?? null;
+}
+
+/**
+ * 聚焦目标高度：塔取 55% 塔高、楼阁取半高、桥取桥面上方 10m，
+ * 让 600m 机位把塔身 / 桥面放在画面中心，而不是只看地基。
+ */
+export function landmarkFocusTargetY(
+  definition: LandmarkDefinition,
+  groundY: number,
+): number {
+  if (definition.kind === 'tower') {
+    return groundY + (definition.height ?? 200) * 0.55;
+  }
+  if (definition.kind === 'pavilion') {
+    return groundY + (definition.height ?? 32) * 0.5;
+  }
+  if (definition.kind === 'bridge') {
+    return (definition.deckTopY ?? groundY + 15) + 10;
+  }
+  return groundY + 20;
 }
 
 /** 近档 alpha：与建筑 LOD 同一条 410–560m 曲线，64 档量化 */
@@ -945,8 +1010,15 @@ export function buildLandmarkGeometry(
     if (shell.indices.length === 0) continue;
 
     const start = merged.positions.length / 3;
+    const indexStart = merged.indices.length;
     appendTransformed(merged, shell, definition);
-    ranges.push({ id: definition.id, start, count: merged.positions.length / 3 - start });
+    ranges.push({
+      id: definition.id,
+      start,
+      count: merged.positions.length / 3 - start,
+      indexStart,
+      indexCount: merged.indices.length - indexStart,
+    });
   }
 
   const geometry = new THREE.BufferGeometry();
