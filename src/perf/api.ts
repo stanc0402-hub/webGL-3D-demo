@@ -9,6 +9,7 @@ import type {
   RoadNameStats,
 } from '../scene/createScene';
 import type { TerrainLodStats } from '../scene/terrainLodMesh';
+import type { LandmarkStats } from '../scene/landmarks';
 import type { DisplayLabelStats } from '../ui/displayLabels';
 import type { LabelStats } from '../ui/labels';
 import type { BenchResult } from './bench';
@@ -95,7 +96,7 @@ export interface PerfSnapshot extends PerfReport {
   footprints: FootprintStats;
   /** 烘焙 AO：是否加载 / 强度 / 立面与地面数据量 */
   ao: AOStats;
-  lod: TerrainLodStats & { building: BuildingLodStats };
+  lod: TerrainLodStats & { building: BuildingLodStats; landmarks: LandmarkStats };
   camera: CameraSnapshot;
   card: {
     open: boolean;
@@ -129,14 +130,16 @@ export interface PerfApi {
   getQualityProfile(): QualityProfile;
   /** 复位视角（清聚焦、清卡片） */
   resetView(): void;
-  /** QA / 评审截图：设置目标 ENU 坐标与缩放距离 */
-  setView(east: number, north: number, distance: number): void;
+  /** QA / 评审截图：设置目标 ENU 坐标、缩放距离与可选目标高程 */
+  setView(east: number, north: number, distance: number, targetHeight?: number): void;
   /** 屏幕坐标拾取建筑（与真实点击同一条链路），返回记录下标并联动卡片 */
   pickAt(clientX: number, clientY: number): number | null;
   /** 只做拾取、不改卡片 / 高亮，供冒烟定位可点击像素 */
   pickBuildingAt(clientX: number, clientY: number): number | null;
   /** DOM 标签层开关（贴地路名不受影响） */
   setLabelsVisible(visible: boolean): boolean;
+  /** QA / 评审截图：显示或隐藏三维路名 */
+  setRoadNamesVisible(visible: boolean): boolean;
   isLabelsVisible(): boolean;
   /** QA：贴地路名清单（含方向角） */
   getRoadNames(): {

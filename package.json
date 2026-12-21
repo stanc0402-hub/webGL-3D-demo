@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite --port 5173 --strictPort",
     "build": "tsc --noEmit && vite build",
-    "assets:build": "node scripts/build-assets.mjs --out public/assets && node scripts/fix-road-overlaps.mjs",
+    "assets:build": "node scripts/build-assets.mjs --out public/assets && node scripts/fix-road-overlaps.mjs && node scripts/derive-zhuzhou-river.mjs",
+    "assets:river": "node scripts/derive-zhuzhou-river.mjs",
     "assets:fix-roads": "node scripts/fix-road-overlaps.mjs",
     "assets:verify": "node scripts/fix-road-overlaps.mjs --check-only",
     "assets:ao": "node scripts/bake-ao.mjs --city all",

@@ -50,6 +50,14 @@ import {
 import { createFacadeMaterials } from './facadeMaterial';
 import { FLY_DURATION_MS, flightError, flightProgress, flightSample, type FlightPlan } from './flight';
 import {
+  EMPTY_LANDMARK_STATS,
+  buildLandmarkGeometry,
+  landmarkAlpha,
+  landmarkDistance,
+  type LandmarkDefinition,
+  type LandmarkStats,
+} from './landmarks';
+import {
   buildBuildingFarGeometry,
   buildOsmGeometry,
   DSM_URBAN_OFFSET_M,
@@ -319,6 +327,12 @@ export interface SceneBundle {
   forceTerrainLevel(level: DemLevel | null): void;
   getTerrainStats(): TerrainLodStats;
   setBuildings(chunk: BuildingChunk, footprints?: FootprintChunk): void;
+  /** 近档地标精模：同城合并为 1 个 mesh / 1 个 draw call，远档由占位体块接管 */
+  setLandmarks(definitions: readonly LandmarkDefinition[]): void;
+  /** 地标 LOD 与预算统计 */
+  getLandmarkStats(): LandmarkStats;
+  /** QA / 评审截图：显示或隐藏三维路名 */
+  setRoadNamesVisible(visible: boolean): boolean;
   /** OSM 真实 footprint 合并网格的统计 */
   getFootprintStats(): FootprintStats;
   /** 屏幕坐标拾取建筑（先 500m 瓦片 AABB 粗筛，再 InstancedMesh raycast） */
@@ -369,8 +383,8 @@ export interface SceneBundle {
   cancelFocus(): void;
   /** 复位到初始机位（展示模式下复位到展示机位） */
   resetView(): void;
-  /** 直接设置视点（QA / 评审截图用）：目标 ENU 坐标 + 缩放距离 */
-  setView(east: number, north: number, distance: number): void;
+  /** 直接设置视点（QA / 评审截图用）：目标 ENU 坐标 + 缩放距离 + 可选目标高程 */
+  setView(east: number, north: number, distance: number, targetHeight?: number): void;
   /** 进入 / 退出展示模式：切换机位、配色、光照、云与板下阴影，返回切换后的状态 */
   setDisplayMode(active: boolean): DisplaySceneState;
   /** 展示模式沿当前视线推拉到指定距离（QA / 录屏用），返回夹紧后的距离 */
@@ -561,11 +575,19 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
   let waterMaterial: WaterMaterial | null = null;
   let heightTexture: HeightTexture | null = null;
   // 道路 / 桥 / 水岸线合并成一个带顶点色的线图层（3 → 1 个 draw call）
-  const staticLineMaterial = new THREE.LineBasicMaterial({ vertexColors: true });
+  const staticLineMaterial = new THREE.LineBasicMaterial({
+    vertexColors: true,
+    transparent: true,
+    // 桥名线在精模出现时按顶点 alpha 淡出，不写深度避免 alpha=0 仍遮挡地形
+    depthWrite: false,
+  });
 
   let parkMesh: THREE.Mesh | null = null;
   let waterMesh: THREE.Mesh | null = null;
   let staticLines: THREE.LineSegments | null = null;
+  /** 同名桥的线段顶点区间：精模近档时把占位红线一起淡出 */
+  let bridgeLineRanges = new Map<string, { start: number; count: number }[]>();
+  const bridgeLineApplied = new Map<string, number>();
 
   /* --------------------------- 贴地路名 --------------------------- */
 
@@ -762,6 +784,8 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
   function rebuildStaticLines(): void {
     disposeObject(staticLines);
     staticLines = null;
+    bridgeLineRanges = new Map();
+    bridgeLineApplied.clear();
 
     const positions: number[] = [];
     const colors: number[] = [];
@@ -769,7 +793,13 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
     const bridgeColor = new THREE.Color(displayActive ? DISPLAY.roadBridge : PALETTE.roadBridge);
     const waterColor = new THREE.Color(displayActive ? DISPLAY.waterLine : PALETTE.waterLine);
 
-    const push = (paths: readonly number[][], yOffset: number, color: THREE.Color): void => {
+    const push = (
+      paths: readonly number[][],
+      yOffset: number,
+      color: THREE.Color,
+      minY = Number.NEGATIVE_INFINITY,
+    ): number => {
+      const start = colors.length / 4;
       for (const path of paths) {
         const points = toPoints(path);
         for (let i = 0; i + 1 < points.length; i += 1) {
@@ -782,11 +812,30 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
             DIORAMA.halfExtent,
           );
           if (!clipped) continue;
-          positions.push(clipped.ax, heightAt(clipped.ax, clipped.az) + yOffset, -clipped.az);
-          positions.push(clipped.bx, heightAt(clipped.bx, clipped.bz) + yOffset, -clipped.bz);
-          colors.push(color.r, color.g, color.b, color.r, color.g, color.b);
+          // 桥名线在江面上要高于水面，否则远档红线会被水面深度遮挡
+          positions.push(
+            clipped.ax,
+            Math.max(heightAt(clipped.ax, clipped.az) + yOffset, minY),
+            -clipped.az,
+          );
+          positions.push(
+            clipped.bx,
+            Math.max(heightAt(clipped.bx, clipped.bz) + yOffset, minY),
+            -clipped.bz,
+          );
+          colors.push(
+            color.r,
+            color.g,
+            color.b,
+            1,
+            color.r,
+            color.g,
+            color.b,
+            1,
+          );
         }
       }
+      return start;
     };
 
     // 展示模式的普通道路改由带宽几何绘制（暖橙 + 奶油描边），线段层只留桥与水岸线
@@ -797,11 +846,16 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
         roadColor,
       );
     }
-    push(
-      roadsData.filter((road) => isBridgeRoad(road)).map((road) => road.path),
-      0.75,
-      bridgeColor,
-    );
+    // 桥名线按同名道路分别记录区间，精模近档显示时逐桥淡出，避免红线与桥面重复
+    for (const road of roadsData) {
+      if (!isBridgeRoad(road) || !road.name) continue;
+      const start = push([road.path], 0.75, bridgeColor, WATER_LEVEL_M + 1.2);
+      const count = colors.length / 4 - start;
+      if (count <= 0) continue;
+      const ranges = bridgeLineRanges.get(road.name) ?? [];
+      ranges.push({ start, count });
+      bridgeLineRanges.set(road.name, ranges);
+    }
     if (waterData) {
       push(
         waterData.lines
@@ -815,7 +869,7 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
     if (positions.length === 0) return;
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-    geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+    geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 4));
     staticLines = new THREE.LineSegments(geometry, staticLineMaterial);
     staticLines.matrixAutoUpdate = false;
     scene.add(staticLines);
@@ -1175,6 +1229,24 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
   let tileAlphaBytes = new Float64Array(64);
   let lodSwitchedThisFrame = false;
 
+  /* ----------------------- 地标精模（近档） ----------------------- */
+
+  interface LandmarkLayerState {
+    mesh: THREE.Mesh;
+    material: THREE.MeshStandardMaterial;
+    definitions: readonly LandmarkDefinition[];
+    ranges: Map<string, { start: number; count: number }>;
+    /** 已写入的逐地标 alpha，避免每帧重复上传 */
+    applied: Map<string, number>;
+    /** 合并几何三角形数（1 次 draw call） */
+    triangles: number;
+  }
+
+  let landmarkLayer: LandmarkLayerState | null = null;
+  let landmarkStats: LandmarkStats = { ...EMPTY_LANDMARK_STATS };
+  /** 近档时被精模替换的占位建筑记录下标（关档 / 远离时恢复） */
+  const hiddenPlaceholders = new Set<number>();
+
   let osmCount = 0;
   let footprintStats: FootprintStats = { ...EMPTY_FOOTPRINT_STATS };
 
@@ -1226,7 +1298,214 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
     instanceLookup.clear();
     pickTiles = [];
     highlightedBuildingId = null;
+    hiddenPlaceholders.clear();
     disposeOsm();
+  }
+
+  function disposeLandmarks(): void {
+    if (landmarkLayer) {
+      scene.remove(landmarkLayer.mesh);
+      landmarkLayer.mesh.geometry.dispose();
+      landmarkLayer.material.dispose();
+      landmarkLayer = null;
+    }
+    hiddenPlaceholders.clear();
+    landmarkStats = { ...EMPTY_LANDMARK_STATS };
+  }
+
+  /**
+   * 近档精模装入场景：同城全部地标合并 1 个几何 / 1 个 draw call。
+   * 顶点色带 A 通道，逐地标 alpha 由 updateLandmarkLod 写入。
+   */
+  function setLandmarks(definitions: readonly LandmarkDefinition[]): void {
+    disposeLandmarks();
+    if (definitions.length === 0) return;
+
+    const built = buildLandmarkGeometry(definitions, heightAt);
+    if (built.triangles === 0) {
+      built.geometry.dispose();
+      return;
+    }
+
+    const material = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      vertexColors: true,
+      roughness: 0.76,
+      metalness: 0.08,
+      transparent: true,
+      // alpha=1 时等价不透明；过渡带里仍写深度，避免与远档体块穿插
+      depthWrite: true,
+    });
+    material.name = 'landmarks';
+
+    const mesh = new THREE.Mesh(built.geometry, material);
+    mesh.name = 'landmarks';
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    mesh.matrixAutoUpdate = false;
+    mesh.visible = false;
+    scene.add(mesh);
+
+    const ranges = new Map<string, { start: number; count: number }>();
+    const applied = new Map<string, number>();
+    for (const range of built.ranges) {
+      ranges.set(range.id, { start: range.start, count: range.count });
+      applied.set(range.id, 0);
+    }
+    landmarkLayer = {
+      mesh,
+      material,
+      definitions,
+      ranges,
+      applied,
+      triangles: built.triangles,
+    };
+    updateLandmarkLod();
+    markShadowDirty();
+  }
+
+  /**
+   * 占位体块隐藏 / 恢复：
+   * - 程序化盒体走 InstancedMesh 的 aFade（shader 直接 discard）；
+   * - OSM footprint 走近档 aFade + 远档顶点色 alpha。
+   */
+  function setPlaceholderHidden(buildingId: number, hidden: boolean): void {
+    const record = buildingRecords[buildingId];
+    if (!record) return;
+
+    const location = instanceLookup.get(buildingId);
+    if (location) {
+      const group = buildingGroups[location.group];
+      const attribute = group?.mesh.geometry.getAttribute('aFade') as
+        | THREE.InstancedBufferAttribute
+        | undefined;
+      if (attribute) {
+        (attribute.array as Float32Array)[location.instance] = hidden ? 0 : 1;
+        attribute.needsUpdate = true;
+      }
+      return;
+    }
+
+    const slot = buildingTileSlotAt(record.x, record.z);
+    if (osmFade && osmFadeAttr && osmData) {
+      const range = osmData.vertexRanges.get(buildingId);
+      if (range) {
+        const base = hidden ? 0 : (buildingLod?.getAlpha(slot) ?? 1);
+        osmFade.fill(base, range.start, range.start + range.count);
+        osmFadeAttr.addUpdateRange(range.start, range.count);
+        osmFadeAttr.needsUpdate = true;
+      }
+    }
+    if (farData && farColorAttr) {
+      const range = farData.vertexRanges.get(buildingId);
+      if (range) {
+        const base = hidden ? 0 : 1 - (buildingLod?.getAlpha(slot) ?? 1);
+        for (let i = range.start; i < range.start + range.count; i += 1) {
+          farData.colors[i * 4 + 3] = base;
+        }
+        farColorAttr.addUpdateRange(range.start * 4, range.count * 4);
+        farColorAttr.needsUpdate = true;
+      }
+    }
+  }
+
+  /** 建筑 LOD 写 alpha 后，占用同一段顶点缓冲的占位隐藏需要重新压回 0 */
+  function reapplyHiddenPlaceholders(): void {
+    for (const buildingId of hiddenPlaceholders) setPlaceholderHidden(buildingId, true);
+  }
+
+  /**
+   * 每帧推进地标 LOD：
+   * - 距离按桥轴线段 / 点锚点计算，alpha 与建筑 LOD 同一条 410–560m 曲线；
+   * - alpha > 0.98 时隐藏占位体块（此时精模已几乎不透明且完全包住体块，不会闪）；
+   * - 整城只有 1 个合并 mesh，draw call 至多 +1。
+   */
+  function updateLandmarkLod(): void {
+    const layer = landmarkLayer;
+    if (!layer) return;
+
+    const attribute = layer.mesh.geometry.getAttribute('color') as THREE.BufferAttribute;
+    const colors = attribute.array as Float32Array;
+    const cameraEast = camera.position.x;
+    const cameraNorth = -camera.position.z;
+    const near = buildingLod?.nearDistance ?? BUILDING_LOD.nearDistanceMeters;
+    const items: LandmarkStats['items'] = [];
+    let visible = 0;
+    let maxAlpha = 0;
+    let changed = false;
+
+    attribute.clearUpdateRanges();
+    for (const definition of layer.definitions) {
+      const range = layer.ranges.get(definition.id);
+      if (!range) continue;
+      const distance = landmarkDistance(definition, cameraEast, cameraNorth);
+      const alpha = landmarkAlpha(distance, near, buildingLodEnabled);
+      const previous = layer.applied.get(definition.id) ?? 0;
+      if (Math.abs(previous - alpha) > 1e-6) {
+        for (let i = range.start; i < range.start + range.count; i += 1) {
+          colors[i * 4 + 3] = alpha;
+        }
+        attribute.addUpdateRange(range.start * 4, range.count * 4);
+        layer.applied.set(definition.id, alpha);
+        changed = true;
+      }
+
+      const isVisible = alpha > 0.001;
+      if (isVisible) visible += 1;
+      maxAlpha = Math.max(maxAlpha, alpha);
+      items.push({ id: definition.id, kind: definition.kind, distance, alpha, visible: isVisible });
+
+      // 桥：占位红线与精模互补淡出，近档不出现两套桥
+      if (definition.kind === 'bridge' && staticLines) {
+        const ranges = bridgeLineRanges.get(definition.titleZh);
+        const lineAlpha = 1 - alpha;
+        const previousLine = bridgeLineApplied.get(definition.id) ?? 1;
+        if (ranges && Math.abs(previousLine - lineAlpha) > 1e-6) {
+          const attribute = staticLines.geometry.getAttribute('color') as THREE.BufferAttribute;
+          const colorArray = attribute.array as Float32Array;
+          for (const range of ranges) {
+            for (let i = range.start; i < range.start + range.count; i += 1) {
+              colorArray[i * 4 + 3] = lineAlpha;
+            }
+            attribute.addUpdateRange(range.start * 4, range.count * 4);
+          }
+          attribute.needsUpdate = true;
+          bridgeLineApplied.set(definition.id, lineAlpha);
+        }
+      }
+
+      const placeholderId = definition.placeholderBuildingId;
+      if (placeholderId !== null && placeholderId !== undefined) {
+        const shouldHide = alpha > 0.98;
+        if (shouldHide !== hiddenPlaceholders.has(placeholderId)) {
+          if (shouldHide) hiddenPlaceholders.add(placeholderId);
+          else hiddenPlaceholders.delete(placeholderId);
+          setPlaceholderHidden(placeholderId, shouldHide);
+        }
+      }
+    }
+
+    if (changed) attribute.needsUpdate = true;
+    // 建筑 LOD 若在本帧改写了同一瓦片的 alpha，占位隐藏需要重新写回 0
+    if (hiddenPlaceholders.size > 0 && (buildingLodStats.alphaBytes > 0 || lodSwitchedThisFrame)) {
+      reapplyHiddenPlaceholders();
+    }
+
+    layer.mesh.visible = visible > 0;
+    const castShadow = maxAlpha > 0.5;
+    if (layer.mesh.castShadow !== castShadow) {
+      layer.mesh.castShadow = castShadow;
+      markShadowDirty();
+    }
+    landmarkStats = {
+      count: layer.definitions.length,
+      visible,
+      drawCalls: visible > 0 ? 1 : 0,
+      triangles: layer.triangles,
+      maxAlpha,
+      hiddenPlaceholders: hiddenPlaceholders.size,
+      items,
+    };
   }
 
   function setBuildings(chunk: BuildingChunk, footprints?: FootprintChunk): void {
@@ -2072,10 +2351,18 @@ ${FACADE_AO_GLSL}`,
   }
 
   /** QA / 评审截图用：把目标点放到指定 ENU 坐标，并按给定距离沿初始视线摆放相机 */
-  function setView(east: number, north: number, distance: number): void {
+  function setView(
+    east: number,
+    north: number,
+    distance: number,
+    targetHeight?: number,
+  ): void {
     cancelFlight();
     focusPoint = null;
-    const targetY = heightAt(east, -north);
+    const targetY =
+      targetHeight !== undefined && Number.isFinite(targetHeight)
+        ? targetHeight
+        : heightAt(east, -north);
     controls.target.set(east, targetY, -north);
     const direction = initialCameraPosition.clone().sub(initialTarget).normalize();
     camera.position.copy(controls.target).addScaledVector(direction, Math.max(60, distance));
@@ -2477,6 +2764,7 @@ ${FACADE_AO_GLSL}`,
         })
       : applyCameraConstraints(camera.position, controls.target, heightAt);
     updateBuildingLod();
+    updateLandmarkLod();
     if (roadNameLayer) {
       const cameraState = getCameraState();
       roadNameLayer.update(
@@ -2507,6 +2795,7 @@ ${FACADE_AO_GLSL}`,
 
   function dispose(): void {
     controls.dispose();
+    disposeLandmarks();
     disposeBuildings();
     // AO 纹理（地形 / 公园 / 展示道路带）统一释放
     terrainMaterial?.ao.uAOTexture.value.dispose();
@@ -2566,6 +2855,12 @@ ${FACADE_AO_GLSL}`,
     },
     getTerrainStats: () => terrainStats,
     setBuildings,
+    setLandmarks,
+    getLandmarkStats: () => landmarkStats,
+    setRoadNamesVisible: (visible: boolean) => {
+      if (roadNameLayer) roadNameLayer.mesh.visible = visible;
+      return visible;
+    },
     pickBuilding,
     getLastPickMs: () => lastPickMs,
     getBuildingRecord: (buildingId) => buildingRecords[buildingId] ?? null,
