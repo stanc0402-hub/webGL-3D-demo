@@ -92,6 +92,44 @@ export const DISPLAY = {
 export const WATER_LEVEL_M = 58.6;
 
 /**
+ * 公园景观细化（M7）配色。
+ *
+ * 公园不再是单色平铺：底层草地 / 主草坪 / 深浅斑块 / 园路 / 入口铺装 / 驳岸
+ * 各有一档颜色，全部写进合并网格的顶点色，draw call 不增加。
+ * standard 用于常规视图，display 用于 `?view=display` 插画沙盘。
+ */
+export const PARK_DETAIL = {
+  standard: {
+    lawnEdge: 0xa1bf63,
+    lawn: 0xbad383,
+    patchLight: 0xd1e398,
+    patchDark: 0x90ab58,
+    path: 0xc09a5f,
+    pathEdge: 0x94794b,
+    plaza: 0xe7dcc4,
+    plazaEdge: 0xc4b698,
+    revetment: 0xc5bda9,
+    revetmentWet: 0x8f8a7e,
+    trunk: 0x6b563f,
+    leaves: [0x668f42, 0x557f3b, 0x7da253] as const,
+  },
+  display: {
+    lawnEdge: 0x87b054,
+    lawn: 0xa7cd72,
+    patchLight: 0xc4e393,
+    patchDark: 0x86b354,
+    path: 0xf0c477,
+    pathEdge: 0xb8894f,
+    plaza: 0xfdf1d8,
+    plazaEdge: 0xe0cdac,
+    revetment: 0xd7cfb8,
+    revetmentWet: 0x9d9688,
+    trunk: 0x7a6044,
+    leaves: [0x79a94e, 0x629345, 0x8fb965] as const,
+  },
+} as const;
+
+/**
  * 建筑立面窗格参数。
  * 单位统一为米，只有这里是唯一真源；shader 通过 uniform 读取。
  */

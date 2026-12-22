@@ -1,0 +1,513 @@
+/**
+ * 公园景观几何（three 侧）。
+ *
+ * 一次构建三样东西：
+ * 1. 合并地面几何：草坪底色 / 主草坪 / 深浅斑块 / 园路 / 入口铺装 / 驳岸，
+ *    全部写进同一个 BufferGeometry 的顶点色 → 复用原有公园网格的 1 个 draw call；
+ * 2. 3 种低模树的 InstancedMesh 模板与逐棵实例数据 → 固定 3 个 draw call；
+ * 3. 统计（三角形 / 乔木 / 园路 / 广场 / 驳岸），供 HUD、测试与报告读取。
+ *
+ * 树木只做「整组可见性」开关（距离阈值），不会每帧遍历实例。
+ */
+
+import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { buildRoadRibbonGeometry } from './roadRibbon';
+import { PARK_DETAIL, WATER_LEVEL_M } from './palette';
+import type {
+  ParkLayout,
+  ParkPathPlan,
+  ParkPoint,
+  WaterRevetmentPlan,
+} from './parkLayout';
+
+export interface ParkDetailStats {
+  parks: number;
+  fragments: number;
+  trees: number;
+  treeSpecies: number;
+  /** 新增的树木 draw call（3 个 InstancedMesh） */
+  treeDrawCalls: number;
+  /** 公园地面仍是原有的 1 个合并网格，新增 draw call 为 0 */
+  flatDrawCalls: number;
+  flatTriangles: number;
+  treeTriangles: number;
+  /** 本城公园细化新增三角形合计 */
+  triangles: number;
+  paths: number;
+  plazas: number;
+  patches: number;
+  revetments: number;
+  /** 公园布局签名（确定性校验） */
+  signature: string;
+  /** 当前帧乔木组是否可见（远距整体隐藏） */
+  visible: boolean;
+}
+
+export interface ParkTreeInstance {
+  east: number;
+  north: number;
+  baseY: number;
+  height: number;
+  crown: number;
+  rotation: number;
+  tint: number;
+}
+
+export interface ParkDetailBuild {
+  flatGeometry: THREE.BufferGeometry;
+  /** 3 个树种模板（顺序与 buckets 一致） */
+  treeGeometries: THREE.BufferGeometry[];
+  treeBuckets: ParkTreeInstance[][];
+  stats: ParkDetailStats;
+}
+
+export interface ParkDetailBuildInput {
+  layout: ParkLayout;
+  display: boolean;
+  /** ENU（东, 北）→ 地形高程 */
+  heightAt: (east: number, north: number) => number;
+}
+
+const PATH_CASING_WIDTH = 5;
+const PATH_CORE_WIDTH = 4;
+const PATH_CASING_OFFSET = 0.78;
+const PATH_CORE_OFFSET = 0.82;
+const LAWN_OFFSET = 0.45;
+const PATCH_OFFSET = 0.55;
+const PLAZA_OFFSET = 0.85;
+const PLAZA_BORDER_OFFSET = 0.88;
+const REVETMENT_LIP_RATIO = 0.28;
+
+function colorOf(hex: number): [number, number, number] {
+  const color = new THREE.Color(hex);
+  return [color.r, color.g, color.b];
+}
+
+interface FlatAccumulator {
+  positions: number[];
+  colors: number[];
+  indices: number[];
+}
+
+function pushPolygon(
+  accumulator: FlatAccumulator,
+  points: readonly ParkPoint[],
+  yAt: (point: ParkPoint) => number,
+  color: readonly [number, number, number],
+  maxEdge = 0,
+): void {
+  if (points.length < 3) return;
+  const shape = points.map((point) => new THREE.Vector2(point.east, point.north));
+  const faces = THREE.ShapeUtils.triangulateShape(shape, []);
+
+  let levels = 0;
+  if (maxEdge > 0) {
+    let longest = 0;
+    for (let index = 0; index < points.length; index += 1) {
+      const current = points[index];
+      const next = points[(index + 1) % points.length];
+      longest = Math.max(longest, Math.hypot(next.east - current.east, next.north - current.north));
+    }
+    levels = Math.min(5, Math.max(0, Math.ceil(Math.log2(Math.max(1, longest / maxEdge)))));
+  }
+
+  const vertices = points.map((point) => ({ point, y: yAt(point) }));
+  const emit = (
+    a: { point: ParkPoint; y: number },
+    b: { point: ParkPoint; y: number },
+    c: { point: ParkPoint; y: number },
+    level: number,
+  ): void => {
+    if (level === 0) {
+      const base = accumulator.positions.length / 3;
+      for (const vertex of [a, b, c]) {
+        accumulator.positions.push(vertex.point.east, vertex.y, -vertex.point.north);
+        accumulator.colors.push(color[0], color[1], color[2]);
+      }
+      accumulator.indices.push(base, base + 1, base + 2);
+      return;
+    }
+    const midpoint = (left: { point: ParkPoint }, right: { point: ParkPoint }) => {
+      const point = {
+        east: (left.point.east + right.point.east) / 2,
+        north: (left.point.north + right.point.north) / 2,
+      };
+      return { point, y: yAt(point) };
+    };
+    const ab = midpoint(a, b);
+    const bc = midpoint(b, c);
+    const ca = midpoint(c, a);
+    emit(a, ab, ca, level - 1);
+    emit(ab, b, bc, level - 1);
+    emit(ca, bc, c, level - 1);
+    emit(ab, bc, ca, level - 1);
+  };
+
+  for (const face of faces) {
+    emit(vertices[face[0]], vertices[face[1]], vertices[face[2]], levels);
+  }
+}
+
+/** 两条环之间的四边形带（内外环必须等长且一一对应） */
+function pushRingBand(
+  accumulator: FlatAccumulator,
+  inner: readonly ParkPoint[],
+  outer: readonly ParkPoint[],
+  innerY: (point: ParkPoint) => number,
+  outerY: (point: ParkPoint) => number,
+  color: readonly [number, number, number],
+): void {
+  const count = Math.min(inner.length, outer.length);
+  if (count < 3) return;
+  const base = accumulator.positions.length / 3;
+  for (let index = 0; index < count; index += 1) {
+    const innerPoint = inner[index];
+    const outerPoint = outer[index];
+    accumulator.positions.push(
+      innerPoint.east,
+      innerY(innerPoint),
+      -innerPoint.north,
+      outerPoint.east,
+      outerY(outerPoint),
+      -outerPoint.north,
+    );
+    accumulator.colors.push(color[0], color[1], color[2], color[0], color[1], color[2]);
+  }
+  for (let index = 0; index < count; index += 1) {
+    const next = (index + 1) % count;
+    const i0 = base + index * 2;
+    const o0 = i0 + 1;
+    const i1 = base + next * 2;
+    const o1 = i1 + 1;
+    accumulator.indices.push(i0, i1, o0, o0, i1, o1);
+  }
+}
+
+function pathSceneHeight(
+  heightAt: (east: number, north: number) => number,
+): (x: number, z: number) => number {
+  // roadRibbon 的 heightAt 约定是场景坐标（x=东，z=南）
+  return (x, z) => heightAt(x, -z);
+}
+
+function mergePathGeometry(
+  accumulator: FlatAccumulator,
+  paths: readonly ParkPathPlan[],
+  heightAt: (east: number, north: number) => number,
+  display: boolean,
+): void {
+  if (paths.length === 0) return;
+  const palette = display ? PARK_DETAIL.display : PARK_DETAIL.standard;
+  const scenePaths = paths.map((path) => {
+    const flat: number[] = [];
+    for (const point of path.points) flat.push(point.east, point.north);
+    return flat;
+  });
+  const widths = paths.map((path) => path.width);
+  const ribbon = buildRoadRibbonGeometry(
+    scenePaths,
+    pathSceneHeight(heightAt),
+    [
+      {
+        width: PATH_CASING_WIDTH,
+        yOffset: PATH_CASING_OFFSET,
+        color: colorOf(palette.pathEdge),
+      },
+      {
+        width: PATH_CORE_WIDTH,
+        yOffset: PATH_CORE_OFFSET,
+        color: colorOf(palette.path),
+      },
+    ],
+    { widths, maxSubdivisions: 1, heightToleranceMeters: 0.5 },
+  );
+
+  const base = accumulator.positions.length / 3;
+  for (let index = 0; index < ribbon.positions.length; index += 3) {
+    accumulator.positions.push(ribbon.positions[index], ribbon.positions[index + 1], ribbon.positions[index + 2]);
+  }
+  for (let index = 0; index < ribbon.colors.length; index += 1) {
+    accumulator.colors.push(ribbon.colors[index]);
+  }
+  for (let index = 0; index < ribbon.indices.length; index += 1) {
+    accumulator.indices.push(base + ribbon.indices[index]);
+  }
+}
+
+function buildFlatGeometry(
+  layout: ParkLayout,
+  display: boolean,
+  heightAt: (east: number, north: number) => number,
+): { geometry: THREE.BufferGeometry; triangles: number } {
+  const palette = display ? PARK_DETAIL.display : PARK_DETAIL.standard;
+  const accumulator: FlatAccumulator = { positions: [], colors: [], indices: [] };
+  const edgeColor = colorOf(palette.lawnEdge);
+  const lawnColor = colorOf(palette.lawn);
+  const patchLight = colorOf(palette.patchLight);
+  const patchDark = colorOf(palette.patchDark);
+  const plazaColor = colorOf(palette.plaza);
+  const plazaEdge = colorOf(palette.plazaEdge);
+  const revetmentColor = colorOf(palette.revetment);
+  const revetmentWet = colorOf(palette.revetmentWet);
+
+  for (const park of layout.parks) {
+    for (const fragment of park.fragments) {
+      // 底色：贴地的深一档草边，只在主草坪外露出 3–14m 的一圈
+      pushPolygon(
+        accumulator,
+        fragment.ring,
+        (point) => heightAt(point.east, point.north) + 0.35,
+        edgeColor,
+        40,
+      );
+      if (fragment.lawn.length >= 3) {
+        pushPolygon(
+          accumulator,
+          fragment.lawn,
+          (point) => heightAt(point.east, point.north) + LAWN_OFFSET,
+          lawnColor,
+          40,
+        );
+      }
+      fragment.patches.forEach((patch, index) => {
+        pushPolygon(
+          accumulator,
+          patch,
+          (point) => heightAt(point.east, point.north) + PATCH_OFFSET + (index % 3) * 0.002,
+          index % 2 === 0 ? patchLight : patchDark,
+          45,
+        );
+      });
+    }
+
+    for (const plaza of park.plazas) {
+      pushPolygon(
+        accumulator,
+        plaza.points,
+        (point) => heightAt(point.east, point.north) + PLAZA_OFFSET,
+        plazaColor,
+        45,
+      );
+      const inner = plaza.points.map((point) => {
+        const dx = point.east - plaza.center.east;
+        const dy = point.north - plaza.center.north;
+        const scale = Math.max(0.55, 1 - 0.9 / Math.max(1, plaza.radius));
+        return { east: plaza.center.east + dx * scale, north: plaza.center.north + dy * scale };
+      });
+      pushRingBand(
+        accumulator,
+        inner,
+        plaza.points,
+        (point) => heightAt(point.east, point.north) + PLAZA_BORDER_OFFSET + 0.01,
+        (point) => heightAt(point.east, point.north) + PLAZA_BORDER_OFFSET,
+        plazaEdge,
+      );
+    }
+
+    mergePathGeometry(
+      accumulator,
+      park.paths,
+      heightAt,
+      display,
+    );
+  }
+
+  for (const revetment of layout.revetments) {
+    pushRevetment(accumulator, revetment, heightAt, revetmentColor, revetmentWet);
+  }
+
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(accumulator.positions, 3));
+  geometry.setAttribute('color', new THREE.Float32BufferAttribute(accumulator.colors, 3));
+  geometry.setIndex(accumulator.indices);
+  geometry.computeVertexNormals();
+  geometry.computeBoundingSphere();
+  return { geometry, triangles: accumulator.indices.length / 3 };
+}
+
+function pushRevetment(
+  accumulator: FlatAccumulator,
+  revetment: WaterRevetmentPlan,
+  heightAt: (east: number, north: number) => number,
+  bankColor: readonly [number, number, number],
+  wetColor: readonly [number, number, number],
+): void {
+  const inner = revetment.inner;
+  const outer = revetment.outer;
+  if (inner.length < 3 || outer.length !== inner.length) return;
+  const mid = inner.map((point, index) => {
+    const target = outer[index];
+    return {
+      east: point.east + (target.east - point.east) * REVETMENT_LIP_RATIO,
+      north: point.north + (target.north - point.north) * REVETMENT_LIP_RATIO,
+    };
+  });
+
+  // 湿石压边：水面 → 中间线，外缘略高于水面，岸线跟随真实多边形
+  pushRingBand(
+    accumulator,
+    inner,
+    mid,
+    () => WATER_LEVEL_M + 0.06,
+    (point) => Math.max(WATER_LEVEL_M + 0.24, heightAt(point.east, point.north) + 0.08),
+    wetColor,
+  );
+  // 干石驳岸：中间线 → 陆地，外缘贴地形
+  pushRingBand(
+    accumulator,
+    mid,
+    outer,
+    (point) => Math.max(WATER_LEVEL_M + 0.24, heightAt(point.east, point.north) + 0.08),
+    (point) => Math.max(WATER_LEVEL_M + 0.42, heightAt(point.east, point.north) + 0.16),
+    bankColor,
+  );
+}
+
+/* ----------------------------- 树木模板 ----------------------------- */
+
+function coloredPart(source: THREE.BufferGeometry, hex: number): THREE.BufferGeometry {
+  // 圆锥 / 圆柱是带索引的，二十面体不带索引；统一展开成非索引后再合并
+  const geometry = source.index ? source.toNonIndexed() : source;
+  if (geometry !== source) source.dispose();
+  const color = new THREE.Color(hex);
+  const count = geometry.getAttribute('position').count;
+  const colors = new Float32Array(count * 3);
+  for (let index = 0; index < count; index += 1) {
+    colors[index * 3] = color.r;
+    colors[index * 3 + 1] = color.g;
+    colors[index * 3 + 2] = color.b;
+  }
+  geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  return geometry;
+}
+
+function buildTreeTemplates(display: boolean): THREE.BufferGeometry[] {
+  const palette = display ? PARK_DETAIL.display : PARK_DETAIL.standard;
+  const templates: THREE.BufferGeometry[] = [];
+
+  // 0 阔叶：粗一点的树干 + 低面数球冠
+  {
+    const trunk = coloredPart(new THREE.CylinderGeometry(0.2, 0.34, 3.6, 5, 1, true), palette.trunk);
+    trunk.translate(0, 1.8, 0);
+    const crown = coloredPart(new THREE.IcosahedronGeometry(3.1, 0), palette.leaves[0]);
+    crown.scale(1.08, 0.88, 1.08);
+    crown.translate(0, 5.7, 0);
+    templates.push(mergeOrThrow([trunk, crown]));
+  }
+
+  // 1 针叶：细树干 + 长圆锥
+  {
+    const trunk = coloredPart(new THREE.CylinderGeometry(0.17, 0.3, 2.6, 5, 1, true), palette.trunk);
+    trunk.translate(0, 1.3, 0);
+    const crown = coloredPart(new THREE.ConeGeometry(2.65, 8.4, 7, 1, true), palette.leaves[1]);
+    crown.translate(0, 5.9, 0);
+    templates.push(mergeOrThrow([trunk, crown]));
+  }
+
+  // 2 柱状：短树干 + 窄高圆锥（街道 / 入口常用）
+  {
+    const trunk = coloredPart(new THREE.CylinderGeometry(0.15, 0.25, 2.2, 5, 1, true), palette.trunk);
+    trunk.translate(0, 1.1, 0);
+    const crown = coloredPart(new THREE.ConeGeometry(1.7, 9.2, 6, 1, true), palette.leaves[2]);
+    crown.translate(0, 6.3, 0);
+    templates.push(mergeOrThrow([trunk, crown]));
+  }
+
+  for (const template of templates) {
+    template.computeVertexNormals();
+    template.computeBoundingSphere();
+  }
+  return templates;
+}
+
+function mergeOrThrow(geometries: THREE.BufferGeometry[]): THREE.BufferGeometry {
+  const merged = mergeGeometries(geometries, false);
+  if (!merged) throw new Error('公园树木模板合并失败');
+  for (const geometry of geometries) geometry.dispose();
+  return merged;
+}
+
+function geometryTriangles(geometry: THREE.BufferGeometry): number {
+  const index = geometry.getIndex();
+  if (index) return index.count / 3;
+  return geometry.getAttribute('position').count / 3;
+}
+
+/* ----------------------------- 对外入口 ----------------------------- */
+
+export function buildParkDetail(input: ParkDetailBuildInput): ParkDetailBuild {
+  const { layout, display, heightAt } = input;
+  const flat = buildFlatGeometry(layout, display, heightAt);
+  const treeGeometries = buildTreeTemplates(display);
+  const treeBuckets: ParkTreeInstance[][] = [[], [], []];
+  const seen = new Set<string>();
+
+  for (const park of layout.parks) {
+    for (const tree of park.trees) {
+      const key = `${tree.east.toFixed(2)}|${tree.north.toFixed(2)}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const bucket = treeBuckets[tree.species];
+      bucket.push({
+        east: tree.east,
+        north: tree.north,
+        baseY: heightAt(tree.east, tree.north) + 0.35,
+        height: tree.height,
+        crown: tree.crown,
+        rotation: tree.rotation,
+        tint: tree.tint,
+      });
+    }
+  }
+
+  const treeTriangles = treeBuckets.reduce(
+    (sum, bucket, index) => sum + bucket.length * geometryTriangles(treeGeometries[index]),
+    0,
+  );
+
+  return {
+    flatGeometry: flat.geometry,
+    treeGeometries,
+    treeBuckets,
+    stats: {
+      parks: layout.parks.length,
+      fragments: layout.parks.reduce((sum, park) => sum + park.fragments.length, 0),
+      trees: treeBuckets.reduce((sum, bucket) => sum + bucket.length, 0),
+      treeSpecies: treeGeometries.length,
+      treeDrawCalls: treeGeometries.length,
+      flatDrawCalls: 0,
+      flatTriangles: flat.triangles,
+      treeTriangles,
+      triangles: flat.triangles + treeTriangles,
+      paths: layout.pathCount,
+      plazas: layout.plazaCount,
+      patches: layout.patchCount,
+      revetments: layout.revetments.length,
+      signature: layout.signature,
+      visible: true,
+    },
+  };
+}
+
+/** 把实例数据写进 InstancedMesh（只在构建 / 地形变化时调用） */
+export function applyTreeInstances(
+  mesh: THREE.InstancedMesh,
+  instances: readonly ParkTreeInstance[],
+): void {
+  const dummy = new THREE.Object3D();
+  const color = new THREE.Color();
+  instances.forEach((tree, index) => {
+    dummy.position.set(tree.east, tree.baseY, -tree.north);
+    dummy.rotation.set(0, tree.rotation, 0);
+    dummy.scale.set(tree.crown, tree.height, tree.crown);
+    dummy.updateMatrix();
+    mesh.setMatrixAt(index, dummy.matrix);
+    color.setRGB(tree.tint, tree.tint, tree.tint);
+    mesh.setColorAt(index, color);
+  });
+  mesh.count = instances.length;
+  mesh.instanceMatrix.needsUpdate = true;
+  if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+  mesh.computeBoundingSphere();
+}
