@@ -18,7 +18,9 @@ import type {
   ParkLayout,
   ParkPathPlan,
   ParkPoint,
+  ReedPlan,
   WaterRevetmentPlan,
+  WaterfrontPlan,
 } from './parkLayout';
 
 export interface ParkDetailStats {
@@ -38,6 +40,12 @@ export interface ParkDetailStats {
   plazas: number;
   patches: number;
   revetments: number;
+  /** 水岸步道：环数 / 总长（米）/ 芦苇丛 / 亲水平台 / 接驳段 */
+  walkways: number;
+  walkwayMeters: number;
+  reeds: number;
+  platforms: number;
+  connectors: number;
   /** 公园布局签名（确定性校验） */
   signature: string;
   /** 当前帧乔木组是否可见（远距整体隐藏） */
@@ -199,12 +207,25 @@ function mergePathGeometry(
 ): void {
   if (paths.length === 0) return;
   const palette = display ? PARK_DETAIL.display : PARK_DETAIL.standard;
-  const scenePaths = paths.map((path) => {
-    const flat: number[] = [];
-    for (const point of path.points) flat.push(point.east, point.north);
-    return flat;
+  // 每条园路再切成若干块，块宽在 3–5m 之间缓慢变化，避免一眼看出等宽网格
+  const scenePaths: number[][] = [];
+  const widths: number[] = [];
+  paths.forEach((path, pathIndex) => {
+    const points = path.points;
+    if (points.length < 2) return;
+    const segmentCount = points.length - 1;
+    const chunks = Math.max(1, Math.min(6, Math.round(segmentCount / 8)));
+    const chunkSize = Math.max(1, Math.ceil(segmentCount / chunks));
+    for (let start = 0; start < segmentCount; start += chunkSize) {
+      const end = Math.min(segmentCount, start + chunkSize);
+      const flat: number[] = [];
+      for (let index = start; index <= end; index += 1) flat.push(points[index].east, points[index].north);
+      const phase = Math.sin(pathIndex * 2.1 + (start / Math.max(1, segmentCount)) * Math.PI * 2);
+      scenePaths.push(flat);
+      widths.push(Math.max(3, Math.min(5, path.width + phase * 0.45)));
+    }
   });
-  const widths = paths.map((path) => path.width);
+  if (scenePaths.length === 0) return;
   const ribbon = buildRoadRibbonGeometry(
     scenePaths,
     pathSceneHeight(heightAt),
@@ -250,6 +271,12 @@ function buildFlatGeometry(
   const plazaEdge = colorOf(palette.plazaEdge);
   const revetmentColor = colorOf(palette.revetment);
   const revetmentWet = colorOf(palette.revetmentWet);
+  const walkwayColor = colorOf(palette.walkway);
+  const walkwayEdge = colorOf(palette.walkwayEdge);
+  const platformColor = colorOf(palette.platform);
+  const platformEdge = colorOf(palette.platformEdge);
+  const reedColor = colorOf(palette.reed);
+  const reedDark = colorOf(palette.reedDark);
 
   for (const park of layout.parks) {
     for (const fragment of park.fragments) {
@@ -317,6 +344,18 @@ function buildFlatGeometry(
     pushRevetment(accumulator, revetment, heightAt, revetmentColor, revetmentWet);
   }
 
+  // 水岸层：步道环 + 亲水平台 + 芦苇（全部合进同一个公园地面网格）
+  for (const waterfront of layout.waterfronts) {
+    pushWalkway(accumulator, waterfront, heightAt, walkwayColor, walkwayEdge);
+    for (const platform of waterfront.platforms) {
+      pushPlatform(accumulator, platform, heightAt, platformColor, platformEdge);
+    }
+    pushReeds(accumulator, waterfront.reeds, reedColor, reedDark);
+  }
+
+  // 步道接驳段：接园路 / 外部道路
+  mergePathGeometry(accumulator, layout.connectors, heightAt, display);
+
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.Float32BufferAttribute(accumulator.positions, 3));
   geometry.setAttribute('color', new THREE.Float32BufferAttribute(accumulator.colors, 3));
@@ -363,6 +402,128 @@ function pushRevetment(
     bankColor,
   );
 }
+
+/* ----------------------------- 水岸步道 ----------------------------- */
+
+/** 沿可铺标记生成一条带状步道（被道路 / 建筑占用处断开） */
+function pushWalkway(
+  accumulator: FlatAccumulator,
+  waterfront: WaterfrontPlan,
+  heightAt: (east: number, north: number) => number,
+  color: readonly [number, number, number],
+  edgeColor: readonly [number, number, number],
+): void {
+  const inner = waterfront.inner;
+  const outer = waterfront.outer;
+  const count = Math.min(inner.length, outer.length);
+  if (count < 3) return;
+  // 外缘 0.4m 收一条深色压边，步道轮廓更清楚
+  const insetOuter = inner.map((innerPoint, index) => {
+    const outerPoint = outer[index];
+    const dx = outerPoint.east - innerPoint.east;
+    const dy = outerPoint.north - innerPoint.north;
+    const length = Math.hypot(dx, dy) || 1;
+    return {
+      east: outerPoint.east - (dx / length) * 0.4,
+      north: outerPoint.north - (dy / length) * 0.4,
+    };
+  });
+
+  const pushRun = (
+    innerRing: readonly ParkPoint[],
+    outerRing: readonly ParkPoint[],
+    bandColor: readonly [number, number, number],
+    yOffset: number,
+  ): void => {
+    for (let index = 0; index < count; index += 1) {
+      const nextIndex = (index + 1) % count;
+      if (!waterfront.enabled[index] || !waterfront.enabled[nextIndex]) continue;
+      const base = accumulator.positions.length / 3;
+      for (const point of [
+        innerRing[index],
+        outerRing[index],
+        innerRing[nextIndex],
+        outerRing[nextIndex],
+      ]) {
+        accumulator.positions.push(
+          point.east,
+          heightAt(point.east, point.north) + yOffset,
+          -point.north,
+        );
+        accumulator.colors.push(bandColor[0], bandColor[1], bandColor[2]);
+      }
+      accumulator.indices.push(base, base + 2, base + 1, base + 1, base + 2, base + 3);
+    }
+  };
+
+  pushRun(inner, insetOuter, color, 0.9);
+  pushRun(insetOuter, outer, edgeColor, 0.905);
+}
+
+/** 亲水平台：铺装面 + 深色压边，平台外挑到水面上 */
+function pushPlatform(
+  accumulator: FlatAccumulator,
+  platform: { center: ParkPoint; points: readonly ParkPoint[] },
+  heightAt: (east: number, north: number) => number,
+  color: readonly [number, number, number],
+  edgeColor: readonly [number, number, number],
+): void {
+  const points = platform.points;
+  if (points.length < 3) return;
+  const landHeight = Math.max(
+    heightAt(platform.center.east, platform.center.north),
+    WATER_LEVEL_M,
+  );
+  const deckY = Math.max(WATER_LEVEL_M + 0.6, landHeight + 0.55);
+  pushPolygon(accumulator, points, () => deckY, color);
+  const inner = points.map((point) => ({
+    east: platform.center.east + (point.east - platform.center.east) * 0.86,
+    north: platform.center.north + (point.north - platform.center.north) * 0.86,
+  }));
+  pushRingBand(
+    accumulator,
+    inner,
+    points,
+    () => deckY + 0.02,
+    () => deckY,
+    edgeColor,
+  );
+}
+
+/** 芦苇丛：每丛 4 片交叉叶片（8 个三角形），成组落在浅水区 */
+function pushReeds(
+  accumulator: FlatAccumulator,
+  reeds: readonly ReedPlan[],
+  color: readonly [number, number, number],
+  darkColor: readonly [number, number, number],
+): void {
+  const baseY = WATER_LEVEL_M + 0.04;
+  reeds.forEach((reed, reedIndex) => {
+    const bladeColor = reedIndex % 2 === 0 ? color : darkColor;
+    const topY = baseY + reed.height;
+    for (let blade = 0; blade < 4; blade += 1) {
+      const angle = reed.rotation + (blade * Math.PI) / 4;
+      const dx = Math.cos(angle) * 0.42 * reed.scale;
+      const dz = Math.sin(angle) * 0.42 * reed.scale;
+      const tipX = Math.cos(angle) * 0.09 * reed.scale;
+      const tipZ = Math.sin(angle) * 0.09 * reed.scale;
+      const base = accumulator.positions.length / 3;
+      const corners: readonly [number, number, number][] = [
+        [reed.east - dx, baseY, -reed.north + dz],
+        [reed.east + dx, baseY, -reed.north - dz],
+        [reed.east + tipX, topY, -reed.north - tipZ],
+        [reed.east - tipX, topY, -reed.north + tipZ],
+      ];
+      for (const [east, height, z] of corners) {
+        accumulator.positions.push(east, height, z);
+        accumulator.colors.push(bladeColor[0], bladeColor[1], bladeColor[2]);
+      }
+      accumulator.indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
+    }
+  });
+}
+
+
 
 /* ----------------------------- 树木模板 ----------------------------- */
 
@@ -484,6 +645,11 @@ export function buildParkDetail(input: ParkDetailBuildInput): ParkDetailBuild {
       plazas: layout.plazaCount,
       patches: layout.patchCount,
       revetments: layout.revetments.length,
+      walkways: layout.walkwayCount,
+      walkwayMeters: Math.round(layout.walkwayMeters),
+      reeds: layout.reedCount,
+      platforms: layout.platformCount,
+      connectors: layout.connectors.length,
       signature: layout.signature,
       visible: true,
     },

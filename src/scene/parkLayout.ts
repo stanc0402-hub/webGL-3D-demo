@@ -68,7 +68,8 @@ export interface ParkPathPlan {
   points: ParkPoint[];
   /** 园路外缘总宽（米，3–5） */
   width: number;
-  kind: 'loop' | 'branch';
+  /** loop 主环 / branch 支路 / connector 水岸步道接驳段 */
+  kind: 'loop' | 'branch' | 'connector';
 }
 
 export interface ParkPlazaPlan {
@@ -117,16 +118,57 @@ export interface WaterRevetmentPlan {
   /** 向陆地偏移后的外缘 */
   outer: ParkPoint[];
   width: number;
+  /** 逐顶点朝陆地的单位法线（步道 / 平台继续外扩用） */
+  normals: ParkPoint[];
+}
+
+/** 水岸芦苇丛（单丛：位置 + 高度 + 朝向 + 尺度） */
+export interface ReedPlan {
+  east: number;
+  north: number;
+  height: number;
+  rotation: number;
+  scale: number;
+}
+
+/** 亲水平台（铺装轮廓，向水面外挑） */
+export interface WaterPlatformPlan {
+  center: ParkPoint;
+  /** 平台铺装多边形（首尾不重复） */
+  points: ParkPoint[];
+}
+
+/** 水岸步道：沿水面多边形的 2.5m 步道环 + 芦苇 + 亲水平台 */
+export interface WaterfrontPlan {
+  name: string | null;
+  type: string | null;
+  /** 步道内缘（贴驳岸外缘） */
+  inner: ParkPoint[];
+  /** 步道外缘 */
+  outer: ParkPoint[];
+  width: number;
+  /** 逐顶点可铺：false 表示被道路 / 建筑 / 沙盘边界占用，跳过该段 */
+  enabled: boolean[];
+  reeds: ReedPlan[];
+  platforms: WaterPlatformPlan[];
 }
 
 export interface ParkLayout {
   cityId: string;
   parks: ParkPlan[];
   revetments: WaterRevetmentPlan[];
+  waterfronts: WaterfrontPlan[];
+  /** 水岸步道接驳段（步道 ↔ 园路 / 外部道路） */
+  connectors: ParkPathPlan[];
   treeCount: number;
   pathCount: number;
   plazaCount: number;
   patchCount: number;
+  /** 水岸步道环数 / 总长（米）/ 芦苇丛数 / 亲水平台数 */
+  walkwayCount: number;
+  walkwayMeters: number;
+  reedCount: number;
+  platformCount: number;
   /** 布局签名：树坐标 + 物种 + 尺寸的 FNV-1a 哈希 */
   signature: string;
 }
@@ -136,7 +178,7 @@ export interface ParkLayoutOptions {
   buildings?: readonly BuildingObstacle[];
   roads?: readonly RoadObstacle[];
   water?: readonly WaterPolygon[];
-  /** 每园最少 / 最多乔木（默认 40 / 150） */
+  /** 每园最少 / 最多乔木（默认 60 / 230） */
   minTrees?: number;
   maxTrees?: number;
   /** 驳岸外扩宽度（米，默认 4） */
@@ -154,6 +196,18 @@ const LOOP_MIN_INSET = 8;
 const LOOP_MAX_INSET = 30;
 /** 入口支路只连接 50m 内的外部道路；更远的公园退回无接口支路 */
 const ROAD_INTERFACE_MAX_M = 50;
+/** 园路每平方米配置的乔木数（约 1 棵 / 430㎡），密度较上一轮 +50% */
+const TREE_AREA_PER_TREE = 430;
+/** 水岸步道宽度（米） */
+const WALKWAY_WIDTH = 2.5;
+/** 步道 / 平台与道路、建筑的净距（米） */
+const WALKWAY_CLEARANCE = 1.0;
+/** 低于该面积的水面不做步道环（避免小水塘重复铺装） */
+const WATERFRONT_MIN_AREA = 3000;
+/** 水岸步道接园路的最大距离（米） */
+const WALKWAY_TO_PARK_MAX_M = 150;
+/** 水岸步道接外部道路的最大距离（米） */
+const WALKWAY_TO_ROAD_MAX_M = 40;
 
 /* ----------------------------- 基础几何 ----------------------------- */
 
@@ -477,6 +531,35 @@ function chaikinClosed(points: readonly ParkPoint[], iterations: number): ParkPo
   return current;
 }
 
+/**
+ * 闭合折线的大窗口平滑（5 抽头二项式核）：7m 重采样后连做几轮，
+ * 直角 / 短折线会被抹成半径 30m 以上的圆弧，且点数不膨胀。
+ */
+export function smoothClosedRing(
+  points: readonly ParkPoint[],
+  passes: number,
+): ParkPoint[] {
+  let current = points.map((point) => ({ ...point }));
+  if (current.length < 5) return current;
+  for (let pass = 0; pass < passes; pass += 1) {
+    const count = current.length;
+    const next: ParkPoint[] = new Array(count);
+    for (let index = 0; index < count; index += 1) {
+      const a = current[(index - 2 + count) % count];
+      const b = current[(index - 1 + count) % count];
+      const c = current[index];
+      const d = current[(index + 1) % count];
+      const e = current[(index + 2) % count];
+      next[index] = {
+        east: (a.east + 2 * b.east + 3 * c.east + 2 * d.east + e.east) / 9,
+        north: (a.north + 2 * b.north + 3 * c.north + 2 * d.north + e.north) / 9,
+      };
+    }
+    current = next;
+  }
+  return current;
+}
+
 function bboxOf(points: readonly ParkPoint[]): { minEast: number; minNorth: number; maxEast: number; maxNorth: number } {
   let minEast = Number.POSITIVE_INFINITY;
   let minNorth = Number.POSITIVE_INFINITY;
@@ -598,43 +681,75 @@ function entranceClassAt(
   return { roadClass: best.roadClass, width: best.width };
 }
 
-function nearestPoint(points: readonly ParkPoint[], target: ParkPoint): ParkPoint {
-  let best = points[0];
+function normalizeDirection(dx: number, dy: number): ParkPoint {
+  const length = Math.hypot(dx, dy);
+  if (length < 1e-6) return { east: 0, north: 0 };
+  return { east: dx / length, north: dy / length };
+}
+
+function nearestPointIndex(points: readonly ParkPoint[], target: ParkPoint): number {
+  let best = 0;
   let bestDistance = Number.POSITIVE_INFINITY;
-  for (const point of points) {
-    const distance = Math.hypot(point.east - target.east, point.north - target.north);
+  for (let index = 0; index < points.length; index += 1) {
+    const distance = Math.hypot(points[index].east - target.east, points[index].north - target.north);
     if (distance < bestDistance) {
       bestDistance = distance;
-      best = point;
+      best = index;
     }
   }
   return best;
 }
 
-function sampleCurve(
+/** 折线在第 index 点的单位切线（闭合折线） */
+function tangentAtIndex(points: readonly ParkPoint[], index: number): ParkPoint {
+  const count = points.length;
+  if (count < 2) return { east: 1, north: 0 };
+  const previous = points[(index - 1 + count) % count];
+  const next = points[(index + 1) % count];
+  return normalizeDirection(next.east - previous.east, next.north - previous.north);
+}
+
+/**
+ * 三次 Hermite 曲线：给定两端点与两端切线，天然进出平滑，
+ * 支路从主环切出、再垂直接到外部道路时都不会出现直角折返。
+ */
+function hermiteCurve(
   start: ParkPoint,
+  startDirection: ParkPoint,
   end: ParkPoint,
-  bow: number,
+  endDirection: ParkPoint,
   spacing: number,
+  tension = 0.42,
 ): ParkPoint[] {
-  const dx = end.east - start.east;
-  const dy = end.north - start.north;
-  const length = Math.hypot(dx, dy);
-  if (length < 1e-3) return [start, end];
-  const nx = -dy / length;
-  const ny = dx / length;
-  const control = {
-    east: (start.east + end.east) / 2 + nx * bow,
-    north: (start.north + end.north) / 2 + ny * bow,
-  };
-  const steps = Math.max(2, Math.ceil(length / spacing));
+  const chord = normalizeDirection(end.east - start.east, end.north - start.north);
+  const length = Math.hypot(end.east - start.east, end.north - start.north);
+  if (length < 1e-3) return [{ ...start }, { ...end }];
+  // 切线统一成「从起点指向终点」的方向，避免出现回头弯
+  const startTangent =
+    startDirection.east * chord.east + startDirection.north * chord.north > 0
+      ? startDirection
+      : { east: -startDirection.east, north: -startDirection.north };
+  const endTangent =
+    endDirection.east * chord.east + endDirection.north * chord.north > 0
+      ? endDirection
+      : { east: -endDirection.east, north: -endDirection.north };
+  const m0 = length * tension;
+  const m1 = length * tension;
+  const steps = Math.max(4, Math.ceil(length / spacing));
   const points: ParkPoint[] = [];
   for (let index = 0; index <= steps; index += 1) {
     const t = index / steps;
-    const one = 1 - t;
+    const t2 = t * t;
+    const t3 = t2 * t;
+    const h00 = 2 * t3 - 3 * t2 + 1;
+    const h10 = t3 - 2 * t2 + t;
+    const h01 = -2 * t3 + 3 * t2;
+    const h11 = t3 - t2;
     points.push({
-      east: one * one * start.east + 2 * one * t * control.east + t * t * end.east,
-      north: one * one * start.north + 2 * one * t * control.north + t * t * end.north,
+      east:
+        h00 * start.east + h10 * m0 * startTangent.east + h01 * end.east + h11 * m1 * endTangent.east,
+      north:
+        h00 * start.north + h10 * m0 * startTangent.north + h01 * end.north + h11 * m1 * endTangent.north,
     });
   }
   return points;
@@ -646,7 +761,9 @@ function buildEntrance(
   segments: readonly RoadSegment[],
   rng: () => number,
 ): { entrance: ParkEntrancePlan; branch: ParkPathPlan; plaza: ParkPlazaPlan | null } {
-  const loopPoint = nearestPoint(loop, hit.boundary);
+  const loopIndex = nearestPointIndex(loop, hit.boundary);
+  const loopPoint = loop[loopIndex];
+  const loopTangent = tangentAtIndex(loop, loopIndex);
   const directionLength = Math.hypot(loopPoint.east - hit.boundary.east, loopPoint.north - hit.boundary.north);
   const inward =
     directionLength > 1e-3
@@ -654,16 +771,19 @@ function buildEntrance(
           east: (loopPoint.east - hit.boundary.east) / directionLength,
           north: (loopPoint.north - hit.boundary.north) / directionLength,
         }
-      : { east: 0, north: 0 };
-  const bow = (rng() * 2 - 1) * Math.min(10, directionLength * 0.22);
-  const curve = sampleCurve(loopPoint, hit.boundary, bow, 7);
+      : { east: loopTangent.east, north: loopTangent.north };
   // 支路穿过公园边界后接到外部道路中心线，接口对得上
   const roadExtension =
     Math.hypot(hit.road.east - hit.boundary.east, hit.road.north - hit.boundary.north) > 0.5;
+  // 抵达端切线：有外部道路时沿「边界 → 道路」方向平滑出园，否则沿内法线
+  const endDirection = roadExtension
+    ? normalizeDirection(hit.road.east - hit.boundary.east, hit.road.north - hit.boundary.north)
+    : { east: -inward.east, north: -inward.north };
+  const curve = hermiteCurve(loopPoint, loopTangent, hit.boundary, endDirection, 7);
   const points = roadExtension ? [...curve, hit.road] : curve;
   const width = 4.0 + rng() * 1.0;
   const info = entranceClassAt(hit.road, segments);
-
+  // 广场放在入口内侧，半径与支路宽度匹配
   const radius = 7.5 + rng() * 3.5;
   const plazaCenter = {
     east: hit.boundary.east + inward.east * (radius + 2.5),
@@ -904,6 +1024,7 @@ function buildRevetment(
   const counterClockwise = signedArea(ring) > 0;
   const inner: ParkPoint[] = [];
   const outer: ParkPoint[] = [];
+  const normals: ParkPoint[] = [];
   for (let index = 0; index < ring.length; index += 1) {
     const previous = ring[(index - 1 + ring.length) % ring.length];
     const current = ring[index];
@@ -928,6 +1049,7 @@ function buildRevetment(
     ny /= normalLength;
     inner.push(current);
     outer.push({ east: current.east + nx * width, north: current.north + ny * width });
+    normals.push({ east: nx, north: ny });
   }
   if (inner.length < 3) return null;
   return {
@@ -936,7 +1058,391 @@ function buildRevetment(
     inner,
     outer,
     width,
+    normals,
   };
+}
+
+/* ----------------------------- 水岸步道 ----------------------------- */
+
+interface WaterfrontContext {
+  roads: readonly RoadSegment[];
+  buildings: readonly BuildingObstacle[];
+  waterRings: readonly ParkPoint[][];
+  halfExtent: number;
+}
+
+function isRoadClear(point: ParkPoint, roads: readonly RoadSegment[], clearance: number): boolean {
+  for (const road of roads) {
+    if (
+      distancePointToSegment(point.east, point.north, road.a.east, road.a.north, road.b.east, road.b.north) <
+      road.width / 2 + clearance
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** 步道 / 平台 / 芦苇的通用避让：道路、建筑、沙盘边界、其他水面 */
+function isWaterfrontPointClear(
+  point: ParkPoint,
+  context: WaterfrontContext,
+  options: { allowWater?: boolean; buildingMargin?: number; skipRoads?: boolean } = {},
+): boolean {
+  if (
+    Math.abs(point.east) > context.halfExtent - 6 ||
+    Math.abs(point.north) > context.halfExtent - 6
+  ) {
+    return false;
+  }
+  if (!options.skipRoads && !isRoadClear(point, context.roads, WALKWAY_CLEARANCE)) return false;
+  if (distanceToBuildings(point, context.buildings) < (options.buildingMargin ?? WALKWAY_CLEARANCE)) {
+    return false;
+  }
+  if (!options.allowWater) {
+    for (const ring of context.waterRings) {
+      if (pointInPolygon(point, ring)) return false;
+    }
+  }
+  return true;
+}
+
+function buildWaterfront(
+  water: WaterPolygon,
+  revetment: WaterRevetmentPlan,
+  context: WaterfrontContext,
+  rng: () => number,
+): WaterfrontPlan | null {
+  const ring = flatToPoints(water.ring);
+  if (ring.length < 3 || ringArea(ring) < WATERFRONT_MIN_AREA) return null;
+  const inner = revetment.outer;
+  const normals = revetment.normals.map((normal) => normalizeDirection(normal.east, normal.north));
+  if (inner.length !== normals.length || inner.length < 3) return null;
+
+  const outer = inner.map((point, index) => ({
+    east: point.east + normals[index].east * WALKWAY_WIDTH,
+    north: point.north + normals[index].north * WALKWAY_WIDTH,
+  }));
+
+  // 逐顶点判定可铺：道路 / 建筑 / 边界 / 水面遮挡处跳过，形成自然断口
+  const enabled = outer.map((point, index) => {
+    const mid = {
+      east: point.east - normals[index].east * (WALKWAY_WIDTH / 2),
+      north: point.north - normals[index].north * (WALKWAY_WIDTH / 2),
+    };
+    if (!isWaterfrontPointClear(point, context)) return false;
+    if (!isWaterfrontPointClear(mid, context)) return false;
+    // 岸线急折处内外缘会翻转，避免步道自交
+    const previous = normals[(index - 1 + normals.length) % normals.length];
+    const next = normals[(index + 1) % normals.length];
+    if (previous.east * next.east + previous.north * next.north < 0.2) return false;
+    return true;
+  });
+
+  if (!enabled.some(Boolean)) return null;
+  const platforms: WaterPlatformPlan[] = [];
+  const runs: { start: number; length: number }[] = [];
+  const count = enabled.length;
+  const anyDisabled = enabled.some((value) => !value);
+  let index = 0;
+  while (index < count) {
+    if (!enabled[index]) {
+      index += 1;
+      continue;
+    }
+    if (anyDisabled && enabled[(index - 1 + count) % count]) {
+      index += 1;
+      continue;
+    }
+    let length = 0;
+    while (length < count && enabled[(index + length) % count]) length += 1;
+    runs.push({ start: index, length });
+    index += length;
+  }
+  runs.sort((left, right) => right.length - left.length || left.start - right.start);
+
+  for (const run of runs) {
+    if (platforms.length >= 2) break;
+    if (run.length < 2) continue;
+    const centerIndex = (run.start + Math.floor(run.length / 2)) % count;
+    const shore = inner[centerIndex];
+    if (
+      platforms.some(
+        (platform) => Math.hypot(platform.center.east - shore.east, platform.center.north - shore.north) < 70,
+      )
+    ) {
+      continue;
+    }
+    const normal = normals[centerIndex];
+    const tangent = tangentAtIndex(inner, centerIndex);
+    const landEdge = {
+      east: shore.east + normal.east * WALKWAY_WIDTH,
+      north: shore.north + normal.north * WALKWAY_WIDTH,
+    };
+    const waterEdge = {
+      east: shore.east - normal.east * 5.8,
+      north: shore.north - normal.north * 5.8,
+    };
+    const halfLength = 4.4;
+    const points = [
+      { east: landEdge.east + tangent.east * halfLength, north: landEdge.north + tangent.north * halfLength },
+      { east: waterEdge.east + tangent.east * halfLength, north: waterEdge.north + tangent.north * halfLength },
+      { east: waterEdge.east - tangent.east * halfLength, north: waterEdge.north - tangent.north * halfLength },
+      { east: landEdge.east - tangent.east * halfLength, north: landEdge.north - tangent.north * halfLength },
+    ];
+    if (!points.every((point) => isWaterfrontPointClear(point, context, { allowWater: true }))) continue;
+    // 平台必须真的探出水面，否则退化成岸边铺装
+    const overWater = {
+      east: waterEdge.east,
+      north: waterEdge.north,
+    };
+    if (!pointInAnyPolygon(overWater, context.waterRings)) continue;
+    platforms.push({
+      center: { east: shore.east, north: shore.north },
+      points,
+    });
+  }
+
+  // 芦苇：沿可铺岸段成组分布，落在浅水区（水面内、离岸 0.6–5m）
+  const reeds: ReedPlan[] = [];
+  const shoreSamples: { point: ParkPoint; normal: ParkPoint; index: number }[] = [];
+  for (let i = 0; i < count; i += 1) {
+    if (!enabled[i] || !enabled[(i + 1) % count]) continue;
+    const nextIndex = (i + 1) % count;
+    const a = inner[i];
+    const b = inner[nextIndex];
+    const segmentLength = Math.hypot(b.east - a.east, b.north - a.north);
+    const steps = Math.max(1, Math.round(segmentLength / 6));
+    for (let step = 0; step < steps; step += 1) {
+      const t = step / steps;
+      shoreSamples.push({
+        point: { east: a.east + (b.east - a.east) * t, north: a.north + (b.north - a.north) * t },
+        normal: {
+          east: normals[i].east + (normals[nextIndex].east - normals[i].east) * t,
+          north: normals[i].north + (normals[nextIndex].north - normals[i].north) * t,
+        },
+        index: i,
+      });
+    }
+  }
+  if (shoreSamples.length > 0) {
+    // 每约 90m 岸线一组芦苇；大水面最多 14 组，平台旁再补一组
+    const enabledLength = inner.reduce((total, point, index) => {
+      const nextIndex = (index + 1) % count;
+      if (!enabled[index] || !enabled[nextIndex]) return total;
+      const next = inner[nextIndex];
+      return total + Math.hypot(next.east - point.east, next.north - point.north);
+    }, 0);
+    const clusterCount = Math.max(1, Math.min(14, Math.round(enabledLength / 90)));
+    const bases: { point: ParkPoint; normal: ParkPoint }[] = [];
+    for (let cluster = 0; cluster < clusterCount; cluster += 1) {
+      bases.push(shoreSamples[Math.floor(rng() * shoreSamples.length)]);
+    }
+    // 亲水平台两侧一定有芦苇，近景才成组
+    for (const platform of platforms) {
+      const shoreIndex = nearestPointIndex(inner, platform.center);
+      bases.push({ point: inner[shoreIndex], normal: normals[shoreIndex] });
+    }
+    for (const base of bases) {
+      const normal = normalizeDirection(base.normal.east, base.normal.north);
+      const tangent = normalizeDirection(normal.north, -normal.east);
+      const clumps = 10 + Math.floor(rng() * 8);
+      for (let clump = 0; clump < clumps; clump += 1) {
+        const along = (rng() * 2 - 1) * 7;
+        // 从步道内缘（离岸 revetmentWidth）继续向水面推进 0.8–4m
+        const outward = revetment.width + 0.8 + Math.pow(rng(), 0.8) * 3.2;
+        const candidate = {
+          east: base.point.east - normal.east * outward + tangent.east * along,
+          north: base.point.north - normal.north * outward + tangent.north * along,
+        };
+        if (!pointInPolygon(candidate, ring)) continue;
+        if (distanceToRing(candidate, ring) < 0.5) continue;
+        if (!isWaterfrontPointClear(candidate, context, { allowWater: true, buildingMargin: 1.5 })) continue;
+        reeds.push({
+          east: candidate.east,
+          north: candidate.north,
+          height: 1.3 + rng() * 1.2,
+          rotation: rng() * Math.PI,
+          scale: 1.0 + rng() * 0.7,
+        });
+      }
+    }
+  }
+
+  return {
+    name: water.name ?? null,
+    type: water.type ?? null,
+    inner,
+    outer,
+    width: WALKWAY_WIDTH,
+    enabled,
+    reeds,
+    platforms,
+  };
+}
+
+/** 步道接驳：优先接园路，其次接 40m 内的外部道路 */
+function buildWaterfrontConnectors(
+  waterfronts: readonly WaterfrontPlan[],
+  parkPaths: readonly { points: readonly ParkPoint[] }[],
+  context: WaterfrontContext,
+  rng: () => number,
+): ParkPathPlan[] {
+  const connectors: ParkPathPlan[] = [];
+  for (const waterfront of waterfronts) {
+    const candidates = waterfront.inner
+      .map((point, index) => ({ point, index }))
+      .filter((entry) => waterfront.enabled[entry.index]);
+    if (candidates.length === 0) continue;
+
+    let best: { point: ParkPoint; target: ParkPoint; targetTangent: ParkPoint; distance: number } | null = null;
+    for (const candidate of candidates) {
+      for (const path of parkPaths) {
+        const targetIndex = nearestPointIndex(path.points, candidate.point);
+        const target = path.points[targetIndex];
+        const distance = Math.hypot(target.east - candidate.point.east, target.north - candidate.point.north);
+        if (distance < 6 || distance > WALKWAY_TO_PARK_MAX_M) continue;
+        if (best && distance >= best.distance) continue;
+        best = {
+          point: candidate.point,
+          target,
+          targetTangent: tangentAtIndex(path.points, targetIndex),
+          distance,
+        };
+      }
+    }
+
+    if (!best) {
+      // 没有园路可接：接到最近的外部道路（环湖步道通常自带 footway）
+      for (const candidate of candidates) {
+        for (const road of context.roads) {
+          const pair = closestSegmentPair(
+            candidate.point,
+            candidate.point,
+            road.a,
+            road.b,
+          );
+          const distance = Math.hypot(pair.b.east - candidate.point.east, pair.b.north - candidate.point.north);
+          if (distance < 2 || distance > WALKWAY_TO_ROAD_MAX_M) continue;
+          if (best && distance >= best.distance) continue;
+          best = {
+            point: candidate.point,
+            target: pair.b,
+            targetTangent: normalizeDirection(road.b.east - road.a.east, road.b.north - road.a.north),
+            distance,
+          };
+        }
+      }
+    }
+    if (!best) continue;
+
+    const startIndex = nearestPointIndex(waterfront.inner, best.point);
+    const curve = hermiteCurve(
+      best.point,
+      tangentAtIndex(waterfront.inner, startIndex),
+      best.target,
+      best.targetTangent,
+      6,
+      0.36,
+    );
+    // 长接驳段要求全程避开水面与建筑；短接口（<20m）由两端可铺点决定
+    if (
+      best.distance > 20 &&
+      !curve.every(
+        (point, index) =>
+          index === 0 ||
+          index === curve.length - 1 ||
+          isWaterfrontPointClear(point, context, {
+            allowWater: false,
+            buildingMargin: 0,
+            skipRoads: true,
+          }),
+      )
+    ) {
+      continue;
+    }
+    connectors.push({ points: curve, width: 3.2 + rng() * 0.6, kind: 'connector' });
+  }
+  return connectors;
+}
+
+
+function polylineLength(points: readonly ParkPoint[]): number {
+  let total = 0;
+  for (let index = 0; index + 1 < points.length; index += 1) {
+    total += Math.hypot(points[index + 1].east - points[index].east, points[index + 1].north - points[index].north);
+  }
+  return total;
+}
+
+/**
+ * 支路分叉：从最长支路中段再分出一条岔路，终点落在离所有入口最远的边界点，
+ * 形成自然的路网树状结构（而不是每条支路都从主环垂直长出来）。
+ */
+function buildForkBranch(
+  mainRing: readonly ParkPoint[],
+  loop: readonly ParkPoint[],
+  paths: readonly ParkPathPlan[],
+  entrances: readonly ParkEntrancePlan[],
+  waterRings: readonly ParkPoint[][],
+  buildings: readonly BuildingObstacle[],
+  roads: readonly RoadSegment[],
+  rng: () => number,
+): ParkPathPlan | null {
+  const parents = paths.filter((path) => path.kind === 'branch' && path.points.length >= 6);
+  if (parents.length === 0) return null;
+  let parent = parents[0];
+  let parentLength = 0;
+  for (const candidate of parents) {
+    const length = polylineLength(candidate.points);
+    if (length > parentLength) {
+      parentLength = length;
+      parent = candidate;
+    }
+  }
+  if (parentLength < 70) return null;
+
+  const forkIndex = Math.max(1, Math.min(parent.points.length - 2, Math.round((parent.points.length - 1) * 0.55)));
+  const fork = parent.points[forkIndex];
+  const forkTangent = normalizeDirection(
+    parent.points[forkIndex + 1].east - parent.points[forkIndex - 1].east,
+    parent.points[forkIndex + 1].north - parent.points[forkIndex - 1].north,
+  );
+
+  let boundary: ParkPoint | null = null;
+  let best = 0;
+  for (const candidate of mainRing) {
+    const gap = entrances.reduce(
+      (min, entrance) =>
+        Math.min(
+          min,
+          Math.hypot(entrance.boundary.east - candidate.east, entrance.boundary.north - candidate.north),
+        ),
+      Number.POSITIVE_INFINITY,
+    );
+    if (gap < 50) continue;
+    const distance = Math.hypot(candidate.east - fork.east, candidate.north - fork.north);
+    if (distance > best) {
+      best = distance;
+      boundary = candidate;
+    }
+  }
+  if (!boundary || best < 40) return null;
+
+  const loopPoint = loop[nearestPointIndex(loop, boundary)];
+  const endDirection = normalizeDirection(boundary.east - loopPoint.east, boundary.north - loopPoint.north);
+  const curve = hermiteCurve(fork, forkTangent, boundary, endDirection, 7, 0.4);
+  const valid = curve.every((point, index) => {
+    // 终点落在公园边界上，pointInPolygon 不可靠：改用「离边界 < 0.5m」判定
+    const onBoundary = index === curve.length - 1 && distanceToRing(point, mainRing) < 0.5;
+    if (!onBoundary && !pointInPolygon(point, mainRing)) return false;
+    if (waterRings.some((ring) => pointInPolygon(point, ring))) return false;
+    if (buildings.length > 0 && distanceToBuildings(point, buildings) < TREE_BUILDING_MARGIN) return false;
+    if (!isRoadClear(point, roads, 1.0)) return false;
+    return true;
+  });
+  if (!valid) return null;
+  return { points: curve, width: 3.1 + rng() * 1.2, kind: 'branch' };
 }
 
 /* ----------------------------- 主流程 ----------------------------- */
@@ -945,8 +1451,8 @@ export function buildParkLayout(
   inputs: readonly ParkInput[],
   options: ParkLayoutOptions,
 ): ParkLayout {
-  const minTrees = options.minTrees ?? 40;
-  const maxTrees = options.maxTrees ?? 150;
+  const minTrees = options.minTrees ?? 60;
+  const maxTrees = options.maxTrees ?? 230;
   const revetmentWidth = options.revetmentWidth ?? 4;
   const halfExtent = options.halfExtent ?? 2000;
   const buildings = options.buildings ?? [];
@@ -990,11 +1496,13 @@ export function buildParkLayout(
     const minDimension = Math.min(mainBox.maxEast - mainBox.minEast, mainBox.maxNorth - mainBox.minNorth);
     const loopInset = Math.min(LOOP_MAX_INSET, Math.max(LOOP_MIN_INSET, minDimension * 0.15));
     let loop = offsetRingInward(mainRing, loopInset);
-    loop = chaikinClosed(resampleClosed(loop, 20), 1);
+    // 7m 重采样 + 4 轮大窗口平滑：直角折返被抹成连续圆弧
+    loop = smoothClosedRing(resampleClosed(loop, 7), 4);
     const insideCheck = (point: ParkPoint): boolean =>
-      pointInPolygon(point, mainRing) && distanceToRing(point, mainRing) > 2;
+      pointInPolygon(point, mainRing) && distanceToRing(point, mainRing) > 1.5;
     if (loop.length < 3 || !loop.every(insideCheck)) {
-      loop = offsetRingInward(mainRing, loopInset * 0.75);
+      // 深凹角可能被平滑推进邻面：退回两轮 Chaikin 的保守版本
+      loop = chaikinClosed(resampleClosed(offsetRingInward(mainRing, loopInset * 0.9), 10), 2);
     }
     if (loop.length < 3) loop = scaleRing(mainRing, Math.max(6, loopInset * 0.6));
 
@@ -1010,8 +1518,10 @@ export function buildParkLayout(
       const step = Math.max(1, Math.floor(mainRing.length / fallbackCount));
       for (let index = 0; index < fallbackCount; index += 1) {
         const boundary = mainRing[(index * step) % mainRing.length];
-        const nearest = nearestPoint(loop, boundary);
-        const curve = sampleCurve(nearest, boundary, (rng() * 2 - 1) * 5, 8);
+        const loopIndex = nearestPointIndex(loop, boundary);
+        const nearest = loop[loopIndex];
+        const outward = normalizeDirection(boundary.east - nearest.east, boundary.north - nearest.north);
+        const curve = hermiteCurve(nearest, tangentAtIndex(loop, loopIndex), boundary, outward, 8);
         const width = 4.0 + rng() * 1.0;
         paths.push({ points: curve, width, kind: 'branch' });
         entrances.push({
@@ -1023,11 +1533,7 @@ export function buildParkLayout(
         });
         if (index < 2) {
           const radius = 7.5 + rng() * 3.5;
-          const length = Math.hypot(nearest.east - boundary.east, nearest.north - boundary.north) || 1;
-          const inward = {
-            east: (nearest.east - boundary.east) / length,
-            north: (nearest.north - boundary.north) / length,
-          };
+          const inward = { east: -outward.east, north: -outward.north };
           const center = {
             east: boundary.east + inward.east * (radius + 2.5),
             north: boundary.north + inward.north * (radius + 2.5),
@@ -1083,16 +1589,6 @@ export function buildParkLayout(
     }
 
     paths.unshift({ points: [...loop, loop[0]], width: loopWidth, kind: 'loop' });
-    pathTotal += paths.length;
-
-    const pathLines = paths.map((path) => path.points);
-    const targetTrees = Math.max(
-      minTrees,
-      Math.min(maxTrees, Math.round(rings.reduce((sum, ring) => sum + ringArea(ring), 0) / 650)),
-    );
-    const fragmentWeights = fragments.map((fragment) => (ringArea(fragment.ring) >= 700 ? ringArea(fragment.ring) : 0));
-    const weightTotal = fragmentWeights.reduce((sum, value) => sum + value, 0) || 1;
-
     const parkBuildings = buildings.filter((building) => {
       const parkBox = bboxOf(mainRing);
       return (
@@ -1102,6 +1598,30 @@ export function buildParkLayout(
         building.north < parkBox.maxNorth + 40
       );
     });
+    // 一棵支路再分叉，路网从「主环 + 放射支路」长成树状
+    const fork = buildForkBranch(
+      mainRing,
+      loop,
+      paths,
+      entrances,
+      waterRings,
+      parkBuildings,
+      roadsNearRing(mainRing, roadSegments, 40),
+      rng,
+    );
+    if (fork) paths.push(fork);
+    pathTotal += paths.length;
+
+    const pathLines = paths.map((path) => path.points);
+    const targetTrees = Math.max(
+      minTrees,
+      Math.min(
+        maxTrees,
+        Math.round(rings.reduce((sum, ring) => sum + ringArea(ring), 0) / TREE_AREA_PER_TREE),
+      ),
+    );
+    const fragmentWeights = fragments.map((fragment) => (ringArea(fragment.ring) >= 700 ? ringArea(fragment.ring) : 0));
+    const weightTotal = fragmentWeights.reduce((sum, value) => sum + value, 0) || 1;
 
     const trees: ParkTreePlan[] = [];
     fragments.forEach((fragment, fragmentIndex) => {
@@ -1132,7 +1652,7 @@ export function buildParkLayout(
         plazas: fragmentPlazas,
         buildings: parkBuildings,
         water: waterRings,
-        waterReach: revetmentWidth,
+        waterReach: revetmentWidth + WALKWAY_WIDTH,
         roads: roadsNearRing(fragment.ring, roadSegments),
       };
       buildClusterTrees(context, target, createRng(seed ^ (fragmentIndex + 1) * 0x9e3779b9), trees, fragmentIndex);
@@ -1148,7 +1668,7 @@ export function buildParkLayout(
         plazas,
         buildings: parkBuildings,
         water: waterRings,
-        waterReach: revetmentWidth,
+        waterReach: revetmentWidth + WALKWAY_WIDTH,
         roads: roadsNearRing(fragment.ring, roadSegments),
       };
       buildClusterTrees(context, minTrees - trees.length, createRng(seed ^ 0x51ed270b), trees, mainFragmentIndex);
@@ -1198,19 +1718,65 @@ export function buildParkLayout(
   });
 
   const revetments: WaterRevetmentPlan[] = [];
-  for (const water of options.water ?? []) {
+  const waterfronts: WaterfrontPlan[] = [];
+  const waterfrontContext: WaterfrontContext = {
+    roads: roadSegments,
+    buildings,
+    waterRings,
+    halfExtent,
+  };
+  (options.water ?? []).forEach((water, index) => {
     const revetment = buildRevetment(water, revetmentWidth, halfExtent);
-    if (revetment) revetments.push(revetment);
+    if (!revetment) return;
+    revetments.push(revetment);
+    const waterfront = buildWaterfront(
+      water,
+      revetment,
+      waterfrontContext,
+      createRng(hashString(`water|${options.cityId}|${index}|${water.name ?? ''}`)),
+    );
+    if (waterfront) waterfronts.push(waterfront);
+  });
+
+  const parkPaths = parks.flatMap((park) => park.paths.map((path) => ({ points: path.points })));
+  const connectors = buildWaterfrontConnectors(
+    waterfronts,
+    parkPaths,
+    waterfrontContext,
+    createRng(hashString(`water-connector|${options.cityId}`)),
+  );
+
+  let walkwayMeters = 0;
+  let platformTotal = 0;
+  let reedTotal = 0;
+  for (const waterfront of waterfronts) {
+    for (let index = 0; index < waterfront.inner.length; index += 1) {
+      if (!waterfront.enabled[index] || !waterfront.enabled[(index + 1) % waterfront.inner.length]) continue;
+      const current = waterfront.inner[index];
+      const next = waterfront.inner[(index + 1) % waterfront.inner.length];
+      walkwayMeters += Math.hypot(next.east - current.east, next.north - current.north);
+    }
+    platformTotal += waterfront.platforms.length;
+    reedTotal += waterfront.reeds.length;
   }
 
   return {
     cityId: options.cityId,
     parks,
     revetments,
+    waterfronts,
+    connectors,
     treeCount: treeTotal,
     pathCount: pathTotal,
     plazaCount: plazaTotal,
     patchCount: patchTotal,
-    signature: hashString(signatureParts.join('|')).toString(16),
+    walkwayCount: waterfronts.length,
+    walkwayMeters,
+    reedCount: reedTotal,
+    platformCount: platformTotal,
+    signature: hashString(
+      [...signatureParts, ...waterfronts.map((item) => `${item.name ?? 'water'}:${item.enabled.filter(Boolean).length}`)]
+        .join('|'),
+    ).toString(16),
   };
 }

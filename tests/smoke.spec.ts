@@ -2154,14 +2154,18 @@ test('M7 公园景观：草坪分层 / 园路 / 乔木 / 广场 / 驳岸，预�
     const panorama = await page.evaluate(() => window.__PERF_API__!.getReport());
     // 全景整体隐藏乔木：不提交任何树木实例，公园地面细节仍保留
     expect(panorama.parks.visible).toBe(false);
-    expect(panorama.parks.trees).toBeGreaterThanOrEqual(400);
-    expect(panorama.parks.trees).toBeLessThanOrEqual(1500);
+    expect(panorama.parks.trees).toBeGreaterThanOrEqual(650);
+    expect(panorama.parks.trees).toBeLessThanOrEqual(2300);
     expect(panorama.parks.treeDrawCalls).toBe(3);
     expect(panorama.parks.treeSpecies).toBe(3);
     expect(panorama.parks.paths).toBeGreaterThanOrEqual(20);
     expect(panorama.parks.plazas).toBeGreaterThanOrEqual(10);
     expect(panorama.parks.revetments).toBeGreaterThan(0);
-    expect(panorama.parks.triangles).toBeLessThanOrEqual(80_000);
+    expect(panorama.parks.walkwayMeters).toBeGreaterThan(80);
+    expect(panorama.parks.platforms).toBeGreaterThanOrEqual(1);
+    expect(panorama.parks.reeds).toBeGreaterThan(0);
+    expect(panorama.parks.connectors).toBeGreaterThanOrEqual(1);
+    expect(panorama.parks.triangles).toBeLessThanOrEqual(110_000);
     signatures[city] = panorama.parks.signature;
 
     await page.evaluate(() => window.__PERF_API__!.setDisplayDistance(500));
@@ -2172,8 +2176,9 @@ test('M7 公园景观：草坪分层 / 园路 / 乔木 / 广场 / 驳岸，预�
     // 近景只比全景多 3 个树木 InstancedMesh 的 draw call
     expect(close.drawCalls - panorama.drawCalls).toBeLessThanOrEqual(3);
     expect(close.triangles).toBeLessThanOrEqual(500_000);
-    expect(close.parks.triangles).toBeLessThanOrEqual(80_000);
+    expect(close.parks.triangles).toBeLessThanOrEqual(110_000);
     expect(close.parks.flatTriangles + close.parks.treeTriangles).toBe(close.parks.triangles);
+    expect(close.parks.walkways).toBeGreaterThanOrEqual(1);
     await page.screenshot({ path: resolve(OUT_DIR, `m7-display-500m-${city}.png`) });
     displayStats[city] = {
       panorama: panorama.drawCalls,
