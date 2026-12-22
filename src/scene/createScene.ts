@@ -246,6 +246,11 @@ const EMPTY_PARK_STATS: ParkDetailStats = {
   plazas: 0,
   patches: 0,
   revetments: 0,
+  walkways: 0,
+  walkwayMeters: 0,
+  reeds: 0,
+  platforms: 0,
+  connectors: 0,
   signature: '',
   visible: false,
 };

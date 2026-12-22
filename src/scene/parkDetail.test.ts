@@ -54,7 +54,7 @@ function loadCity(city: string) {
 
 describe('parkDetail：两城公园几何', () => {
   for (const city of ['zhuzhou', 'changsha'] as const) {
-    it(`${city}：≤80k 三角形、3 个树木 draw call、公园地面复用一个 draw call`, () => {
+    it(`${city}：≤110k 三角形、3 个树木 draw call、公园地面复用一个 draw call`, () => {
       const assets = loadCity(city);
       const layout = buildParkLayout(assets.parks, {
         cityId: city,
@@ -64,13 +64,19 @@ describe('parkDetail：两城公园几何', () => {
         halfExtent: 2000,
       });
       const detail = buildParkDetail({ layout, display: false, heightAt: () => 0 });
-      expect(detail.stats.trees).toBeGreaterThanOrEqual(400);
-      expect(detail.stats.trees).toBeLessThanOrEqual(1500);
+      const treeRange = city === 'zhuzhou' ? [1900, 2200] : [650, 800];
+      expect(detail.stats.trees).toBeGreaterThanOrEqual(treeRange[0]);
+      expect(detail.stats.trees).toBeLessThanOrEqual(treeRange[1]);
       expect(detail.stats.treeSpecies).toBe(3);
       expect(detail.stats.treeDrawCalls).toBe(3);
       expect(detail.stats.flatDrawCalls).toBe(0);
-      expect(detail.stats.triangles).toBeLessThanOrEqual(80_000);
-      expect(detail.stats.triangles).toBeGreaterThan(5_000);
+      expect(detail.stats.triangles).toBeLessThanOrEqual(110_000);
+      expect(detail.stats.triangles).toBeGreaterThan(20_000);
+      expect(detail.stats.walkways).toBeGreaterThan(0);
+      expect(detail.stats.walkwayMeters).toBeGreaterThan(80);
+      expect(detail.stats.platforms).toBeGreaterThanOrEqual(1);
+      expect(detail.stats.reeds).toBeGreaterThan(0);
+      expect(detail.stats.connectors).toBeGreaterThanOrEqual(1);
       expect(detail.treeBuckets.reduce((sum, bucket) => sum + bucket.length, 0)).toBe(detail.stats.trees);
       expect(detail.stats.flatTriangles).toBeGreaterThan(0);
       expect(detail.stats.treeTriangles).toBeGreaterThan(0);

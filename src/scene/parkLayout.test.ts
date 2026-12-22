@@ -3,12 +3,15 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   buildParkLayout,
+  distancePointToSegment,
   distanceToPolyline,
   distanceToRing,
+  flatToPoints,
   pointInPolygon,
   offsetRingInward,
   type BuildingObstacle,
   type ParkLayout,
+  type ParkPoint,
   type RoadObstacle,
   type WaterPolygon,
 } from './parkLayout';
@@ -143,14 +146,14 @@ describe('parkLayout：合成公园', () => {
   it('园路 / 广场 / 乔木数量与约束成立', () => {
     const layout = buildParkLayout(parks, { cityId: 'test', roads, water, buildings });
     const park = layout.parks[0];
-    expect(park.trees.length).toBeGreaterThanOrEqual(40);
-    expect(park.trees.length).toBeLessThanOrEqual(150);
+    expect(park.trees.length).toBeGreaterThanOrEqual(60);
+    expect(park.trees.length).toBeLessThanOrEqual(230);
 
     const loops = park.paths.filter((path) => path.kind === 'loop');
     const branches = park.paths.filter((path) => path.kind === 'branch');
     expect(loops).toHaveLength(1);
     expect(branches.length).toBeGreaterThanOrEqual(2);
-    expect(branches.length).toBeLessThanOrEqual(4);
+    expect(branches.length).toBeLessThanOrEqual(5);
     for (const path of park.paths) {
       expect(path.width).toBeGreaterThanOrEqual(3);
       expect(path.width).toBeLessThanOrEqual(5);
@@ -225,6 +228,37 @@ describe('parkLayout：合成公园', () => {
     ).toBe(true);
   });
 
+  it('园路是平滑曲线：没有直角折返', () => {
+    const layout = buildParkLayout(parks, { cityId: 'test', roads, water, buildings });
+    const maxDeflection = (points: readonly ParkPoint[], closed: boolean): number => {
+      let worst = 0;
+      const count = points.length;
+      const limit = closed ? count : count - 2;
+      for (let index = 1; index <= limit; index += 1) {
+        const previous = points[(index - 1 + count) % count];
+        const current = points[index % count];
+        const next = points[(index + 1) % count];
+        const inAngle = Math.atan2(current.north - previous.north, current.east - previous.east);
+        const outAngle = Math.atan2(next.north - current.north, next.east - current.east);
+        let delta = Math.abs(outAngle - inAngle);
+        if (delta > Math.PI) delta = Math.PI * 2 - delta;
+        worst = Math.max(worst, delta);
+      }
+      return (worst * 180) / Math.PI;
+    };
+    const loop = layout.parks[0].paths.find((path) => path.kind === 'loop');
+    expect(loop).toBeTruthy();
+    // 主环首尾同点（渲染用闭合折线），判定角度前先去掉重复点
+    const loopPoints = loop!.points.filter(
+      (point, index) => index === 0 || point.east !== loop!.points[0].east || point.north !== loop!.points[0].north,
+    );
+    expect(maxDeflection(loopPoints, true)).toBeLessThan(30);
+    for (const branch of layout.parks[0].paths.filter((path) => path.kind === 'branch')) {
+      // 末端接外部道路，最后一段允许略折；主体必须平滑
+      expect(maxDeflection(branch.points, false)).toBeLessThan(40);
+    }
+  });
+
   it('园内水体生成连续驳岸（不跳过顶点、不切成直角）', () => {
     const layout = buildParkLayout(parks, { cityId: 'test', roads, water, buildings });
     expect(layout.revetments).toHaveLength(1);
@@ -244,10 +278,14 @@ describe('parkLayout：合成公园', () => {
 });
 
 describe('parkLayout：两城真实资产', () => {
+  const TREE_BUDGET: Record<'zhuzhou' | 'changsha', [number, number]> = {
+    zhuzhou: [1900, 2200],
+    changsha: [650, 800],
+  };
   for (const city of ['zhuzhou', 'changsha'] as const) {
     const assets = loadCity(city);
 
-    it(`${city}：每园 40–150 棵、边界内缩、避开建筑 / 道路 / 水体`, () => {
+    it(`${city}：乔木加密到目标量、边界内缩、避开建筑 / 道路 / 水体`, () => {
       const layout = buildParkLayout(assets.parks, {
         cityId: city,
         roads: assets.roads,
@@ -256,16 +294,22 @@ describe('parkLayout：两城真实资产', () => {
         halfExtent: 2000,
       });
       expect(layout.parks).toHaveLength(10);
-      expect(layout.treeCount).toBeLessThanOrEqual(1500);
+      const [minTotal, maxTotal] = TREE_BUDGET[city];
+      expect(layout.treeCount).toBeGreaterThanOrEqual(minTotal);
+      expect(layout.treeCount).toBeLessThanOrEqual(maxTotal);
       for (const park of layout.parks) {
-        expect(park.trees.length).toBeGreaterThanOrEqual(40);
-        expect(park.trees.length).toBeLessThanOrEqual(150);
+        expect(park.trees.length).toBeGreaterThanOrEqual(60);
+        expect(park.trees.length).toBeLessThanOrEqual(230);
         expect(park.paths.filter((path) => path.kind === 'loop')).toHaveLength(1);
         const branches = park.paths.filter((path) => path.kind === 'branch');
         expect(branches.length).toBeGreaterThanOrEqual(2);
-        expect(branches.length).toBeLessThanOrEqual(4);
+        expect(branches.length).toBeLessThanOrEqual(5);
         expect(park.plazas.length).toBeGreaterThanOrEqual(1);
         expect(park.plazas.length).toBeLessThanOrEqual(2);
+        for (const path of park.paths) {
+          expect(path.width).toBeGreaterThanOrEqual(3);
+          expect(path.width).toBeLessThanOrEqual(5);
+        }
       }
       checkTreesInsideParks(layout);
       // 两城都有水面驳岸；神农湖必须在内
@@ -281,6 +325,98 @@ describe('parkLayout：两城真实资产', () => {
         halfExtent: 2000,
       });
       expect(repeat.signature).toBe(layout.signature);
+    });
+
+    it(`${city}：水岸步道不压路 / 不压建筑、芦苇在水里、平台探出水面`, () => {
+      const layout = buildParkLayout(assets.parks, {
+        cityId: city,
+        roads: assets.roads,
+        water: assets.water,
+        buildings: assets.buildings,
+        halfExtent: 2000,
+      });
+      expect(layout.waterfronts.length).toBeGreaterThan(0);
+      expect(layout.walkwayMeters).toBeGreaterThan(80);
+      expect(layout.platformCount).toBeGreaterThanOrEqual(1);
+      const waterRings = assets.water.map((area) => flatToPoints(area.ring)).filter((ring) => ring.length >= 3);
+      for (const waterfront of layout.waterfronts) {
+        expect(waterfront.width).toBeCloseTo(2.5, 6);
+        expect(waterfront.enabled.some(Boolean)).toBe(true);
+        for (let index = 0; index < waterfront.inner.length; index += 1) {
+          if (!waterfront.enabled[index]) continue;
+          for (const point of [waterfront.inner[index], waterfront.outer[index]]) {
+            // 步道不压道路
+            for (const road of assets.roads) {
+              for (let i = 0; i + 3 < road.path.length; i += 2) {
+                const distance = distancePointToSegment(
+                  point.east,
+                  point.north,
+                  road.path[i],
+                  road.path[i + 1],
+                  road.path[i + 2],
+                  road.path[i + 3],
+                );
+                expect(distance).toBeGreaterThan(road.width / 2);
+              }
+            }
+            // 步道不伸进建筑
+            for (const building of assets.buildings) {
+              const localX =
+                (point.east - building.east) * Math.cos(-building.rotation) -
+                (point.north - building.north) * Math.sin(-building.rotation);
+              const localY =
+                (point.east - building.east) * Math.sin(-building.rotation) +
+                (point.north - building.north) * Math.cos(-building.rotation);
+              const inside =
+                Math.abs(localX) < building.width / 2 + 0.1 && Math.abs(localY) < building.depth / 2 + 0.1;
+              expect(inside).toBe(false);
+            }
+          }
+        }
+        // 芦苇成组落在水面内
+        for (const reed of waterfront.reeds) {
+          expect(waterRings.some((ring) => pointInPolygon(reed, ring))).toBe(true);
+        }
+        // 平台外缘确实探到水面（外挑边中点落在水里）
+        for (const platform of waterfront.platforms) {
+          const outerMid = {
+            east: (platform.points[1].east + platform.points[2].east) / 2,
+            north: (platform.points[1].north + platform.points[2].north) / 2,
+          };
+          expect(waterRings.some((ring) => pointInPolygon(outerMid, ring))).toBe(true);
+        }
+      }
+      if (city === 'zhuzhou') {
+        const shennong = layout.waterfronts.find((item) => item.name === '神农湖');
+        expect(shennong).toBeTruthy();
+        expect(shennong!.reeds.length).toBeGreaterThanOrEqual(40);
+        expect(shennong!.platforms.length).toBeGreaterThanOrEqual(1);
+        expect(shennong!.platforms.length).toBeLessThanOrEqual(2);
+        expect(layout.connectors.length).toBeGreaterThanOrEqual(1);
+        expect(layout.reedCount).toBeGreaterThanOrEqual(60);
+      } else {
+        expect(layout.connectors.length).toBeGreaterThanOrEqual(1);
+      }
+      // 接驳段终点要落在园路或外部道路上
+      for (const connector of layout.connectors) {
+        expect(connector.kind).toBe('connector');
+        const end = connector.points[connector.points.length - 1];
+        const onParkPath = layout.parks.some((park) =>
+          park.paths.some((path) => distanceToPolyline(end, path.points) < 0.6),
+        );
+        const onRoad = assets.roads.some((road) => {
+          for (let i = 0; i + 3 < road.path.length; i += 2) {
+            if (
+              distancePointToSegment(end.east, end.north, road.path[i], road.path[i + 1], road.path[i + 2], road.path[i + 3]) <
+              0.6
+            ) {
+              return true;
+            }
+          }
+          return false;
+        });
+        expect(onParkPath || onRoad).toBe(true);
+      }
     });
   }
 });
