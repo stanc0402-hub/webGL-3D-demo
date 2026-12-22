@@ -11,6 +11,7 @@ import type {
 } from '../scene/createScene';
 import type { TerrainLodStats } from '../scene/terrainLodMesh';
 import type { LandmarkStats } from '../scene/landmarks';
+import type { ParkDetailStats } from '../scene/parkDetail';
 import type { DisplayLabelStats } from '../ui/displayLabels';
 import type { LabelStats } from '../ui/labels';
 import type { BenchResult } from './bench';
@@ -93,6 +94,8 @@ export interface PerfSnapshot extends PerfReport {
   labels: LabelStats;
   /** 贴地路名：1 个合并网格 + 2048 图集 */
   roadNames: RoadNameStats;
+  /** 公园景观细化：草坪分层 / 园路 / 广场 / 乔木 / 驳岸 */
+  parks: ParkDetailStats;
   /** OSM 真实 footprint 合并网格与地形贴合统计 */
   footprints: FootprintStats;
   /** 烘焙 AO：是否加载 / 强度 / 立面与地面数据量 */

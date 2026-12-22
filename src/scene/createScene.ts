@@ -89,6 +89,12 @@ import { RoadNameLayer, type RoadNameLayerStats } from './roadNameLayer';
 import { buildRoadRibbonGeometry } from './roadRibbon';
 import { roadWidthForClass } from './roadWidth';
 import { selectRoadNameLabels } from './roadNames';
+import {
+  applyTreeInstances,
+  buildParkDetail,
+  type ParkDetailStats,
+} from './parkDetail';
+import { buildParkLayout, type ParkLayout } from './parkLayout';
 import { snapShadowCenter } from './shadowSnap';
 import { createTerrainMaterial, type TerrainMaterial } from './terrainMaterial';
 import { createTerrainLodMesh, type TerrainLodMesh, type TerrainLodStats } from './terrainLodMesh';
@@ -224,6 +230,24 @@ const EMPTY_ROAD_NAME_STATS: RoadNameStats = {
   atlasBytes: 0,
   atlasBuildMs: 0,
   atlasCached: false,
+};
+
+const EMPTY_PARK_STATS: ParkDetailStats = {
+  parks: 0,
+  fragments: 0,
+  trees: 0,
+  treeSpecies: 0,
+  treeDrawCalls: 0,
+  flatDrawCalls: 0,
+  flatTriangles: 0,
+  treeTriangles: 0,
+  triangles: 0,
+  paths: 0,
+  plazas: 0,
+  patches: 0,
+  revetments: 0,
+  signature: '',
+  visible: false,
 };
 
 /** 烘焙 AO 统计（HUD / 冒烟 / 性能报告用） */
@@ -388,7 +412,9 @@ export interface SceneBundle {
   cancelFlight(): void;
   isFlying(): boolean;
   getFlightState(): FlightState;
-  setParks(items: readonly ParkFeature[]): void;
+  setParks(items: readonly ParkFeature[], cityId?: string): void;
+  /** 公园景观细化统计（草坪分层 / 园路 / 广场 / 乔木 / 驳岸） */
+  getParkStats(): ParkDetailStats;
   setRoads(items: readonly RoadFeature[]): void;
   /** 启动期烘焙贴地路名（2048 图集 + 1 个合并网格），与 DOM 标签完全解耦 */
   setRoadNames(
@@ -597,7 +623,10 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
   /* --------------------------- 图层 --------------------------- */
 
   const parkMaterial = new THREE.MeshStandardMaterial({
-    color: PALETTE.park,
+    // 公园细化后颜色全部写进顶点色（草坪 / 斑块 / 园路 / 铺装 / 驳岸），
+    // 材质基色保持白色，展示模式切换时重建几何改顶点色即可，不增加 draw call。
+    color: 0xffffff,
+    vertexColors: true,
     roughness: 1,
     metalness: 0,
     side: THREE.DoubleSide,
@@ -622,6 +651,14 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
       );
   };
   parkMaterial.customProgramCacheKey = () => 'park-ao-v1';
+  // 3 种树共用一份顶点色材质；逐实例只改明度（instanceColor）
+  const parkTreeMaterial = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    vertexColors: true,
+    roughness: 0.92,
+    metalness: 0,
+  });
+  parkTreeMaterial.customProgramCacheKey = () => 'park-tree-v1';
   let waterMaterial: WaterMaterial | null = null;
   let heightTexture: HeightTexture | null = null;
   // 道路 / 桥 / 水岸线合并成一个带顶点色的线图层（3 → 1 个 draw call）
@@ -734,42 +771,17 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
   let parksData: readonly ParkFeature[] = [];
   let roadsData: readonly RoadFeature[] = [];
   let waterData: WaterLayer | null = null;
+  let parkCityId = '';
+  /** 公园布局只在资产 / 地形变化时重建，固定种子保证重复构建一致 */
+  let parkLayout: ParkLayout | null = null;
+  let parkLayoutDirty = true;
+  let parkTreeGroup: THREE.Group | null = null;
+  let parkTreesVisible = false;
+  let parkRebuildQueued = false;
+  let parkStats: ParkDetailStats = { ...EMPTY_PARK_STATS };
 
   function heightAt(x: number, z: number): number {
     return terrainField ? terrainField.heightAt(x, -z) : 0;
-  }
-
-  function buildPolygonMesh(
-    rings: readonly number[][],
-    yOffset: number,
-    material: THREE.Material,
-  ): THREE.Mesh {
-    const positions: number[] = [];
-    const indices: number[] = [];
-
-    for (const ring of rings) {
-      const points = toPoints(ring);
-      if (points.length < 3) continue;
-
-      const faces = THREE.ShapeUtils.triangulateShape(points, []);
-      const base = positions.length / 3;
-      for (const point of points) {
-        positions.push(point.x, heightAt(point.x, point.y) + yOffset, -point.y);
-      }
-      for (const face of faces) {
-        indices.push(base + face[0], base + face[1], base + face[2]);
-      }
-    }
-
-    const geometry = new THREE.BufferGeometry();
-    geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-    geometry.setIndex(indices);
-    geometry.computeVertexNormals();
-
-    const mesh = new THREE.Mesh(geometry, material);
-    mesh.receiveShadow = true;
-    mesh.matrixAutoUpdate = false;
-    return mesh;
   }
 
   /** 固定高程的水面多边形（不跟随地形，避免逐顶点起伏造成的穿模） */
@@ -805,15 +817,108 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
     object.geometry.dispose();
   }
 
+  function disposeParkTrees(): void {
+    if (!parkTreeGroup) return;
+    scene.remove(parkTreeGroup);
+    for (const child of parkTreeGroup.children) {
+      if (child instanceof THREE.InstancedMesh) child.geometry.dispose();
+    }
+    parkTreeGroup.clear();
+    parkTreeGroup = null;
+  }
+
+  /** 公园布局所需的障碍物：建筑、道路、水面都来自当前城市资产 */
+  function buildParkLayoutForCity(): ParkLayout {
+    const buildings = buildingRecords.map((record) => ({
+      east: record.x,
+      north: -record.z,
+      width: record.width,
+      depth: record.depth,
+      rotation: record.rotation,
+    }));
+    const roads = roadsData.map((road) => ({
+      path: road.path,
+      width: roadWidthForClass(road.class),
+      roadClass: road.class,
+    }));
+    const water = (waterData?.areas ?? [])
+      .filter((area) => Array.isArray(area.ring) && area.ring.length >= 6)
+      .map((area) => ({ ring: area.ring as number[], name: area.name, type: area.type }));
+    return buildParkLayout(
+      parksData.map((park) => ({ name: park.name, ring: park.ring, rings: park.rings })),
+      { cityId: parkCityId, buildings, roads, water, halfExtent: 2000 },
+    );
+  }
+
   /** 地形变化（含档位切换）后重铺所有依赖高程的图层 */
   function rebuildParks(): void {
     disposeObject(parkMesh);
     parkMesh = null;
+    disposeParkTrees();
     if (parksData.length === 0) return;
-    // 被道路走廊裁剪过的公园有多个面；旧资产没有 rings 时回退到单个 ring
-    const rings = parksData.flatMap((park) => park.rings ?? [park.ring]);
-    parkMesh = buildPolygonMesh(rings, 0.35, parkMaterial);
+
+    if (!parkLayout || parkLayoutDirty) {
+      parkLayout = buildParkLayoutForCity();
+      parkLayoutDirty = false;
+    }
+    const detail = buildParkDetail({
+      layout: parkLayout,
+      display: displayActive,
+      heightAt: (east, north) => heightAt(east, -north),
+    });
+    parkMesh = new THREE.Mesh(detail.flatGeometry, parkMaterial);
+    parkMesh.receiveShadow = true;
+    parkMesh.matrixAutoUpdate = false;
     scene.add(parkMesh);
+
+    const group = new THREE.Group();
+    group.name = 'park-trees';
+    detail.treeBuckets.forEach((bucket, index) => {
+      if (bucket.length === 0) return;
+      const mesh = new THREE.InstancedMesh(detail.treeGeometries[index], parkTreeMaterial, bucket.length);
+      mesh.instanceMatrix.setUsage(THREE.StaticDrawUsage);
+      // 树木不投影：阴影 pass 也会占用 draw call，预算只留给 3 个实例化批次
+      mesh.castShadow = false;
+      mesh.receiveShadow = true;
+      applyTreeInstances(mesh, bucket);
+      group.add(mesh);
+    });
+    if (group.children.length > 0) {
+      parkTreeGroup = group;
+      scene.add(group);
+    }
+    parkTreesVisible = true;
+    updateParkTreeVisibility(true);
+    parkStats = { ...detail.stats, visible: parkTreesVisible };
+    markShadowDirty();
+  }
+
+  /** 整组显隐：远距一次性隐藏，不遍历上千实例 */
+  function updateParkTreeVisibility(force = false): void {
+    if (!parkTreeGroup) return;
+    const distance = camera.position.distanceTo(controls.target);
+    const limit = displayActive ? 5200 : 3000;
+    const wanted = parkTreesVisible ? distance <= limit * 1.12 : distance <= limit;
+    if (!force && wanted === parkTreesVisible) return;
+    parkTreesVisible = wanted;
+    parkTreeGroup.visible = wanted;
+    if (parkStats.trees > 0) parkStats = { ...parkStats, visible: wanted };
+    markShadowDirty();
+  }
+
+  function getParkStats(): ParkDetailStats {
+    return { ...parkStats, visible: parkTreesVisible };
+  }
+
+  /** 资产分四步同步到达：合并到一次微任务里重建，避免启动期重复生成 */
+  function queueParkRebuild(): void {
+    parkLayoutDirty = true;
+    if (parkRebuildQueued) return;
+    parkRebuildQueued = true;
+    queueMicrotask(() => {
+      parkRebuildQueued = false;
+      rebuildParks();
+    });
   }
 
   function rebuildWater(): void {
@@ -1120,7 +1225,8 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
       );
       waterMaterial.uniforms.uFoamColor.value.set(displayActive ? DISPLAY.foam : PALETTE.foam);
     }
-    parkMaterial.color.set(displayActive ? DISPLAY.park : PALETTE.park);
+    // 公园颜色由重建几何时的顶点色决定（见 rebuildParks），材质基色保持白色
+    parkMaterial.color.set(0xffffff);
     // 标准模式的红环是交互标记，不属于展示插画的一部分；推近后会变成巨大的红色圆环
     if (poiRing) poiRing.visible = !displayActive;
 
@@ -1991,6 +2097,8 @@ ${FACADE_AO_GLSL}`,
     );
 
     applyInstanceLimit();
+    parkLayout = null;
+    queueParkRebuild();
     markShadowDirty();
   }
 
@@ -3178,6 +3286,7 @@ ${FACADE_AO_GLSL}`,
       : applyCameraConstraints(camera.position, controls.target, heightAt);
     updateBuildingLod();
     updateLandmarkLod();
+    updateParkTreeVisibility();
     if (roadNameLayer) {
       const cameraState = getCameraState();
       roadNameLayer.update(
@@ -3244,6 +3353,9 @@ ${FACADE_AO_GLSL}`,
       poiRing = null;
     }
     disposeObject(parkMesh);
+    parkMesh = null;
+    disposeParkTrees();
+    parkLayout = null;
     disposeObject(waterMesh);
     disposeObject(staticLines);
     boxGeometry.dispose();
@@ -3251,6 +3363,7 @@ ${FACADE_AO_GLSL}`,
     for (const map of shadowMapCache.values()) map.dispose();
     shadowMapCache.clear();
     parkMaterial.dispose();
+    parkTreeMaterial.dispose();
     staticLineMaterial.dispose();
     renderer.dispose();
   }
@@ -3287,10 +3400,13 @@ ${FACADE_AO_GLSL}`,
     isFlying,
     getFlightState,
     prewarm,
-    setParks(items) {
+    setParks(items, cityId = '') {
       parksData = items;
-      rebuildParks();
+      parkCityId = cityId;
+      parkLayout = null;
+      queueParkRebuild();
     },
+    getParkStats,
     setRoadNames,
     getRoadNameStats,
     clearRoadNames,
@@ -3299,11 +3415,15 @@ ${FACADE_AO_GLSL}`,
       roadsData = items;
       rebuildStaticLines();
       rebuildDisplayRoads();
+      parkLayout = null;
+      queueParkRebuild();
     },
     setWater(water) {
       waterData = water;
       rebuildWater();
       rebuildStaticLines();
+      parkLayout = null;
+      queueParkRebuild();
     },
     applyQuality,
     setBakedAO,

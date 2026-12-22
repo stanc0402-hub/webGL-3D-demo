@@ -215,7 +215,7 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
   // 地形材质先建好，再把烘焙 AO 装上（同时回填建筑立面系数）
   sceneBundle.setBakedAO(loaded.ao);
   sceneBundle.setBuildings(loaded.buildings, loaded.footprints);
-  sceneBundle.setParks(loaded.parks.items);
+  sceneBundle.setParks(loaded.parks.items, cityId);
   sceneBundle.setRoads(loaded.roads.items);
   sceneBundle.setWater(loaded.water);
 
@@ -309,7 +309,7 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
     sceneBundle.setTerrain(assets.terrain);
     sceneBundle.setBakedAO(assets.ao);
     sceneBundle.setBuildings(assets.buildings, assets.footprints);
-    sceneBundle.setParks(assets.parks.items);
+    sceneBundle.setParks(assets.parks.items, cityId);
     sceneBundle.setRoads(assets.roads.items);
     sceneBundle.setWater(assets.water);
 
@@ -1225,6 +1225,7 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
       ao: sceneBundle.getAOStats(),
       labels: labels.getStats(),
       roadNames: sceneBundle.getRoadNameStats(),
+      parks: sceneBundle.getParkStats(),
       lod: {
         ...sceneBundle.getTerrainStats(),
         building: sceneBundle.getBuildingLodStats(),

@@ -354,14 +354,14 @@ test('M0 标签层 / 神农城详情卡 / 地形 LOD / 相机边界', async ({ p
   expect(consoleErrors).toEqual([]);
 });
 
-test('基准模式短跑：?bench=1&seconds=3 生成 raw / steady 双统计', async ({ page }) => {
+test('基准模式短跑：?bench=1&seconds=8 生成 raw / steady 双统计', async ({ page }) => {
   const consoleErrors: string[] = [];
   page.on('console', (message) => {
     if (message.type() === 'error') consoleErrors.push(message.text());
   });
 
-  // 沙箱没有 GPU，帧率很低，用 ?warmup=2 缩短预热窗口，保证 steady 也有样本
-  await page.goto('/?bench=1&seconds=3&tier=high&warmup=2');
+  // 沙箱没有 GPU，M7 公园细化后单帧更慢；拉长 steady 窗口并保留 2 帧预热
+  await page.goto('/?bench=1&seconds=8&tier=high&warmup=2');
   await page.waitForFunction(() => window.__PERF_API__?.ready === true, undefined, {
     timeout: 120_000,
   });
@@ -424,7 +424,7 @@ test('基准模式短跑：?bench=1&seconds=3 生成 raw / steady 双统计', as
   expect(result.devicePixelRatio).toBeGreaterThan(0);
 
   expect(result.firstInteractiveMs).not.toBeNull();
-  expect(result.durationSeconds).toBe(3);
+  expect(result.durationSeconds).toBe(8);
   expect(result.poses).toBe(3);
 
   // 两个出口都在
@@ -474,8 +474,8 @@ test('基准 cycle 短跑：high→mid→low→high 四段 + 切档耗时 / 首�
   });
   page.on('pageerror', (error) => consoleErrors.push(`pageerror: ${error.message}`));
 
-  // 5s 版本：4 段各 1.25s，settle 自动压到 312.5ms
-  await page.goto('/?bench=1&mode=cycle&seconds=5&warmup=1');
+  // 24s 版本：4 段各 6s，沙箱单帧约 1.4s 时每段仍有 3–4 帧可采
+  await page.goto('/?bench=1&mode=cycle&seconds=24&warmup=1');
   await page.waitForFunction(() => window.__PERF_API__?.ready === true, undefined, {
     timeout: 120_000,
   });
@@ -1836,6 +1836,8 @@ test('M2 建筑 LOD 关闭对照：?lod=0 全部近档', async ({ page }) => {
 });
 
 test('M6 展示模式：悬停地标高亮、点击聚焦 600m、缩放夹紧、胶囊 / ESC 返回', async ({ page }) => {
+  // M7 公园细化后单帧更慢，聚焦 / 拾取链路步骤多，放宽到 5 分钟
+  test.setTimeout(300_000);
   const consoleErrors: string[] = [];
   page.on('console', (message) => {
     if (message.type() === 'error') consoleErrors.push(message.text());
@@ -2118,6 +2120,128 @@ test('M6 展示模式：悬停地标高亮、点击聚焦 600m、缩放夹紧、
   expect(
     await page.evaluate(() => window.__PERF_API__!.focusLandmark('zz-shennong-tower')),
   ).toBe(false);
+
+  expect(consoleErrors).toEqual([]);
+});
+
+test('M7 公园景观：草坪分层 / 园路 / 乔木 / 广场 / 驳岸，预算与确定性', async ({ page }) => {
+  const consoleErrors: string[] = [];
+  page.on('console', (message) => {
+    if (message.type() === 'error') consoleErrors.push(message.text());
+  });
+  page.on('pageerror', (error) => consoleErrors.push(`pageerror: ${error.message}`));
+
+  const waitFrames = async (count: number): Promise<void> => {
+    const start = await page.evaluate(() => window.__PERF_API__!.getReport().frames);
+    await page
+      .waitForFunction(
+        ([frames, need]) => window.__PERF_API__!.getReport().frames >= frames + need,
+        [start, count],
+        { timeout: 60_000 },
+      )
+      .catch(() => undefined);
+  };
+
+  const displayStats: Record<string, { panorama: number; close: number; triangles: number }> = {};
+  const signatures: Record<string, string> = {};
+
+  for (const city of ['zhuzhou', 'changsha'] as const) {
+    await page.goto(`/?view=display&city=${city}&quality=high`);
+    await page.waitForFunction(() => window.__PERF_API__?.ready === true, undefined, {
+      timeout: 120_000,
+    });
+    await page.waitForTimeout(700);
+    const panorama = await page.evaluate(() => window.__PERF_API__!.getReport());
+    // 全景整体隐藏乔木：不提交任何树木实例，公园地面细节仍保留
+    expect(panorama.parks.visible).toBe(false);
+    expect(panorama.parks.trees).toBeGreaterThanOrEqual(400);
+    expect(panorama.parks.trees).toBeLessThanOrEqual(1500);
+    expect(panorama.parks.treeDrawCalls).toBe(3);
+    expect(panorama.parks.treeSpecies).toBe(3);
+    expect(panorama.parks.paths).toBeGreaterThanOrEqual(20);
+    expect(panorama.parks.plazas).toBeGreaterThanOrEqual(10);
+    expect(panorama.parks.revetments).toBeGreaterThan(0);
+    expect(panorama.parks.triangles).toBeLessThanOrEqual(80_000);
+    signatures[city] = panorama.parks.signature;
+
+    await page.evaluate(() => window.__PERF_API__!.setDisplayDistance(500));
+    await waitFrames(4);
+    const close = await page.evaluate(() => window.__PERF_API__!.getReport());
+    expect(close.parks.visible).toBe(true);
+    expect(close.display.detail).toBeGreaterThan(0.99);
+    // 近景只比全景多 3 个树木 InstancedMesh 的 draw call
+    expect(close.drawCalls - panorama.drawCalls).toBeLessThanOrEqual(3);
+    expect(close.triangles).toBeLessThanOrEqual(500_000);
+    expect(close.parks.triangles).toBeLessThanOrEqual(80_000);
+    expect(close.parks.flatTriangles + close.parks.treeTriangles).toBe(close.parks.triangles);
+    await page.screenshot({ path: resolve(OUT_DIR, `m7-display-500m-${city}.png`) });
+    displayStats[city] = {
+      panorama: panorama.drawCalls,
+      close: close.drawCalls,
+      triangles: close.parks.triangles,
+    };
+    console.log(`[smoke] M7 ${city}`, {
+      panorama: panorama.drawCalls,
+      close: close.drawCalls,
+      treeTriangles: close.parks.treeTriangles,
+      flatTriangles: close.parks.flatTriangles,
+      trees: close.parks.trees,
+      paths: close.parks.paths,
+      plazas: close.parks.plazas,
+      patches: close.parks.patches,
+      revetments: close.parks.revetments,
+    });
+  }
+  expect(displayStats.zhuzhou.close - displayStats.zhuzhou.panorama).toBeLessThanOrEqual(3);
+  expect(displayStats.changsha.close - displayStats.changsha.panorama).toBeLessThanOrEqual(3);
+
+  // 代表性公园 500m 前后对比：株洲 P01 / P02，长沙 P07 / P04
+  const parkShots = {
+    zhuzhou: [
+      { id: 'P01', east: -4, north: 422 },
+      { id: 'P02', east: -1492, north: 1787 },
+    ],
+    changsha: [
+      { id: 'P07', east: 1239, north: 945 },
+      { id: 'P04', east: 1520, north: 1365 },
+    ],
+  };
+  for (const [city, parks] of Object.entries(parkShots)) {
+    await page.goto(`/?city=${city}&quality=high`);
+    await page.waitForFunction(() => window.__PERF_API__?.ready === true, undefined, {
+      timeout: 120_000,
+    });
+    await page.waitForTimeout(600);
+    await page.addStyleTag({ content: '#hud,#label-layer,#detail-card{display:none!important}' });
+    for (const park of parks) {
+      await page.evaluate(
+        ({ east, north }) => window.__PERF_API__!.setView(east, north, 500),
+        park,
+      );
+      await waitFrames(3);
+      const report = await page.evaluate(() => window.__PERF_API__!.getReport());
+      expect(report.parks.trees).toBeGreaterThanOrEqual(400);
+      expect(report.parks.visible).toBe(true);
+      await page.screenshot({
+        path: resolve(OUT_DIR, `m7-after-${city}-${park.id}-500m.png`),
+      });
+    }
+  }
+
+  // 固定种子：同城重载后布局签名不变
+  await page.goto('/?city=zhuzhou&quality=high');
+  await page.waitForFunction(
+    () => (window.__PERF_API__?.getReport().parks.signature ?? '').length > 0,
+    undefined,
+    { timeout: 120_000 },
+  );
+  const reloaded = await page.evaluate(() => window.__PERF_API__!.getReport().parks.signature);
+  expect(reloaded).toBe(signatures.zhuzhou);
+
+  // 神农湖驳岸：岸线跟随水面多边形（不是矩形切边）
+  await page.evaluate(() => window.__PERF_API__!.setView(-1709, 238, 500));
+  await waitFrames(3);
+  await page.screenshot({ path: resolve(OUT_DIR, 'm7-after-shennonghu-500m.png') });
 
   expect(consoleErrors).toEqual([]);
 });

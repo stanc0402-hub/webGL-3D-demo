@@ -61,6 +61,8 @@ npm run assets:build -- --city all --data-root /path/to/shared
 │   ├── scene/roadNames.ts         贴地路名纯逻辑：选路/方向角/优先级/图集 UV/贴地几何
 │   ├── scene/roadNameAtlas.ts     启动期 canvas 烘焙 2048×768 图集 + 会话缓存
 │   ├── scene/roadNameLayer.ts     贴地路名图层：1 个合并网格 / 1 个 draw call
+│   ├── scene/parkLayout.ts        公园布局纯逻辑：草坪分层 / 环路支路 / 广场 / 乔木 / 驳岸
+│   ├── scene/parkDetail.ts        公园合并顶点色几何 + 3 树种 InstancedMesh
 │   ├── assets/schema.ts           二进制与 manifest schema
 │   ├── assets/readers.ts          建筑 32B + DEM2 uint16 解析
 │   ├── assets/terrain.ts          瓦片拼合、双线性高程采样、三角网格生成
@@ -100,6 +102,7 @@ npm run assets:build -- --city all --data-root /path/to/shared
 - 标签：圆形内联 SVG 图标（地标 / 公园 / 桥梁 / 广场 / 水系）+ 胶囊 + 引线 + 圆点，三层引线错层避让，每城 10–14 个；左上角中文 + 英文标题卡，右下角「退出展示」。推近时 DOM 标签与贴地路名按同一 `detail` 相位淡出（近景归零），避免固定像素标签和 30m 字高路名糊住建筑细节。
 - 水面越界：长沙 `water.json` 的湘江 / 咸嘉湖多边形超出 4km 方框，展示模式在 shader 里按高度图 UV 裁掉方框外的水面（标准视图同样生效）。
 - 烘焙 AO：构建期从仓库已有建筑 / DEM / 公园离线烘焙 `ao.bin`（AOB1：32B 头 + 逐栋立面 u8 + 256² 地面天空可见度 u8），展示模式在地形 / 公园 / 展示道路 / 建筑材质里按世界坐标采样，逐栋立面再叠 0–16m 的垂直渐变；不新增 draw call、不做后处理。株洲 67,368B / 烘焙 130ms，长沙 71,132B / 81ms；`npm run assets:ao` 可单独重建。标准模式 `uAOStrength` 恒为 0（乘 1 不变），`?ao=0` 可关闭。实测两城加 AO 前后展示模式 draw call / 三角形完全一致。
+- 公园景观（M7）：公园地面仍是原来那 1 个合并网格，草坪底色 / 主草坪 / 深浅斑块 / 主环路 + 2–4 条支路 / 1–2 处入口铺装 / 水系驳岸全部写进顶点色；主环路从公园多边形内缩生成，支路接到 50m 内最近的外部道路中心线。乔木每园 40–150 棵、3 个树种合并成 3 个 `InstancedMesh`（+3 draw call），按网格分层簇心成组分布，边界内缩 6.5m 并避开建筑 OBB / 道路 / 园路 / 广场 / 水面；固定 `mulberry32(city|park|name)` 种子，重载签名一致。展示模式 >5200m、标准模式 >3000m 时整组隐藏乔木（12% 滞回），每帧只切一次 `group.visible`，不遍历实例。实测株洲全景 draw call 21→21、500m 21→24，公园新增 66,495 三角形；长沙 20→20、20→23，公园新增 24,995 三角形。当前资产没有公园多边形包含水面（神农湖距最近公园 487m），驳岸因此沿水系多边形生成，跨出 4km 边界的湘江面主动跳过。
 - 实测（SwiftShader 1440×900，high，全景 / 2600m 中间 / 500m 近景）：株洲 **20 / 21 / 19 draw call、95.5k / 101.2k / 101.1k 三角形**，长沙 **19 / 21 / 19 draw call、200.3k / 242.2k / 221.7k 三角形**；展示模式切换 9–14ms，两城切城仍 ≤1s。道路按地形自适应细分（最大 3 层二分，高差阈值 0.4m），平路不增加三角形。
 - 脚本出口：`window.__PERF_API__.setDisplayDistance(d)` 可沿当前视线直接推拉到指定距离（夹在 500m–默认机位×1.24），用于截图 / 录屏与冒烟断言。
 
@@ -325,6 +328,8 @@ npm run smoke   # Chromium：16 个用例（拖拽/切档、标签/路名/卡片
 - `src/ui/displayLabels.test.ts`：五类图标 SVG 与中文名、广场 / 水系按名称识别、水系面积、株洲 14 个（13 POI + 神农湖）与长沙 14 个（含 2 广场 / 2 水系）、上限 14 与同名去重、胶囊尺寸估算。
 - `src/ui/displayMode.test.ts`：`?view=display` 解析、切城保持 view、退出只删 view、两城中英文标题。
 - `src/scene/roadRibbon.test.ts`：描边 + 核心两次 pass 三角形数、顶点贴地抬高、颜色写入顺序、空折线。
+- `src/scene/parkLayout.test.ts`：方形 / L 形等距内缩、合成公园的园路 / 广场 / 乔木数量与边界 / 建筑 / 道路 / 水体避让、固定种子重复构建、成组分布、连续驳岸、两城真实资产逐园校验。
+- `src/scene/parkDetail.test.ts`：两城公园细化 ≤80k 三角形、3 个树木 draw call、公园地面 0 新增 draw call、顶点色分档、重复构建逐顶点一致。
 - `src/scene/dioramaBase.test.ts`：板深 -180～-220m、外沿 4.5km、四个拐角顶点落在 R=260m 圆弧上。
 - `tests/smoke.spec.ts`：真实资产加载、draw call < 30、1800 栋、两档 DEM 各 64 块、标签/开卡/相机边界、远层只聚焦、贴地路名 1 draw call / 单屏 ≤60 / 总量 ≤200 / 图集 ≤300KB、标签层开关不影响路名、切档后路名不变、远层路名淡出为 0、OSM footprint 100 锚点 / 648 源顶点 / 6816B / 1 draw call / 基座间隙 ≤0.2m、坡地贴合截图、切档后合并网格不丢、3D 点建筑高亮（拾取 ≤8ms）、点 POI 开卡、飞到 POI 终点误差 ≤5m、普通建筑卡字段、连续 20 次切换、基准 pose / cycle / long 短跑字段齐全（cycle 4 段顺序 + 切档耗时、long 桶 + heap 序列）、运行中手动切档写入 `tierEvents`、双城切换（长沙 5519 栋 / 10 公园 / 5342 footprint / 14 POI / low ≤150k / 切城 ≤1s，切回株洲 1800 栋且 DOM 标签数量与相机复位）、展示模式（两城 FOV 26 / 云 10 / 标签 10–14 / draw call ≤30 / 切城保持 / 退出恢复 HUD、相机与 URL）、无 console error。
 
