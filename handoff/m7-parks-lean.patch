@@ -1,0 +1,2878 @@
+diff --git a/README.md b/README.md
+index f7cf0e1..1c1372c 100644
+--- a/README.md
++++ b/README.md
+@@ -61,6 +61,8 @@ npm run assets:build -- --city all --data-root /path/to/shared
+ │   ├── scene/roadNames.ts         贴地路名纯逻辑：选路/方向角/优先级/图集 UV/贴地几何
+ │   ├── scene/roadNameAtlas.ts     启动期 canvas 烘焙 2048×768 图集 + 会话缓存
+ │   ├── scene/roadNameLayer.ts     贴地路名图层：1 个合并网格 / 1 个 draw call
++│   ├── scene/parkLayout.ts        公园布局纯逻辑：草坪分层 / 环路支路 / 广场 / 乔木 / 驳岸
++│   ├── scene/parkDetail.ts        公园合并顶点色几何 + 3 树种 InstancedMesh
+ │   ├── assets/schema.ts           二进制与 manifest schema
+ │   ├── assets/readers.ts          建筑 32B + DEM2 uint16 解析
+ │   ├── assets/terrain.ts          瓦片拼合、双线性高程采样、三角网格生成
+@@ -100,6 +102,7 @@ npm run assets:build -- --city all --data-root /path/to/shared
+ - 标签：圆形内联 SVG 图标（地标 / 公园 / 桥梁 / 广场 / 水系）+ 胶囊 + 引线 + 圆点，三层引线错层避让，每城 10–14 个；左上角中文 + 英文标题卡，右下角「退出展示」。推近时 DOM 标签与贴地路名按同一 `detail` 相位淡出（近景归零），避免固定像素标签和 30m 字高路名糊住建筑细节。
+ - 水面越界：长沙 `water.json` 的湘江 / 咸嘉湖多边形超出 4km 方框，展示模式在 shader 里按高度图 UV 裁掉方框外的水面（标准视图同样生效）。
+ - 烘焙 AO：构建期从仓库已有建筑 / DEM / 公园离线烘焙 `ao.bin`（AOB1：32B 头 + 逐栋立面 u8 + 256² 地面天空可见度 u8），展示模式在地形 / 公园 / 展示道路 / 建筑材质里按世界坐标采样，逐栋立面再叠 0–16m 的垂直渐变；不新增 draw call、不做后处理。株洲 67,368B / 烘焙 130ms，长沙 71,132B / 81ms；`npm run assets:ao` 可单独重建。标准模式 `uAOStrength` 恒为 0（乘 1 不变），`?ao=0` 可关闭。实测两城加 AO 前后展示模式 draw call / 三角形完全一致。
++- 公园景观（M7）：公园地面仍是原来那 1 个合并网格，草坪底色 / 主草坪 / 深浅斑块 / 主环路 + 2–4 条支路 / 1–2 处入口铺装 / 水系驳岸全部写进顶点色；主环路从公园多边形内缩生成，支路接到 50m 内最近的外部道路中心线。乔木每园 40–150 棵、3 个树种合并成 3 个 `InstancedMesh`（+3 draw call），按网格分层簇心成组分布，边界内缩 6.5m 并避开建筑 OBB / 道路 / 园路 / 广场 / 水面；固定 `mulberry32(city|park|name)` 种子，重载签名一致。展示模式 >5200m、标准模式 >3000m 时整组隐藏乔木（12% 滞回），每帧只切一次 `group.visible`，不遍历实例。实测株洲全景 draw call 21→21、500m 21→24，公园新增 66,495 三角形；长沙 20→20、20→23，公园新增 24,995 三角形。当前资产没有公园多边形包含水面（神农湖距最近公园 487m），驳岸因此沿水系多边形生成，跨出 4km 边界的湘江面主动跳过。
+ - 实测（SwiftShader 1440×900，high，全景 / 2600m 中间 / 500m 近景）：株洲 **20 / 21 / 19 draw call、95.5k / 101.2k / 101.1k 三角形**，长沙 **19 / 21 / 19 draw call、200.3k / 242.2k / 221.7k 三角形**；展示模式切换 9–14ms，两城切城仍 ≤1s。道路按地形自适应细分（最大 3 层二分，高差阈值 0.4m），平路不增加三角形。
+ - 脚本出口：`window.__PERF_API__.setDisplayDistance(d)` 可沿当前视线直接推拉到指定距离（夹在 500m–默认机位×1.24），用于截图 / 录屏与冒烟断言。
+ 
+@@ -325,6 +328,8 @@ npm run smoke   # Chromium：16 个用例（拖拽/切档、标签/路名/卡片
+ - `src/ui/displayLabels.test.ts`：五类图标 SVG 与中文名、广场 / 水系按名称识别、水系面积、株洲 14 个（13 POI + 神农湖）与长沙 14 个（含 2 广场 / 2 水系）、上限 14 与同名去重、胶囊尺寸估算。
+ - `src/ui/displayMode.test.ts`：`?view=display` 解析、切城保持 view、退出只删 view、两城中英文标题。
+ - `src/scene/roadRibbon.test.ts`：描边 + 核心两次 pass 三角形数、顶点贴地抬高、颜色写入顺序、空折线。
++- `src/scene/parkLayout.test.ts`：方形 / L 形等距内缩、合成公园的园路 / 广场 / 乔木数量与边界 / 建筑 / 道路 / 水体避让、固定种子重复构建、成组分布、连续驳岸、两城真实资产逐园校验。
++- `src/scene/parkDetail.test.ts`：两城公园细化 ≤80k 三角形、3 个树木 draw call、公园地面 0 新增 draw call、顶点色分档、重复构建逐顶点一致。
+ - `src/scene/dioramaBase.test.ts`：板深 -180～-220m、外沿 4.5km、四个拐角顶点落在 R=260m 圆弧上。
+ - `tests/smoke.spec.ts`：真实资产加载、draw call < 30、1800 栋、两档 DEM 各 64 块、标签/开卡/相机边界、远层只聚焦、贴地路名 1 draw call / 单屏 ≤60 / 总量 ≤200 / 图集 ≤300KB、标签层开关不影响路名、切档后路名不变、远层路名淡出为 0、OSM footprint 100 锚点 / 648 源顶点 / 6816B / 1 draw call / 基座间隙 ≤0.2m、坡地贴合截图、切档后合并网格不丢、3D 点建筑高亮（拾取 ≤8ms）、点 POI 开卡、飞到 POI 终点误差 ≤5m、普通建筑卡字段、连续 20 次切换、基准 pose / cycle / long 短跑字段齐全（cycle 4 段顺序 + 切档耗时、long 桶 + heap 序列）、运行中手动切档写入 `tierEvents`、双城切换（长沙 5519 栋 / 10 公园 / 5342 footprint / 14 POI / low ≤150k / 切城 ≤1s，切回株洲 1800 栋且 DOM 标签数量与相机复位）、展示模式（两城 FOV 26 / 云 10 / 标签 10–14 / draw call ≤30 / 切城保持 / 退出恢复 HUD、相机与 URL）、无 console error。
+ 
+diff --git "a/docs/M7-\345\205\254\345\233\255\346\231\257\350\247\202\347\273\206\345\214\226\346\212\245\345\221\212.md" "b/docs/M7-\345\205\254\345\233\255\346\231\257\350\247\202\347\273\206\345\214\226\346\212\245\345\221\212.md"
+new file mode 100644
+index 0000000..d9a97b5
+--- /dev/null
++++ "b/docs/M7-\345\205\254\345\233\255\346\231\257\350\247\202\347\273\206\345\214\226\346\212\245\345\221\212.md"
+@@ -0,0 +1,99 @@
++# M7 公园景观细化报告
++
++## 1. 目标与结论
++
++把株洲 / 长沙两城各 10 个「平铺绿地」公园改成能看出内容的公园：草坪分层、主环路 + 支路、入口铺装、成组乔木、水岸驳岸。
++
++- 公园地面仍是**原有 1 个合并网格**（顶点色区分草坪 / 斑块 / 园路 / 铺装 / 驳岸），不新增 draw call。
++- 乔木新增 **3 个 InstancedMesh**（3 个树种），即最多 **+3 draw call**。
++- 新增三角形：株洲 **66,487**、长沙 **25,013**（含 3 个树种实例与全部公园地面细节），均 < 80k。
++- 全流程固定种子，重复构建签名一致；`npm test` 352 项全绿，M7 Playwright 用例通过。
++- 远距乔木**整组隐藏**：每帧只判断相机距离并切换 `group.visible`，不遍历实例。
++
++## 2. 数据现状（重要）
++
++`public/assets/{city}/parks.json` 的 10 个公园来自 OSM 公园面，按道路走廊裁剪后每个公园有 1–70 个面片。当前资产里**没有任何公园多边形包含水面**：最近的组合是株洲 P05 ↔ 神农湖，边界距离约 487m；长沙 P09 ↔ 桃子湖约 45m。
++
++因此驳岸按「水系多边形」生成：凡在 4km 沙盘内完整闭合的水面（含**神农湖**、玉兰花溪、长沙各池塘）都沿真实岸线加一圈石质驳岸。跨出沙盘边界的湘江闭合面主动跳过，避免为了裁剪把弯曲岸线切成直边。生成器本身不依赖「水必须在公园里」；后续若公园环包含水面，同一套驳岸逻辑直接生效。
++
++## 3. 实现
++
++### 3.1 纯逻辑层 `src/scene/parkLayout.ts`
++
++输入 parks / roads / water / 建筑障碍物，输出确定性布局：
++
++| 内容 | 规则 |
++| --- | --- |
++| 主草坪 | 每个面片按 `min(14, max(3, √面积×0.035))` 内缩，形成深色草边 + 主草坪两层 |
++| 深浅斑块 | 主面 10–15 块，其余面 1–2 块；半径 7–30m、9–12 边、径向扰动，避开园路 / 广场 / 草坪边界 |
++| 主环路 | 最大面片按 `min(30, max(8, 短边×0.15))` 内缩，等距重采样 + 一次 Chaikin 圆角；宽 4.8–5.0m |
++| 支路 | 每园 2–4 条，宽 4.0–5.0m；从环路最近点弯到公园边界，再延伸到 50m 内最近的外部道路中心线，接口对得上 |
++| 入口广场 | 1–2 处，半径 7.5–11m 的 12 边铺装轮廓，铺在支路与边界之间，颜色独立 |
++| 乔木 | 按面积 40–150 棵/园；网格分层簇心 + 每簇 6–12 棵，3 种树型；边界内缩 6.5m，避开建筑 OBB、道路走廊、园路、广场、水体与驳岸 |
++| 驳岸 | 沿水面原始环生成，宽 4m；湿石压边（水面 → 0.28 宽度）+ 干石岸（0.28 → 外缘），外缘贴地形，不替换 / 拉直原始岸线 |
++| 确定性 | `mulberry32(hash(cityId|parkIndex|parkName))`，树坐标 / 尺寸 / 物种参与签名 |
++
++凹多边形内缩采用斜接偏移；自交 / 越界时退回按质心等比缩放，保证环路始终可用（单测覆盖方形与 L 形）。
++
++### 3.2 几何层 `src/scene/parkDetail.ts`
++
++- 公园地面：所有面片、主草坪、斑块、广场、园路、驳岸合并进**一个** `BufferGeometry`，使用 `parkMaterial`（`vertexColors`），复用原有公园 draw call。
++- 地形贴合：公园底 / 主草坪按最大边长 40m 均匀细分（`4^levels`），逐顶点采样 DEM。原先 P02 这种 500m 宽、只有 5 个边界点的公园会用一块平面悬在谷地上方十几米，导致园路被埋；细分后地面与地形贴合，环路全程可见。
++- 园路：复用 `buildRoadRibbonGeometry` 的地形自适应细分，双层顶点色（深色路缘 + 暖色路面），抬高 0.78 / 0.82m。
++- 乔木：3 个低模模板（阔叶 30 tri / 针叶 24 tri / 柱状 16 tri，展开索引后合并），逐实例写矩阵与 `instanceColor`；材质共用一个 `MeshStandardMaterial`，不投影（阴影 pass 也会计 draw call，预算只留给 3 个批次）。
++- 显隐：展示模式距离 > 5200m、标准模式 > 3000m 时整组隐藏，带 12% 滞回；每帧只有一次距离比较和 `visible` 判断。
++
++## 4. 性能实测
++
++SwiftShader 1440×900、high 档，`?view=display` 静止帧：
++
++| 城市 | 机位 | draw call 前 → 后 | 三角形 前 → 后 | 公园新增三角形 |
++| --- | --- | --- | --- | --- |
++| 株洲 | 全景 12km | 21 → 21（乔木隐藏） | 105,204 → 139,854 | 66,495（地面 35,269 + 树 31,226） |
++| 株洲 | 500m 近景 | 21 → **24（+3）** | 110,957 → 176,833 | 净增 65,876 |
++| 长沙 | 全景 12km | 20 → 20（乔木隐藏） | 212,328 → 225,929 | 24,995（地面 13,828 + 树 11,167） |
++| 长沙 | 500m 近景 | 20 → **23（+3）** | 232,568 → 257,336 | 净增 24,768 |
++
++> 「公园新增三角形」是构建总量（地面 + 全部乔木实例）；全景乔木整组隐藏时，实际提交的是地面部分（株洲 35,269 / 长沙 13,828），因此全景三角形增量小于该值。
++
++公园单体 500m（标准视图，隐藏 HUD / 标签）：
++
++| 公园 | draw call 前 → 后 | 三角形 前 → 后 |
++| --- | --- | --- |
++| 株洲 P01（12 面片，近中心） | 16 → 19 | 68,668 → 134,544 |
++| 株洲 P02（113k m² 单面） | 15 → 18 | 61,644 → 127,520 |
++| 长沙 P07（9 面片） | 15 → 18 | 100,565 → 125,333 |
++| 长沙 P04（7 面片） | 15 → 18 | 94,443 → 119,211 |
++
++树量：株洲 1,352 棵 / 长沙 484 棵；园路 31 / 34 条；入口广场 20 / 20 处；斑块 265 / 131 块；驳岸 3 / 12 处（湘江跨边界面跳过）。
++
++## 5. 前后对比图
++
++均在 500m 视距、隐藏 HUD / 标签 / 详情卡的同一机位截图：
++
++- 株洲 P01：[前](../handoff/m7-before-zhuzhou-P01-500m.png) / [后](../handoff/m7-after-zhuzhou-P01-500m.png)
++- 株洲 P02：[前](../handoff/m7-before-zhuzhou-P02-500m.png) / [后](../handoff/m7-after-zhuzhou-P02-500m.png)
++- 长沙 P07：[前](../handoff/m7-before-changsha-P07-500m.png) / [后](../handoff/m7-after-changsha-P07-500m.png)
++- 长沙 P04：[前](../handoff/m7-before-changsha-P04-500m.png) / [后](../handoff/m7-after-changsha-P04-500m.png)
++- 神农湖驳岸（补充证据）：[前](../handoff/m7-before-shennonghu-500m.png) / [后](../handoff/m7-after-shennonghu-500m.png)
++
++图片位于 `handoff/`。
++
++## 6. 测试
++
++- `npm test`：**40 个测试文件 / 352 项全部通过**。
++- 新增 `src/scene/parkLayout.test.ts`（8 项）：方形 / L 形内缩、合成公园数量与约束、固定种子、成组分布、连续驳岸、两城真实资产逐树校验。
++- 新增 `src/scene/parkDetail.test.ts`（2 项）：两城 ≤80k 三角形、3 个树木 draw call、公园地面 0 新增 draw call、9 档以上顶点色、重复构建逐顶点一致。
++- 新增 Playwright `M7 公园景观`：全景乔木隐藏 → 500m 出现且 draw call 增量 ≤3；两城 triangles / paths / plazas / revetments 断言；4 个公园截图；重载后布局签名一致；神农湖截图；无 console error。
++- 沙箱 SwiftShader 单帧约 1.4s，公园细化后原有基准短跑窗口采不到 steady 帧：把 pose 窗口 3s→8s、cycle 5s→24s（断言字段不变，同步更新 `durationSeconds` 期望）；M6 展示模式用例本身耗时约 174s，贴近旧的 180s 默认超时，单独放宽到 300s。这是测试窗口适配，不是放宽预算断言。
++- 既有 M2 多城市 / M2 展示模式 / M3 展示推近回归通过。
++
++## 7. 改动文件
++
++- 新增 `src/scene/parkLayout.ts`（纯布局逻辑）、`src/scene/parkDetail.ts`（几何 / 实例）
++- 新增 `src/scene/parkLayout.test.ts`、`src/scene/parkDetail.test.ts`
++- 修改 `src/scene/createScene.ts`（公园合并网格 + 乔木组 + 整组显隐 + 统计）
++- 修改 `src/scene/palette.ts`（公园细化色板）
++- 修改 `src/perf/api.ts`、`src/app.ts`（`parks` 统计与城市种子）
++- 修改 `tests/smoke.spec.ts`（M7 用例）
++- 新增 `handoff/m7-*.png` 与 `docs/M7-公园景观细化报告.md`
+diff --git a/src/app.ts b/src/app.ts
+index d5ae9b3..d50c55c 100644
+--- a/src/app.ts
++++ b/src/app.ts
+@@ -215,7 +215,7 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
+   // 地形材质先建好，再把烘焙 AO 装上（同时回填建筑立面系数）
+   sceneBundle.setBakedAO(loaded.ao);
+   sceneBundle.setBuildings(loaded.buildings, loaded.footprints);
+-  sceneBundle.setParks(loaded.parks.items);
++  sceneBundle.setParks(loaded.parks.items, cityId);
+   sceneBundle.setRoads(loaded.roads.items);
+   sceneBundle.setWater(loaded.water);
+ 
+@@ -309,7 +309,7 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
+     sceneBundle.setTerrain(assets.terrain);
+     sceneBundle.setBakedAO(assets.ao);
+     sceneBundle.setBuildings(assets.buildings, assets.footprints);
+-    sceneBundle.setParks(assets.parks.items);
++    sceneBundle.setParks(assets.parks.items, cityId);
+     sceneBundle.setRoads(assets.roads.items);
+     sceneBundle.setWater(assets.water);
+ 
+@@ -1225,6 +1225,7 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
+       ao: sceneBundle.getAOStats(),
+       labels: labels.getStats(),
+       roadNames: sceneBundle.getRoadNameStats(),
++      parks: sceneBundle.getParkStats(),
+       lod: {
+         ...sceneBundle.getTerrainStats(),
+         building: sceneBundle.getBuildingLodStats(),
+diff --git a/src/perf/api.ts b/src/perf/api.ts
+index aab143d..f035db3 100644
+--- a/src/perf/api.ts
++++ b/src/perf/api.ts
+@@ -11,6 +11,7 @@ import type {
+ } from '../scene/createScene';
+ import type { TerrainLodStats } from '../scene/terrainLodMesh';
+ import type { LandmarkStats } from '../scene/landmarks';
++import type { ParkDetailStats } from '../scene/parkDetail';
+ import type { DisplayLabelStats } from '../ui/displayLabels';
+ import type { LabelStats } from '../ui/labels';
+ import type { BenchResult } from './bench';
+@@ -93,6 +94,8 @@ export interface PerfSnapshot extends PerfReport {
+   labels: LabelStats;
+   /** 贴地路名：1 个合并网格 + 2048 图集 */
+   roadNames: RoadNameStats;
++  /** 公园景观细化：草坪分层 / 园路 / 广场 / 乔木 / 驳岸 */
++  parks: ParkDetailStats;
+   /** OSM 真实 footprint 合并网格与地形贴合统计 */
+   footprints: FootprintStats;
+   /** 烘焙 AO：是否加载 / 强度 / 立面与地面数据量 */
+diff --git a/src/scene/createScene.ts b/src/scene/createScene.ts
+index fc19983..a3a0abc 100644
+--- a/src/scene/createScene.ts
++++ b/src/scene/createScene.ts
+@@ -89,6 +89,12 @@ import { RoadNameLayer, type RoadNameLayerStats } from './roadNameLayer';
+ import { buildRoadRibbonGeometry } from './roadRibbon';
+ import { roadWidthForClass } from './roadWidth';
+ import { selectRoadNameLabels } from './roadNames';
++import {
++  applyTreeInstances,
++  buildParkDetail,
++  type ParkDetailStats,
++} from './parkDetail';
++import { buildParkLayout, type ParkLayout } from './parkLayout';
+ import { snapShadowCenter } from './shadowSnap';
+ import { createTerrainMaterial, type TerrainMaterial } from './terrainMaterial';
+ import { createTerrainLodMesh, type TerrainLodMesh, type TerrainLodStats } from './terrainLodMesh';
+@@ -226,6 +232,24 @@ const EMPTY_ROAD_NAME_STATS: RoadNameStats = {
+   atlasCached: false,
+ };
+ 
++const EMPTY_PARK_STATS: ParkDetailStats = {
++  parks: 0,
++  fragments: 0,
++  trees: 0,
++  treeSpecies: 0,
++  treeDrawCalls: 0,
++  flatDrawCalls: 0,
++  flatTriangles: 0,
++  treeTriangles: 0,
++  triangles: 0,
++  paths: 0,
++  plazas: 0,
++  patches: 0,
++  revetments: 0,
++  signature: '',
++  visible: false,
++};
++
+ /** 烘焙 AO 统计（HUD / 冒烟 / 性能报告用） */
+ export interface AOStats {
+   /** ?ao=0 关闭后为 false */
+@@ -388,7 +412,9 @@ export interface SceneBundle {
+   cancelFlight(): void;
+   isFlying(): boolean;
+   getFlightState(): FlightState;
+-  setParks(items: readonly ParkFeature[]): void;
++  setParks(items: readonly ParkFeature[], cityId?: string): void;
++  /** 公园景观细化统计（草坪分层 / 园路 / 广场 / 乔木 / 驳岸） */
++  getParkStats(): ParkDetailStats;
+   setRoads(items: readonly RoadFeature[]): void;
+   /** 启动期烘焙贴地路名（2048 图集 + 1 个合并网格），与 DOM 标签完全解耦 */
+   setRoadNames(
+@@ -597,7 +623,10 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
+   /* --------------------------- 图层 --------------------------- */
+ 
+   const parkMaterial = new THREE.MeshStandardMaterial({
+-    color: PALETTE.park,
++    // 公园细化后颜色全部写进顶点色（草坪 / 斑块 / 园路 / 铺装 / 驳岸），
++    // 材质基色保持白色，展示模式切换时重建几何改顶点色即可，不增加 draw call。
++    color: 0xffffff,
++    vertexColors: true,
+     roughness: 1,
+     metalness: 0,
+     side: THREE.DoubleSide,
+@@ -622,6 +651,14 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
+       );
+   };
+   parkMaterial.customProgramCacheKey = () => 'park-ao-v1';
++  // 3 种树共用一份顶点色材质；逐实例只改明度（instanceColor）
++  const parkTreeMaterial = new THREE.MeshStandardMaterial({
++    color: 0xffffff,
++    vertexColors: true,
++    roughness: 0.92,
++    metalness: 0,
++  });
++  parkTreeMaterial.customProgramCacheKey = () => 'park-tree-v1';
+   let waterMaterial: WaterMaterial | null = null;
+   let heightTexture: HeightTexture | null = null;
+   // 道路 / 桥 / 水岸线合并成一个带顶点色的线图层（3 → 1 个 draw call）
+@@ -734,44 +771,19 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
+   let parksData: readonly ParkFeature[] = [];
+   let roadsData: readonly RoadFeature[] = [];
+   let waterData: WaterLayer | null = null;
++  let parkCityId = '';
++  /** 公园布局只在资产 / 地形变化时重建，固定种子保证重复构建一致 */
++  let parkLayout: ParkLayout | null = null;
++  let parkLayoutDirty = true;
++  let parkTreeGroup: THREE.Group | null = null;
++  let parkTreesVisible = false;
++  let parkRebuildQueued = false;
++  let parkStats: ParkDetailStats = { ...EMPTY_PARK_STATS };
+ 
+   function heightAt(x: number, z: number): number {
+     return terrainField ? terrainField.heightAt(x, -z) : 0;
+   }
+ 
+-  function buildPolygonMesh(
+-    rings: readonly number[][],
+-    yOffset: number,
+-    material: THREE.Material,
+-  ): THREE.Mesh {
+-    const positions: number[] = [];
+-    const indices: number[] = [];
+-
+-    for (const ring of rings) {
+-      const points = toPoints(ring);
+-      if (points.length < 3) continue;
+-
+-      const faces = THREE.ShapeUtils.triangulateShape(points, []);
+-      const base = positions.length / 3;
+-      for (const point of points) {
+-        positions.push(point.x, heightAt(point.x, point.y) + yOffset, -point.y);
+-      }
+-      for (const face of faces) {
+-        indices.push(base + face[0], base + face[1], base + face[2]);
+-      }
+-    }
+-
+-    const geometry = new THREE.BufferGeometry();
+-    geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+-    geometry.setIndex(indices);
+-    geometry.computeVertexNormals();
+-
+-    const mesh = new THREE.Mesh(geometry, material);
+-    mesh.receiveShadow = true;
+-    mesh.matrixAutoUpdate = false;
+-    return mesh;
+-  }
+-
+   /** 固定高程的水面多边形（不跟随地形，避免逐顶点起伏造成的穿模） */
+   function buildFixedHeightMesh(
+     rings: readonly number[][],
+@@ -805,15 +817,108 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
+     object.geometry.dispose();
+   }
+ 
++  function disposeParkTrees(): void {
++    if (!parkTreeGroup) return;
++    scene.remove(parkTreeGroup);
++    for (const child of parkTreeGroup.children) {
++      if (child instanceof THREE.InstancedMesh) child.geometry.dispose();
++    }
++    parkTreeGroup.clear();
++    parkTreeGroup = null;
++  }
++
++  /** 公园布局所需的障碍物：建筑、道路、水面都来自当前城市资产 */
++  function buildParkLayoutForCity(): ParkLayout {
++    const buildings = buildingRecords.map((record) => ({
++      east: record.x,
++      north: -record.z,
++      width: record.width,
++      depth: record.depth,
++      rotation: record.rotation,
++    }));
++    const roads = roadsData.map((road) => ({
++      path: road.path,
++      width: roadWidthForClass(road.class),
++      roadClass: road.class,
++    }));
++    const water = (waterData?.areas ?? [])
++      .filter((area) => Array.isArray(area.ring) && area.ring.length >= 6)
++      .map((area) => ({ ring: area.ring as number[], name: area.name, type: area.type }));
++    return buildParkLayout(
++      parksData.map((park) => ({ name: park.name, ring: park.ring, rings: park.rings })),
++      { cityId: parkCityId, buildings, roads, water, halfExtent: 2000 },
++    );
++  }
++
+   /** 地形变化（含档位切换）后重铺所有依赖高程的图层 */
+   function rebuildParks(): void {
+     disposeObject(parkMesh);
+     parkMesh = null;
++    disposeParkTrees();
+     if (parksData.length === 0) return;
+-    // 被道路走廊裁剪过的公园有多个面；旧资产没有 rings 时回退到单个 ring
+-    const rings = parksData.flatMap((park) => park.rings ?? [park.ring]);
+-    parkMesh = buildPolygonMesh(rings, 0.35, parkMaterial);
++
++    if (!parkLayout || parkLayoutDirty) {
++      parkLayout = buildParkLayoutForCity();
++      parkLayoutDirty = false;
++    }
++    const detail = buildParkDetail({
++      layout: parkLayout,
++      display: displayActive,
++      heightAt: (east, north) => heightAt(east, -north),
++    });
++    parkMesh = new THREE.Mesh(detail.flatGeometry, parkMaterial);
++    parkMesh.receiveShadow = true;
++    parkMesh.matrixAutoUpdate = false;
+     scene.add(parkMesh);
++
++    const group = new THREE.Group();
++    group.name = 'park-trees';
++    detail.treeBuckets.forEach((bucket, index) => {
++      if (bucket.length === 0) return;
++      const mesh = new THREE.InstancedMesh(detail.treeGeometries[index], parkTreeMaterial, bucket.length);
++      mesh.instanceMatrix.setUsage(THREE.StaticDrawUsage);
++      // 树木不投影：阴影 pass 也会占用 draw call，预算只留给 3 个实例化批次
++      mesh.castShadow = false;
++      mesh.receiveShadow = true;
++      applyTreeInstances(mesh, bucket);
++      group.add(mesh);
++    });
++    if (group.children.length > 0) {
++      parkTreeGroup = group;
++      scene.add(group);
++    }
++    parkTreesVisible = true;
++    updateParkTreeVisibility(true);
++    parkStats = { ...detail.stats, visible: parkTreesVisible };
++    markShadowDirty();
++  }
++
++  /** 整组显隐：远距一次性隐藏，不遍历上千实例 */
++  function updateParkTreeVisibility(force = false): void {
++    if (!parkTreeGroup) return;
++    const distance = camera.position.distanceTo(controls.target);
++    const limit = displayActive ? 5200 : 3000;
++    const wanted = parkTreesVisible ? distance <= limit * 1.12 : distance <= limit;
++    if (!force && wanted === parkTreesVisible) return;
++    parkTreesVisible = wanted;
++    parkTreeGroup.visible = wanted;
++    if (parkStats.trees > 0) parkStats = { ...parkStats, visible: wanted };
++    markShadowDirty();
++  }
++
++  function getParkStats(): ParkDetailStats {
++    return { ...parkStats, visible: parkTreesVisible };
++  }
++
++  /** 资产分四步同步到达：合并到一次微任务里重建，避免启动期重复生成 */
++  function queueParkRebuild(): void {
++    parkLayoutDirty = true;
++    if (parkRebuildQueued) return;
++    parkRebuildQueued = true;
++    queueMicrotask(() => {
++      parkRebuildQueued = false;
++      rebuildParks();
++    });
+   }
+ 
+   function rebuildWater(): void {
+@@ -1120,7 +1225,8 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
+       );
+       waterMaterial.uniforms.uFoamColor.value.set(displayActive ? DISPLAY.foam : PALETTE.foam);
+     }
+-    parkMaterial.color.set(displayActive ? DISPLAY.park : PALETTE.park);
++    // 公园颜色由重建几何时的顶点色决定（见 rebuildParks），材质基色保持白色
++    parkMaterial.color.set(0xffffff);
+     // 标准模式的红环是交互标记，不属于展示插画的一部分；推近后会变成巨大的红色圆环
+     if (poiRing) poiRing.visible = !displayActive;
+ 
+@@ -1991,6 +2097,8 @@ ${FACADE_AO_GLSL}`,
+     );
+ 
+     applyInstanceLimit();
++    parkLayout = null;
++    queueParkRebuild();
+     markShadowDirty();
+   }
+ 
+@@ -3178,6 +3286,7 @@ ${FACADE_AO_GLSL}`,
+       : applyCameraConstraints(camera.position, controls.target, heightAt);
+     updateBuildingLod();
+     updateLandmarkLod();
++    updateParkTreeVisibility();
+     if (roadNameLayer) {
+       const cameraState = getCameraState();
+       roadNameLayer.update(
+@@ -3244,6 +3353,9 @@ ${FACADE_AO_GLSL}`,
+       poiRing = null;
+     }
+     disposeObject(parkMesh);
++    parkMesh = null;
++    disposeParkTrees();
++    parkLayout = null;
+     disposeObject(waterMesh);
+     disposeObject(staticLines);
+     boxGeometry.dispose();
+@@ -3251,6 +3363,7 @@ ${FACADE_AO_GLSL}`,
+     for (const map of shadowMapCache.values()) map.dispose();
+     shadowMapCache.clear();
+     parkMaterial.dispose();
++    parkTreeMaterial.dispose();
+     staticLineMaterial.dispose();
+     renderer.dispose();
+   }
+@@ -3287,10 +3400,13 @@ ${FACADE_AO_GLSL}`,
+     isFlying,
+     getFlightState,
+     prewarm,
+-    setParks(items) {
++    setParks(items, cityId = '') {
+       parksData = items;
+-      rebuildParks();
++      parkCityId = cityId;
++      parkLayout = null;
++      queueParkRebuild();
+     },
++    getParkStats,
+     setRoadNames,
+     getRoadNameStats,
+     clearRoadNames,
+@@ -3299,11 +3415,15 @@ ${FACADE_AO_GLSL}`,
+       roadsData = items;
+       rebuildStaticLines();
+       rebuildDisplayRoads();
++      parkLayout = null;
++      queueParkRebuild();
+     },
+     setWater(water) {
+       waterData = water;
+       rebuildWater();
+       rebuildStaticLines();
++      parkLayout = null;
++      queueParkRebuild();
+     },
+     applyQuality,
+     setBakedAO,
+diff --git a/src/scene/palette.ts b/src/scene/palette.ts
+index 8367e33..ffdb3cd 100644
+--- a/src/scene/palette.ts
++++ b/src/scene/palette.ts
+@@ -91,6 +91,44 @@ export const DISPLAY = {
+ /** 水面固定高程（米）：高于三块水面多边形的最低点，低于绝大多数岸线 */
+ export const WATER_LEVEL_M = 58.6;
+ 
++/**
++ * 公园景观细化（M7）配色。
++ *
++ * 公园不再是单色平铺：底层草地 / 主草坪 / 深浅斑块 / 园路 / 入口铺装 / 驳岸
++ * 各有一档颜色，全部写进合并网格的顶点色，draw call 不增加。
++ * standard 用于常规视图，display 用于 `?view=display` 插画沙盘。
++ */
++export const PARK_DETAIL = {
++  standard: {
++    lawnEdge: 0xa1bf63,
++    lawn: 0xbad383,
++    patchLight: 0xd1e398,
++    patchDark: 0x90ab58,
++    path: 0xc09a5f,
++    pathEdge: 0x94794b,
++    plaza: 0xe7dcc4,
++    plazaEdge: 0xc4b698,
++    revetment: 0xc5bda9,
++    revetmentWet: 0x8f8a7e,
++    trunk: 0x6b563f,
++    leaves: [0x668f42, 0x557f3b, 0x7da253] as const,
++  },
++  display: {
++    lawnEdge: 0x87b054,
++    lawn: 0xa7cd72,
++    patchLight: 0xc4e393,
++    patchDark: 0x86b354,
++    path: 0xf0c477,
++    pathEdge: 0xb8894f,
++    plaza: 0xfdf1d8,
++    plazaEdge: 0xe0cdac,
++    revetment: 0xd7cfb8,
++    revetmentWet: 0x9d9688,
++    trunk: 0x7a6044,
++    leaves: [0x79a94e, 0x629345, 0x8fb965] as const,
++  },
++} as const;
++
+ /**
+  * 建筑立面窗格参数。
+  * 单位统一为米，只有这里是唯一真源；shader 通过 uniform 读取。
+diff --git a/src/scene/parkDetail.test.ts b/src/scene/parkDetail.test.ts
+new file mode 100644
+index 0000000..aa246b5
+--- /dev/null
++++ b/src/scene/parkDetail.test.ts
+@@ -0,0 +1,105 @@
++import { describe, expect, it } from 'vitest';
++import { readFileSync } from 'node:fs';
++import { join } from 'node:path';
++import { buildParkDetail } from './parkDetail';
++import { buildParkLayout, type BuildingObstacle, type RoadObstacle, type WaterPolygon } from './parkLayout';
++
++const ROOT = process.cwd();
++const ROAD_WIDTH: Record<string, number> = {
++  motorway: 40,
++  trunk: 34,
++  primary: 26,
++  secondary: 20,
++  tertiary: 16,
++  residential: 9,
++  service: 5,
++  footway: 3,
++  cycleway: 3,
++  path: 3,
++  track: 4,
++};
++
++function loadCity(city: string) {
++  const parks = JSON.parse(readFileSync(join(ROOT, `public/assets/${city}/parks.json`), 'utf8')) as {
++    items: { name: string; ring: number[]; rings?: number[][] }[];
++  };
++  const roadFile = JSON.parse(readFileSync(join(ROOT, `public/assets/${city}/roads.json`), 'utf8')) as {
++    items: { class: string; path: number[] }[];
++  };
++  const roads: RoadObstacle[] = roadFile.items.map((road) => ({
++    path: road.path,
++    width: ROAD_WIDTH[road.class] ?? 9,
++    roadClass: road.class,
++  }));
++  const waterFile = JSON.parse(readFileSync(join(ROOT, `public/assets/${city}/water.json`), 'utf8')) as {
++    areas: { name: string | null; type: string; ring?: number[] }[];
++  };
++  const water: WaterPolygon[] = waterFile.areas
++    .filter((area): area is { name: string | null; type: string; ring: number[] } => Array.isArray(area.ring))
++    .map((area) => ({ ring: area.ring, name: area.name, type: area.type }));
++
++  const buffer = readFileSync(join(ROOT, `public/assets/${city}/buildings.bin`));
++  const buildings: BuildingObstacle[] = [];
++  for (let offset = 0; offset + 32 <= buffer.length; offset += 32) {
++    buildings.push({
++      east: buffer.readFloatLE(offset),
++      north: -buffer.readFloatLE(offset + 4),
++      width: buffer.readFloatLE(offset + 8),
++      depth: buffer.readFloatLE(offset + 12),
++      rotation: buffer.readFloatLE(offset + 20),
++    });
++  }
++  return { parks: parks.items, roads, water, buildings };
++}
++
++describe('parkDetail：两城公园几何', () => {
++  for (const city of ['zhuzhou', 'changsha'] as const) {
++    it(`${city}：≤80k 三角形、3 个树木 draw call、公园地面复用一个 draw call`, () => {
++      const assets = loadCity(city);
++      const layout = buildParkLayout(assets.parks, {
++        cityId: city,
++        roads: assets.roads,
++        water: assets.water,
++        buildings: assets.buildings,
++        halfExtent: 2000,
++      });
++      const detail = buildParkDetail({ layout, display: false, heightAt: () => 0 });
++      expect(detail.stats.trees).toBeGreaterThanOrEqual(400);
++      expect(detail.stats.trees).toBeLessThanOrEqual(1500);
++      expect(detail.stats.treeSpecies).toBe(3);
++      expect(detail.stats.treeDrawCalls).toBe(3);
++      expect(detail.stats.flatDrawCalls).toBe(0);
++      expect(detail.stats.triangles).toBeLessThanOrEqual(80_000);
++      expect(detail.stats.triangles).toBeGreaterThan(5_000);
++      expect(detail.treeBuckets.reduce((sum, bucket) => sum + bucket.length, 0)).toBe(detail.stats.trees);
++      expect(detail.stats.flatTriangles).toBeGreaterThan(0);
++      expect(detail.stats.treeTriangles).toBeGreaterThan(0);
++
++      // 顶点色至少覆盖草坪 / 斑块 / 园路 / 铺装 / 驳岸等多档颜色
++      const colors = detail.flatGeometry.getAttribute('color');
++      const unique = new Set<string>();
++      for (let index = 0; index < colors.count; index += 1) {
++        unique.add(
++          `${colors.getX(index).toFixed(3)},${colors.getY(index).toFixed(3)},${colors.getZ(index).toFixed(3)}`,
++        );
++      }
++      expect(unique.size).toBeGreaterThanOrEqual(8);
++
++      // 重复构建结果一致（顶点与统计逐项相同）
++      const again = buildParkDetail({ layout, display: false, heightAt: () => 0 });
++      expect(again.stats.signature).toBe(detail.stats.signature);
++      const firstPositions = detail.flatGeometry.getAttribute('position').array as Float32Array;
++      const secondPositions = again.flatGeometry.getAttribute('position').array as Float32Array;
++      expect(secondPositions.length).toBe(firstPositions.length);
++      for (let index = 0; index < firstPositions.length; index += 1) {
++        if (firstPositions[index] !== secondPositions[index]) {
++          throw new Error(`顶点 ${index} 不一致：${firstPositions[index]} vs ${secondPositions[index]}`);
++        }
++      }
++      detail.flatGeometry.dispose();
++      again.flatGeometry.dispose();
++      for (const geometry of detail.treeGeometries) geometry.dispose();
++      for (const geometry of again.treeGeometries) geometry.dispose();
++    });
++  }
++});
+diff --git a/src/scene/parkDetail.ts b/src/scene/parkDetail.ts
+new file mode 100644
+index 0000000..68574c7
+--- /dev/null
++++ b/src/scene/parkDetail.ts
+@@ -0,0 +1,513 @@
++/**
++ * 公园景观几何（three 侧）。
++ *
++ * 一次构建三样东西：
++ * 1. 合并地面几何：草坪底色 / 主草坪 / 深浅斑块 / 园路 / 入口铺装 / 驳岸，
++ *    全部写进同一个 BufferGeometry 的顶点色 → 复用原有公园网格的 1 个 draw call；
++ * 2. 3 种低模树的 InstancedMesh 模板与逐棵实例数据 → 固定 3 个 draw call；
++ * 3. 统计（三角形 / 乔木 / 园路 / 广场 / 驳岸），供 HUD、测试与报告读取。
++ *
++ * 树木只做「整组可见性」开关（距离阈值），不会每帧遍历实例。
++ */
++
++import * as THREE from 'three';
++import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
++import { buildRoadRibbonGeometry } from './roadRibbon';
++import { PARK_DETAIL, WATER_LEVEL_M } from './palette';
++import type {
++  ParkLayout,
++  ParkPathPlan,
++  ParkPoint,
++  WaterRevetmentPlan,
++} from './parkLayout';
++
++export interface ParkDetailStats {
++  parks: number;
++  fragments: number;
++  trees: number;
++  treeSpecies: number;
++  /** 新增的树木 draw call（3 个 InstancedMesh） */
++  treeDrawCalls: number;
++  /** 公园地面仍是原有的 1 个合并网格，新增 draw call 为 0 */
++  flatDrawCalls: number;
++  flatTriangles: number;
++  treeTriangles: number;
++  /** 本城公园细化新增三角形合计 */
++  triangles: number;
++  paths: number;
++  plazas: number;
++  patches: number;
++  revetments: number;
++  /** 公园布局签名（确定性校验） */
++  signature: string;
++  /** 当前帧乔木组是否可见（远距整体隐藏） */
++  visible: boolean;
++}
++
++export interface ParkTreeInstance {
++  east: number;
++  north: number;
++  baseY: number;
++  height: number;
++  crown: number;
++  rotation: number;
++  tint: number;
++}
++
++export interface ParkDetailBuild {
++  flatGeometry: THREE.BufferGeometry;
++  /** 3 个树种模板（顺序与 buckets 一致） */
++  treeGeometries: THREE.BufferGeometry[];
++  treeBuckets: ParkTreeInstance[][];
++  stats: ParkDetailStats;
++}
++
++export interface ParkDetailBuildInput {
++  layout: ParkLayout;
++  display: boolean;
++  /** ENU（东, 北）→ 地形高程 */
++  heightAt: (east: number, north: number) => number;
++}
++
++const PATH_CASING_WIDTH = 5;
++const PATH_CORE_WIDTH = 4;
++const PATH_CASING_OFFSET = 0.78;
++const PATH_CORE_OFFSET = 0.82;
++const LAWN_OFFSET = 0.45;
++const PATCH_OFFSET = 0.55;
++const PLAZA_OFFSET = 0.85;
++const PLAZA_BORDER_OFFSET = 0.88;
++const REVETMENT_LIP_RATIO = 0.28;
++
++function colorOf(hex: number): [number, number, number] {
++  const color = new THREE.Color(hex);
++  return [color.r, color.g, color.b];
++}
++
++interface FlatAccumulator {
++  positions: number[];
++  colors: number[];
++  indices: number[];
++}
++
++function pushPolygon(
++  accumulator: FlatAccumulator,
++  points: readonly ParkPoint[],
++  yAt: (point: ParkPoint) => number,
++  color: readonly [number, number, number],
++  maxEdge = 0,
++): void {
++  if (points.length < 3) return;
++  const shape = points.map((point) => new THREE.Vector2(point.east, point.north));
++  const faces = THREE.ShapeUtils.triangulateShape(shape, []);
++
++  let levels = 0;
++  if (maxEdge > 0) {
++    let longest = 0;
++    for (let index = 0; index < points.length; index += 1) {
++      const current = points[index];
++      const next = points[(index + 1) % points.length];
++      longest = Math.max(longest, Math.hypot(next.east - current.east, next.north - current.north));
++    }
++    levels = Math.min(5, Math.max(0, Math.ceil(Math.log2(Math.max(1, longest / maxEdge)))));
++  }
++
++  const vertices = points.map((point) => ({ point, y: yAt(point) }));
++  const emit = (
++    a: { point: ParkPoint; y: number },
++    b: { point: ParkPoint; y: number },
++    c: { point: ParkPoint; y: number },
++    level: number,
++  ): void => {
++    if (level === 0) {
++      const base = accumulator.positions.length / 3;
++      for (const vertex of [a, b, c]) {
++        accumulator.positions.push(vertex.point.east, vertex.y, -vertex.point.north);
++        accumulator.colors.push(color[0], color[1], color[2]);
++      }
++      accumulator.indices.push(base, base + 1, base + 2);
++      return;
++    }
++    const midpoint = (left: { point: ParkPoint }, right: { point: ParkPoint }) => {
++      const point = {
++        east: (left.point.east + right.point.east) / 2,
++        north: (left.point.north + right.point.north) / 2,
++      };
++      return { point, y: yAt(point) };
++    };
++    const ab = midpoint(a, b);
++    const bc = midpoint(b, c);
++    const ca = midpoint(c, a);
++    emit(a, ab, ca, level - 1);
++    emit(ab, b, bc, level - 1);
++    emit(ca, bc, c, level - 1);
++    emit(ab, bc, ca, level - 1);
++  };
++
++  for (const face of faces) {
++    emit(vertices[face[0]], vertices[face[1]], vertices[face[2]], levels);
++  }
++}
++
++/** 两条环之间的四边形带（内外环必须等长且一一对应） */
++function pushRingBand(
++  accumulator: FlatAccumulator,
++  inner: readonly ParkPoint[],
++  outer: readonly ParkPoint[],
++  innerY: (point: ParkPoint) => number,
++  outerY: (point: ParkPoint) => number,
++  color: readonly [number, number, number],
++): void {
++  const count = Math.min(inner.length, outer.length);
++  if (count < 3) return;
++  const base = accumulator.positions.length / 3;
++  for (let index = 0; index < count; index += 1) {
++    const innerPoint = inner[index];
++    const outerPoint = outer[index];
++    accumulator.positions.push(
++      innerPoint.east,
++      innerY(innerPoint),
++      -innerPoint.north,
++      outerPoint.east,
++      outerY(outerPoint),
++      -outerPoint.north,
++    );
++    accumulator.colors.push(color[0], color[1], color[2], color[0], color[1], color[2]);
++  }
++  for (let index = 0; index < count; index += 1) {
++    const next = (index + 1) % count;
++    const i0 = base + index * 2;
++    const o0 = i0 + 1;
++    const i1 = base + next * 2;
++    const o1 = i1 + 1;
++    accumulator.indices.push(i0, i1, o0, o0, i1, o1);
++  }
++}
++
++function pathSceneHeight(
++  heightAt: (east: number, north: number) => number,
++): (x: number, z: number) => number {
++  // roadRibbon 的 heightAt 约定是场景坐标（x=东，z=南）
++  return (x, z) => heightAt(x, -z);
++}
++
++function mergePathGeometry(
++  accumulator: FlatAccumulator,
++  paths: readonly ParkPathPlan[],
++  heightAt: (east: number, north: number) => number,
++  display: boolean,
++): void {
++  if (paths.length === 0) return;
++  const palette = display ? PARK_DETAIL.display : PARK_DETAIL.standard;
++  const scenePaths = paths.map((path) => {
++    const flat: number[] = [];
++    for (const point of path.points) flat.push(point.east, point.north);
++    return flat;
++  });
++  const widths = paths.map((path) => path.width);
++  const ribbon = buildRoadRibbonGeometry(
++    scenePaths,
++    pathSceneHeight(heightAt),
++    [
++      {
++        width: PATH_CASING_WIDTH,
++        yOffset: PATH_CASING_OFFSET,
++        color: colorOf(palette.pathEdge),
++      },
++      {
++        width: PATH_CORE_WIDTH,
++        yOffset: PATH_CORE_OFFSET,
++        color: colorOf(palette.path),
++      },
++    ],
++    { widths, maxSubdivisions: 1, heightToleranceMeters: 0.5 },
++  );
++
++  const base = accumulator.positions.length / 3;
++  for (let index = 0; index < ribbon.positions.length; index += 3) {
++    accumulator.positions.push(ribbon.positions[index], ribbon.positions[index + 1], ribbon.positions[index + 2]);
++  }
++  for (let index = 0; index < ribbon.colors.length; index += 1) {
++    accumulator.colors.push(ribbon.colors[index]);
++  }
++  for (let index = 0; index < ribbon.indices.length; index += 1) {
++    accumulator.indices.push(base + ribbon.indices[index]);
++  }
++}
++
++function buildFlatGeometry(
++  layout: ParkLayout,
++  display: boolean,
++  heightAt: (east: number, north: number) => number,
++): { geometry: THREE.BufferGeometry; triangles: number } {
++  const palette = display ? PARK_DETAIL.display : PARK_DETAIL.standard;
++  const accumulator: FlatAccumulator = { positions: [], colors: [], indices: [] };
++  const edgeColor = colorOf(palette.lawnEdge);
++  const lawnColor = colorOf(palette.lawn);
++  const patchLight = colorOf(palette.patchLight);
++  const patchDark = colorOf(palette.patchDark);
++  const plazaColor = colorOf(palette.plaza);
++  const plazaEdge = colorOf(palette.plazaEdge);
++  const revetmentColor = colorOf(palette.revetment);
++  const revetmentWet = colorOf(palette.revetmentWet);
++
++  for (const park of layout.parks) {
++    for (const fragment of park.fragments) {
++      // 底色：贴地的深一档草边，只在主草坪外露出 3–14m 的一圈
++      pushPolygon(
++        accumulator,
++        fragment.ring,
++        (point) => heightAt(point.east, point.north) + 0.35,
++        edgeColor,
++        40,
++      );
++      if (fragment.lawn.length >= 3) {
++        pushPolygon(
++          accumulator,
++          fragment.lawn,
++          (point) => heightAt(point.east, point.north) + LAWN_OFFSET,
++          lawnColor,
++          40,
++        );
++      }
++      fragment.patches.forEach((patch, index) => {
++        pushPolygon(
++          accumulator,
++          patch,
++          (point) => heightAt(point.east, point.north) + PATCH_OFFSET + (index % 3) * 0.002,
++          index % 2 === 0 ? patchLight : patchDark,
++          45,
++        );
++      });
++    }
++
++    for (const plaza of park.plazas) {
++      pushPolygon(
++        accumulator,
++        plaza.points,
++        (point) => heightAt(point.east, point.north) + PLAZA_OFFSET,
++        plazaColor,
++        45,
++      );
++      const inner = plaza.points.map((point) => {
++        const dx = point.east - plaza.center.east;
++        const dy = point.north - plaza.center.north;
++        const scale = Math.max(0.55, 1 - 0.9 / Math.max(1, plaza.radius));
++        return { east: plaza.center.east + dx * scale, north: plaza.center.north + dy * scale };
++      });
++      pushRingBand(
++        accumulator,
++        inner,
++        plaza.points,
++        (point) => heightAt(point.east, point.north) + PLAZA_BORDER_OFFSET + 0.01,
++        (point) => heightAt(point.east, point.north) + PLAZA_BORDER_OFFSET,
++        plazaEdge,
++      );
++    }
++
++    mergePathGeometry(
++      accumulator,
++      park.paths,
++      heightAt,
++      display,
++    );
++  }
++
++  for (const revetment of layout.revetments) {
++    pushRevetment(accumulator, revetment, heightAt, revetmentColor, revetmentWet);
++  }
++
++  const geometry = new THREE.BufferGeometry();
++  geometry.setAttribute('position', new THREE.Float32BufferAttribute(accumulator.positions, 3));
++  geometry.setAttribute('color', new THREE.Float32BufferAttribute(accumulator.colors, 3));
++  geometry.setIndex(accumulator.indices);
++  geometry.computeVertexNormals();
++  geometry.computeBoundingSphere();
++  return { geometry, triangles: accumulator.indices.length / 3 };
++}
++
++function pushRevetment(
++  accumulator: FlatAccumulator,
++  revetment: WaterRevetmentPlan,
++  heightAt: (east: number, north: number) => number,
++  bankColor: readonly [number, number, number],
++  wetColor: readonly [number, number, number],
++): void {
++  const inner = revetment.inner;
++  const outer = revetment.outer;
++  if (inner.length < 3 || outer.length !== inner.length) return;
++  const mid = inner.map((point, index) => {
++    const target = outer[index];
++    return {
++      east: point.east + (target.east - point.east) * REVETMENT_LIP_RATIO,
++      north: point.north + (target.north - point.north) * REVETMENT_LIP_RATIO,
++    };
++  });
++
++  // 湿石压边：水面 → 中间线，外缘略高于水面，岸线跟随真实多边形
++  pushRingBand(
++    accumulator,
++    inner,
++    mid,
++    () => WATER_LEVEL_M + 0.06,
++    (point) => Math.max(WATER_LEVEL_M + 0.24, heightAt(point.east, point.north) + 0.08),
++    wetColor,
++  );
++  // 干石驳岸：中间线 → 陆地，外缘贴地形
++  pushRingBand(
++    accumulator,
++    mid,
++    outer,
++    (point) => Math.max(WATER_LEVEL_M + 0.24, heightAt(point.east, point.north) + 0.08),
++    (point) => Math.max(WATER_LEVEL_M + 0.42, heightAt(point.east, point.north) + 0.16),
++    bankColor,
++  );
++}
++
++/* ----------------------------- 树木模板 ----------------------------- */
++
++function coloredPart(source: THREE.BufferGeometry, hex: number): THREE.BufferGeometry {
++  // 圆锥 / 圆柱是带索引的，二十面体不带索引；统一展开成非索引后再合并
++  const geometry = source.index ? source.toNonIndexed() : source;
++  if (geometry !== source) source.dispose();
++  const color = new THREE.Color(hex);
++  const count = geometry.getAttribute('position').count;
++  const colors = new Float32Array(count * 3);
++  for (let index = 0; index < count; index += 1) {
++    colors[index * 3] = color.r;
++    colors[index * 3 + 1] = color.g;
++    colors[index * 3 + 2] = color.b;
++  }
++  geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
++  return geometry;
++}
++
++function buildTreeTemplates(display: boolean): THREE.BufferGeometry[] {
++  const palette = display ? PARK_DETAIL.display : PARK_DETAIL.standard;
++  const templates: THREE.BufferGeometry[] = [];
++
++  // 0 阔叶：粗一点的树干 + 低面数球冠
++  {
++    const trunk = coloredPart(new THREE.CylinderGeometry(0.2, 0.34, 3.6, 5, 1, true), palette.trunk);
++    trunk.translate(0, 1.8, 0);
++    const crown = coloredPart(new THREE.IcosahedronGeometry(3.1, 0), palette.leaves[0]);
++    crown.scale(1.08, 0.88, 1.08);
++    crown.translate(0, 5.7, 0);
++    templates.push(mergeOrThrow([trunk, crown]));
++  }
++
++  // 1 针叶：细树干 + 长圆锥
++  {
++    const trunk = coloredPart(new THREE.CylinderGeometry(0.17, 0.3, 2.6, 5, 1, true), palette.trunk);
++    trunk.translate(0, 1.3, 0);
++    const crown = coloredPart(new THREE.ConeGeometry(2.65, 8.4, 7, 1, true), palette.leaves[1]);
++    crown.translate(0, 5.9, 0);
++    templates.push(mergeOrThrow([trunk, crown]));
++  }
++
++  // 2 柱状：短树干 + 窄高圆锥（街道 / 入口常用）
++  {
++    const trunk = coloredPart(new THREE.CylinderGeometry(0.15, 0.25, 2.2, 5, 1, true), palette.trunk);
++    trunk.translate(0, 1.1, 0);
++    const crown = coloredPart(new THREE.ConeGeometry(1.7, 9.2, 6, 1, true), palette.leaves[2]);
++    crown.translate(0, 6.3, 0);
++    templates.push(mergeOrThrow([trunk, crown]));
++  }
++
++  for (const template of templates) {
++    template.computeVertexNormals();
++    template.computeBoundingSphere();
++  }
++  return templates;
++}
++
++function mergeOrThrow(geometries: THREE.BufferGeometry[]): THREE.BufferGeometry {
++  const merged = mergeGeometries(geometries, false);
++  if (!merged) throw new Error('公园树木模板合并失败');
++  for (const geometry of geometries) geometry.dispose();
++  return merged;
++}
++
++function geometryTriangles(geometry: THREE.BufferGeometry): number {
++  const index = geometry.getIndex();
++  if (index) return index.count / 3;
++  return geometry.getAttribute('position').count / 3;
++}
++
++/* ----------------------------- 对外入口 ----------------------------- */
++
++export function buildParkDetail(input: ParkDetailBuildInput): ParkDetailBuild {
++  const { layout, display, heightAt } = input;
++  const flat = buildFlatGeometry(layout, display, heightAt);
++  const treeGeometries = buildTreeTemplates(display);
++  const treeBuckets: ParkTreeInstance[][] = [[], [], []];
++  const seen = new Set<string>();
++
++  for (const park of layout.parks) {
++    for (const tree of park.trees) {
++      const key = `${tree.east.toFixed(2)}|${tree.north.toFixed(2)}`;
++      if (seen.has(key)) continue;
++      seen.add(key);
++      const bucket = treeBuckets[tree.species];
++      bucket.push({
++        east: tree.east,
++        north: tree.north,
++        baseY: heightAt(tree.east, tree.north) + 0.35,
++        height: tree.height,
++        crown: tree.crown,
++        rotation: tree.rotation,
++        tint: tree.tint,
++      });
++    }
++  }
++
++  const treeTriangles = treeBuckets.reduce(
++    (sum, bucket, index) => sum + bucket.length * geometryTriangles(treeGeometries[index]),
++    0,
++  );
++
++  return {
++    flatGeometry: flat.geometry,
++    treeGeometries,
++    treeBuckets,
++    stats: {
++      parks: layout.parks.length,
++      fragments: layout.parks.reduce((sum, park) => sum + park.fragments.length, 0),
++      trees: treeBuckets.reduce((sum, bucket) => sum + bucket.length, 0),
++      treeSpecies: treeGeometries.length,
++      treeDrawCalls: treeGeometries.length,
++      flatDrawCalls: 0,
++      flatTriangles: flat.triangles,
++      treeTriangles,
++      triangles: flat.triangles + treeTriangles,
++      paths: layout.pathCount,
++      plazas: layout.plazaCount,
++      patches: layout.patchCount,
++      revetments: layout.revetments.length,
++      signature: layout.signature,
++      visible: true,
++    },
++  };
++}
++
++/** 把实例数据写进 InstancedMesh（只在构建 / 地形变化时调用） */
++export function applyTreeInstances(
++  mesh: THREE.InstancedMesh,
++  instances: readonly ParkTreeInstance[],
++): void {
++  const dummy = new THREE.Object3D();
++  const color = new THREE.Color();
++  instances.forEach((tree, index) => {
++    dummy.position.set(tree.east, tree.baseY, -tree.north);
++    dummy.rotation.set(0, tree.rotation, 0);
++    dummy.scale.set(tree.crown, tree.height, tree.crown);
++    dummy.updateMatrix();
++    mesh.setMatrixAt(index, dummy.matrix);
++    color.setRGB(tree.tint, tree.tint, tree.tint);
++    mesh.setColorAt(index, color);
++  });
++  mesh.count = instances.length;
++  mesh.instanceMatrix.needsUpdate = true;
++  if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
++  mesh.computeBoundingSphere();
++}
+diff --git a/src/scene/parkLayout.test.ts b/src/scene/parkLayout.test.ts
+new file mode 100644
+index 0000000..7fc3b42
+--- /dev/null
++++ b/src/scene/parkLayout.test.ts
+@@ -0,0 +1,286 @@
++import { describe, expect, it } from 'vitest';
++import { readFileSync } from 'node:fs';
++import { join } from 'node:path';
++import {
++  buildParkLayout,
++  distanceToPolyline,
++  distanceToRing,
++  pointInPolygon,
++  offsetRingInward,
++  type BuildingObstacle,
++  type ParkLayout,
++  type RoadObstacle,
++  type WaterPolygon,
++} from './parkLayout';
++
++const ROOT = process.cwd();
++
++function readJson<T>(path: string): T {
++  return JSON.parse(readFileSync(join(ROOT, 'public/assets', path), 'utf8')) as T;
++}
++
++interface ParkFile {
++  items: { name: string; ring: number[]; rings?: number[][] }[];
++}
++interface RoadFile {
++  items: { name: string | null; class: string; path: number[] }[];
++}
++interface WaterFile {
++  areas: { name: string | null; type: string; ring?: number[] }[];
++}
++
++const ROAD_WIDTH: Record<string, number> = {
++  motorway: 40,
++  trunk: 34,
++  primary: 26,
++  secondary: 20,
++  tertiary: 16,
++  residential: 9,
++  service: 5,
++  footway: 3,
++  cycleway: 3,
++  path: 3,
++  track: 4,
++};
++
++function loadCity(city: string): {
++  parks: ParkFile['items'];
++  roads: RoadObstacle[];
++  water: WaterPolygon[];
++  buildings: BuildingObstacle[];
++} {
++  const parks = readJson<ParkFile>(`${city}/parks.json`).items;
++  const roads = readJson<RoadFile>(`${city}/roads.json`).items.map((road) => ({
++    path: road.path,
++    width: ROAD_WIDTH[road.class] ?? 9,
++    roadClass: road.class,
++  }));
++  const water = readJson<WaterFile>(`${city}/water.json`).areas
++    .filter((area): area is { name: string | null; type: string; ring: number[] } => Array.isArray(area.ring))
++    .map((area) => ({ ring: area.ring, name: area.name, type: area.type }));
++
++  const buffer = readFileSync(join(ROOT, 'public/assets', city, 'buildings.bin'));
++  const buildings: BuildingObstacle[] = [];
++  for (let offset = 0; offset + 32 <= buffer.length; offset += 32) {
++    buildings.push({
++      east: buffer.readFloatLE(offset),
++      north: -buffer.readFloatLE(offset + 4),
++      width: buffer.readFloatLE(offset + 8),
++      depth: buffer.readFloatLE(offset + 12),
++      rotation: buffer.readFloatLE(offset + 20),
++    });
++  }
++  return { parks, roads, water, buildings };
++}
++
++function square(size: number): number[] {
++  const half = size / 2;
++  return [-half, -half, half, -half, half, half, -half, half, -half, -half];
++}
++
++function checkTreesInsideParks(layout: ParkLayout): void {
++  for (const park of layout.parks) {
++    for (const tree of park.trees) {
++      const point = { east: tree.east, north: tree.north };
++      const ring = park.fragments[tree.fragment]?.ring;
++      expect(ring).toBeTruthy();
++      expect(pointInPolygon(point, ring)).toBe(true);
++      expect(distanceToRing(point, ring)).toBeGreaterThanOrEqual(6.4);
++    }
++  }
++}
++
++describe('parkLayout：多边形内缩', () => {
++  it('方形内缩 5m 后仍是简单多边形，四边各退 5m', () => {
++    const ring = [
++      { east: 0, north: 0 },
++      { east: 100, north: 0 },
++      { east: 100, north: 100 },
++      { east: 0, north: 100 },
++    ];
++    const inset = offsetRingInward(ring, 5);
++    expect(inset.length).toBe(4);
++    expect(Math.min(...inset.map((point) => point.east))).toBeCloseTo(5, 6);
++    expect(Math.max(...inset.map((point) => point.east))).toBeCloseTo(95, 6);
++    expect(Math.min(...inset.map((point) => point.north))).toBeCloseTo(5, 6);
++    expect(Math.max(...inset.map((point) => point.north))).toBeCloseTo(95, 6);
++    expect(inset.every((point) => pointInPolygon(point, ring))).toBe(true);
++  });
++
++  it('凹多边形内缩不会自交（L 形）', () => {
++    const ring = [
++      { east: 0, north: 0 },
++      { east: 100, north: 0 },
++      { east: 100, north: 40 },
++      { east: 40, north: 40 },
++      { east: 40, north: 100 },
++      { east: 0, north: 100 },
++    ];
++    const inset = offsetRingInward(ring, 6);
++    expect(inset.length).toBeGreaterThanOrEqual(6);
++    // 每个内缩点都必须落在原多边形内
++    for (const point of inset) expect(pointInPolygon(point, ring)).toBe(true);
++  });
++});
++
++describe('parkLayout：合成公园', () => {
++  const parks = [{ name: '测试公园', ring: square(200) }];
++  const roads: RoadObstacle[] = [
++    { path: [105, -200, 105, 200], width: 16, roadClass: 'tertiary' },
++    { path: [-200, 105, 200, 105], width: 16, roadClass: 'tertiary' },
++  ];
++  const water: WaterPolygon[] = [
++    { name: '园内湖', type: 'lake', ring: [20, 20, 55, 20, 55, 50, 20, 50, 20, 20] },
++  ];
++  const waterPolygon = [
++    { east: 20, north: 20 },
++    { east: 55, north: 20 },
++    { east: 55, north: 50 },
++    { east: 20, north: 50 },
++  ];
++  const buildings: BuildingObstacle[] = [{ east: -30, north: -30, width: 14, depth: 10, rotation: 0.3 }];
++
++  it('园路 / 广场 / 乔木数量与约束成立', () => {
++    const layout = buildParkLayout(parks, { cityId: 'test', roads, water, buildings });
++    const park = layout.parks[0];
++    expect(park.trees.length).toBeGreaterThanOrEqual(40);
++    expect(park.trees.length).toBeLessThanOrEqual(150);
++
++    const loops = park.paths.filter((path) => path.kind === 'loop');
++    const branches = park.paths.filter((path) => path.kind === 'branch');
++    expect(loops).toHaveLength(1);
++    expect(branches.length).toBeGreaterThanOrEqual(2);
++    expect(branches.length).toBeLessThanOrEqual(4);
++    for (const path of park.paths) {
++      expect(path.width).toBeGreaterThanOrEqual(3);
++      expect(path.width).toBeLessThanOrEqual(5);
++      for (const point of loops[0].points) {
++        expect(pointInPolygon(point, park.fragments[0].ring)).toBe(true);
++      }
++    }
++    // 至少一条支路接到外部道路中心线（接口对得上）
++    const reachesRoad = branches.some((branch) =>
++      branch.points.some((point) => Math.abs(point.east - 105) < 0.6),
++    );
++    expect(reachesRoad).toBe(true);
++
++    expect(park.plazas.length).toBeGreaterThanOrEqual(1);
++    expect(park.plazas.length).toBeLessThanOrEqual(2);
++
++    for (const tree of park.trees) {
++      const point = { east: tree.east, north: tree.north };
++      expect(pointInPolygon(point, park.fragments[0].ring)).toBe(true);
++      expect(distanceToRing(point, park.fragments[0].ring)).toBeGreaterThanOrEqual(6.4);
++      // 不进水、不压建筑、不压园路
++      expect(pointInPolygon(point, waterPolygon)).toBe(false);
++      for (const path of park.paths) {
++        expect(distanceToPolyline(point, path.points)).toBeGreaterThan(path.width / 2 + 1.3);
++      }
++      for (const plaza of park.plazas) {
++        expect(Math.hypot(point.east - plaza.center.east, point.north - plaza.center.north)).toBeGreaterThan(
++          plaza.radius + 1.9,
++        );
++      }
++      const localX = (tree.east - buildings[0].east) * Math.cos(-buildings[0].rotation) -
++        (tree.north - buildings[0].north) * Math.sin(-buildings[0].rotation);
++      const localY = (tree.east - buildings[0].east) * Math.sin(-buildings[0].rotation) +
++        (tree.north - buildings[0].north) * Math.cos(-buildings[0].rotation);
++      const outside = Math.hypot(
++        Math.max(0, Math.abs(localX) - buildings[0].width / 2),
++        Math.max(0, Math.abs(localY) - buildings[0].depth / 2),
++      );
++      expect(outside).toBeGreaterThanOrEqual(2.1);
++    }
++
++    const species = new Set(park.trees.map((tree) => tree.species));
++    expect(species.size).toBe(3);
++  });
++
++  it('固定种子：重复构建输出一致', () => {
++    const first = buildParkLayout(parks, { cityId: 'test', roads, water, buildings });
++    const second = buildParkLayout(parks, { cityId: 'test', roads, water, buildings });
++    expect(second.signature).toBe(first.signature);
++    expect(second.parks[0].trees).toEqual(first.parks[0].trees);
++    expect(second.parks[0].paths).toEqual(first.parks[0].paths);
++  });
++
++  it('乔木成组分布，不是均匀撒点', () => {
++    const layout = buildParkLayout(parks, { cityId: 'test', roads, water, buildings });
++    const trees = layout.parks[0].trees;
++    const nearby = trees.filter((tree) =>
++      trees.some(
++        (other) =>
++          other !== tree && Math.hypot(other.east - tree.east, other.north - tree.north) < 8.5,
++      ),
++    );
++    expect(nearby.length / trees.length).toBeGreaterThan(0.45);
++    // 至少有一个 20m 半径内 ≥4 棵的树簇
++    expect(
++      trees.some(
++        (center) =>
++          trees.filter(
++            (tree) => Math.hypot(tree.east - center.east, tree.north - center.north) < 20,
++          ).length >= 4,
++      ),
++    ).toBe(true);
++  });
++
++  it('园内水体生成连续驳岸（不跳过顶点、不切成直角）', () => {
++    const layout = buildParkLayout(parks, { cityId: 'test', roads, water, buildings });
++    expect(layout.revetments).toHaveLength(1);
++    const revetment = layout.revetments[0];
++    expect(revetment.inner).toHaveLength(4);
++    expect(revetment.outer).toHaveLength(4);
++    for (let index = 0; index < revetment.inner.length; index += 1) {
++      expect(revetment.inner[index]).toEqual({
++        east: [20, 55, 55, 20][index],
++        north: [20, 20, 50, 50][index],
++      });
++      const outer = revetment.outer[index];
++      const inner = revetment.inner[index];
++      expect(Math.hypot(outer.east - inner.east, outer.north - inner.north)).toBeCloseTo(4, 0);
++    }
++  });
++});
++
++describe('parkLayout：两城真实资产', () => {
++  for (const city of ['zhuzhou', 'changsha'] as const) {
++    const assets = loadCity(city);
++
++    it(`${city}：每园 40–150 棵、边界内缩、避开建筑 / 道路 / 水体`, () => {
++      const layout = buildParkLayout(assets.parks, {
++        cityId: city,
++        roads: assets.roads,
++        water: assets.water,
++        buildings: assets.buildings,
++        halfExtent: 2000,
++      });
++      expect(layout.parks).toHaveLength(10);
++      expect(layout.treeCount).toBeLessThanOrEqual(1500);
++      for (const park of layout.parks) {
++        expect(park.trees.length).toBeGreaterThanOrEqual(40);
++        expect(park.trees.length).toBeLessThanOrEqual(150);
++        expect(park.paths.filter((path) => path.kind === 'loop')).toHaveLength(1);
++        const branches = park.paths.filter((path) => path.kind === 'branch');
++        expect(branches.length).toBeGreaterThanOrEqual(2);
++        expect(branches.length).toBeLessThanOrEqual(4);
++        expect(park.plazas.length).toBeGreaterThanOrEqual(1);
++        expect(park.plazas.length).toBeLessThanOrEqual(2);
++      }
++      checkTreesInsideParks(layout);
++      // 两城都有水面驳岸；神农湖必须在内
++      expect(layout.revetments.length).toBeGreaterThan(0);
++      if (city === 'zhuzhou') {
++        expect(layout.revetments.some((item) => item.name === '神农湖')).toBe(true);
++      }
++      const repeat = buildParkLayout(assets.parks, {
++        cityId: city,
++        roads: assets.roads,
++        water: assets.water,
++        buildings: assets.buildings,
++        halfExtent: 2000,
++      });
++      expect(repeat.signature).toBe(layout.signature);
++    });
++  }
++});
+diff --git a/src/scene/parkLayout.ts b/src/scene/parkLayout.ts
+new file mode 100644
+index 0000000..43d99e6
+--- /dev/null
++++ b/src/scene/parkLayout.ts
+@@ -0,0 +1,1216 @@
++/**
++ * 公园景观布局（纯逻辑，不依赖 three）。
++ *
++ * 输入 parks.json 的公园面（按道路走廊裁剪后的多面）、roads.json、water.json
++ * 与建筑记录，输出确定性的「主草坪 / 斑块 / 园路 / 入口广场 / 乔木」布局。
++ * 所有随机数来自固定种子（城市 + 公园下标 + 名称），重复构建结果一致。
++ *
++ * 坐标系与资产一致：东 = +x，北 = +y（扁平数组 [east, north, ...]）。
++ */
++
++export interface ParkPoint {
++  east: number;
++  north: number;
++}
++
++export interface BuildingObstacle {
++  east: number;
++  north: number;
++  width: number;
++  depth: number;
++  /** 绕 Y 轴偏航角（弧度） */
++  rotation: number;
++}
++
++export interface RoadObstacle {
++  /** 扁平折线 [east, north, ...] */
++  path: readonly number[];
++  /** 路面总宽（米） */
++  width: number;
++  roadClass: string;
++}
++
++export interface WaterPolygon {
++  /** 扁平闭合环 [east, north, ...]（首尾可重复） */
++  ring: readonly number[];
++  name?: string | null;
++  type?: string | null;
++}
++
++export interface ParkInput {
++  name: string | null;
++  /** 主环（兼容旧格式） */
++  ring: readonly number[];
++  /** 裁剪后的全部面；缺省时回退到 ring */
++  rings?: readonly (readonly number[])[];
++}
++
++export type TreeSpecies = 0 | 1 | 2;
++
++export interface ParkTreePlan {
++  east: number;
++  north: number;
++  /** 0 阔叶 / 1 针叶 / 2 柱状 */
++  species: TreeSpecies;
++  /** 高度倍率 0.82–1.22 */
++  height: number;
++  /** 冠幅倍率 0.78–1.24 */
++  crown: number;
++  /** 绕 Y 轴朝向（弧度） */
++  rotation: number;
++  /** 明度倍率 0.86–1.1 */
++  tint: number;
++  /** 所在面下标 */
++  fragment: number;
++}
++
++export interface ParkPathPlan {
++  points: ParkPoint[];
++  /** 园路外缘总宽（米，3–5） */
++  width: number;
++  kind: 'loop' | 'branch';
++}
++
++export interface ParkPlazaPlan {
++  center: ParkPoint;
++  radius: number;
++  /** 12 边铺装轮廓（顶点在圆周上，带轻微不规则） */
++  points: ParkPoint[];
++}
++
++export interface ParkFragmentPlan {
++  ring: ParkPoint[];
++  /** 内缩后的主草坪轮廓（空数组 = 该面太小，只保留底色） */
++  lawn: ParkPoint[];
++  /** 深浅斑块（每块一个环） */
++  patches: ParkPoint[][];
++  treeCount: number;
++}
++
++export interface ParkEntrancePlan {
++  boundary: ParkPoint;
++  road: ParkPoint;
++  roadDistance: number;
++  roadClass: string;
++  pathWidth: number;
++}
++
++export interface ParkPlan {
++  index: number;
++  name: string;
++  /** 32 位种子（十六进制字符串，便于报告 / 复现） */
++  seed: string;
++  fragments: ParkFragmentPlan[];
++  paths: ParkPathPlan[];
++  plazas: ParkPlazaPlan[];
++  entrances: ParkEntrancePlan[];
++  trees: ParkTreePlan[];
++  /** 主环内缩距离（米），主环路沿该轮廓生成 */
++  loopInset: number;
++}
++
++export interface WaterRevetmentPlan {
++  name: string | null;
++  type: string | null;
++  /** 水面原始岸线（内缘） */
++  inner: ParkPoint[];
++  /** 向陆地偏移后的外缘 */
++  outer: ParkPoint[];
++  width: number;
++}
++
++export interface ParkLayout {
++  cityId: string;
++  parks: ParkPlan[];
++  revetments: WaterRevetmentPlan[];
++  treeCount: number;
++  pathCount: number;
++  plazaCount: number;
++  patchCount: number;
++  /** 布局签名：树坐标 + 物种 + 尺寸的 FNV-1a 哈希 */
++  signature: string;
++}
++
++export interface ParkLayoutOptions {
++  cityId: string;
++  buildings?: readonly BuildingObstacle[];
++  roads?: readonly RoadObstacle[];
++  water?: readonly WaterPolygon[];
++  /** 每园最少 / 最多乔木（默认 40 / 150） */
++  minTrees?: number;
++  maxTrees?: number;
++  /** 驳岸外扩宽度（米，默认 4） */
++  revetmentWidth?: number;
++  /** 4km 地形半宽，超出范围的水面不生成驳岸（默认 2000） */
++  halfExtent?: number;
++}
++
++const TREE_MIN_DISTANCE = 2.8;
++const TREE_BOUNDARY_INSET = 6.5;
++const TREE_PATH_CLEARANCE = 1.4;
++const TREE_BUILDING_MARGIN = 2.2;
++const TREE_WATER_CLEARANCE = 2.0;
++const LOOP_MIN_INSET = 8;
++const LOOP_MAX_INSET = 30;
++/** 入口支路只连接 50m 内的外部道路；更远的公园退回无接口支路 */
++const ROAD_INTERFACE_MAX_M = 50;
++
++/* ----------------------------- 基础几何 ----------------------------- */
++
++export function hashString(text: string): number {
++  let hash = 2166136261;
++  for (let index = 0; index < text.length; index += 1) {
++    hash ^= text.charCodeAt(index);
++    hash = Math.imul(hash, 16777619);
++  }
++  return hash >>> 0;
++}
++
++/** mulberry32：固定种子、32 位状态、跨平台一致 */
++export function createRng(seed: number): () => number {
++  let state = seed >>> 0;
++  return () => {
++    state = (state + 0x6d2b79f5) >>> 0;
++    let value = state;
++    value = Math.imul(value ^ (value >>> 15), value | 1);
++    value ^= value + Math.imul(value ^ (value >>> 7), value | 61);
++    return ((value ^ (value >>> 14)) >>> 0) / 4294967296;
++  };
++}
++
++export function flatToPoints(flat: readonly number[]): ParkPoint[] {
++  const points: ParkPoint[] = [];
++  for (let index = 0; index + 1 < flat.length; index += 2) {
++    points.push({ east: flat[index], north: flat[index + 1] });
++  }
++  if (points.length > 1) {
++    const first = points[0];
++    const last = points[points.length - 1];
++    if (Math.hypot(first.east - last.east, first.north - last.north) < 1e-6) points.pop();
++  }
++  return points;
++}
++
++export function pointsToFlat(points: readonly ParkPoint[]): number[] {
++  const flat: number[] = [];
++  for (const point of points) flat.push(point.east, point.north);
++  return flat;
++}
++
++/** 有向面积：逆时针为正（以 east=x、north=y 的常规平面） */
++export function signedArea(points: readonly ParkPoint[]): number {
++  let area = 0;
++  for (let index = 0; index < points.length; index += 1) {
++    const current = points[index];
++    const next = points[(index + 1) % points.length];
++    area += current.east * next.north - next.east * current.north;
++  }
++  return area / 2;
++}
++
++export function ensureCounterClockwise(points: readonly ParkPoint[]): ParkPoint[] {
++  const copy = points.map((point) => ({ ...point }));
++  return signedArea(copy) < 0 ? copy.reverse() : copy;
++}
++
++export function pointInPolygon(point: ParkPoint, ring: readonly ParkPoint[]): boolean {
++  let inside = false;
++  for (let i = 0, j = ring.length - 1; i < ring.length; j = i, i += 1) {
++    const a = ring[i];
++    const b = ring[j];
++    if (a.north > point.north !== b.north > point.north) {
++      const x = ((b.east - a.east) * (point.north - a.north)) / (b.north - a.north) + a.east;
++      if (point.east < x) inside = !inside;
++    }
++  }
++  return inside;
++}
++
++export function pointInAnyPolygon(point: ParkPoint, rings: readonly (readonly ParkPoint[])[]): boolean {
++  for (const ring of rings) {
++    if (pointInPolygon(point, ring)) return true;
++  }
++  return false;
++}
++
++export function distancePointToSegment(
++  px: number,
++  py: number,
++  ax: number,
++  ay: number,
++  bx: number,
++  by: number,
++): number {
++  const dx = bx - ax;
++  const dy = by - ay;
++  const lengthSq = dx * dx + dy * dy;
++  const t = lengthSq > 0 ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lengthSq)) : 0;
++  return Math.hypot(px - (ax + dx * t), py - (ay + dy * t));
++}
++
++export function distanceToRing(point: ParkPoint, ring: readonly ParkPoint[]): number {
++  let best = Number.POSITIVE_INFINITY;
++  for (let index = 0; index < ring.length; index += 1) {
++    const a = ring[index];
++    const b = ring[(index + 1) % ring.length];
++    const distance = distancePointToSegment(point.east, point.north, a.east, a.north, b.east, b.north);
++    if (distance < best) best = distance;
++  }
++  return best;
++}
++
++/** 点到折线集合的最短距离（开放折线） */
++export function distanceToPolyline(
++  point: ParkPoint,
++  points: readonly ParkPoint[],
++): number {
++  let best = Number.POSITIVE_INFINITY;
++  for (let index = 0; index + 1 < points.length; index += 1) {
++    const a = points[index];
++    const b = points[index + 1];
++    const distance = distancePointToSegment(point.east, point.north, a.east, a.north, b.east, b.north);
++    if (distance < best) best = distance;
++  }
++  return best;
++}
++
++interface SegmentHit {
++  distance: number;
++  boundary: ParkPoint;
++  road: ParkPoint;
++}
++
++/** 两条线段的最近点对（用于公园边界 ↔ 道路中心线接口） */
++function closestSegmentPair(
++  a0: ParkPoint,
++  a1: ParkPoint,
++  b0: ParkPoint,
++  b1: ParkPoint,
++): { distance: number; a: ParkPoint; b: ParkPoint } {
++  const ux = a1.east - a0.east;
++  const uy = a1.north - a0.north;
++  const vx = b1.east - b0.east;
++  const vy = b1.north - b0.north;
++  const wx = a0.east - b0.east;
++  const wy = a0.north - b0.north;
++  const uu = ux * ux + uy * uy;
++  const vv = vx * vx + vy * vy;
++  const uv = ux * vx + uy * vy;
++  const uw = ux * wx + uy * wy;
++  const vw = vx * wx + vy * wy;
++  const denominator = uu * vv - uv * uv;
++
++  let s: number;
++  let t: number;
++  if (denominator < 1e-9 || uu < 1e-9 || vv < 1e-9) {
++    s = 0;
++    t = vv > 0 ? vw / vv : 0;
++  } else {
++    s = (uv * vw - vv * uw) / denominator;
++    t = (uu * vw - uv * uw) / denominator;
++  }
++  s = Math.max(0, Math.min(1, s));
++  t = Math.max(0, Math.min(1, t));
++  // 用固定 s 重新求 t、再用 t 重新求 s，提升端点附近精度
++  t = vv > 0 ? Math.max(0, Math.min(1, (vw + s * uv) / vv)) : 0;
++  s = uu > 0 ? Math.max(0, Math.min(1, (s * uu + uw - t * uv) / uu)) : 0;
++
++  const a = { east: a0.east + ux * s, north: a0.north + uy * s };
++  const b = { east: b0.east + vx * t, north: b0.north + vy * t };
++  return { distance: Math.hypot(a.east - b.east, a.north - b.north), a, b };
++}
++
++function segmentsIntersect(a0: ParkPoint, a1: ParkPoint, b0: ParkPoint, b1: ParkPoint): boolean {
++  const cross = (ax: number, ay: number, bx: number, by: number, cx: number, cy: number): number =>
++    (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
++  const d1 = cross(b0.east, b0.north, b1.east, b1.north, a0.east, a0.north);
++  const d2 = cross(b0.east, b0.north, b1.east, b1.north, a1.east, a1.north);
++  const d3 = cross(a0.east, a0.north, a1.east, a1.north, b0.east, b0.north);
++  const d4 = cross(a0.east, a0.north, a1.east, a1.north, b1.east, b1.north);
++  return d1 * d2 < 0 && d3 * d4 < 0;
++}
++
++function isSimplePolygon(points: readonly ParkPoint[]): boolean {
++  const count = points.length;
++  if (count < 3) return false;
++  for (let i = 0; i < count; i += 1) {
++    const a0 = points[i];
++    const a1 = points[(i + 1) % count];
++    for (let j = i + 2; j < count; j += 1) {
++      if (i === 0 && j === count - 1) continue;
++      const b0 = points[j];
++      const b1 = points[(j + 1) % count];
++      if (segmentsIntersect(a0, a1, b0, b1)) return false;
++    }
++  }
++  return true;
++}
++
++function scaleRing(points: readonly ParkPoint[], distance: number): ParkPoint[] {
++  let cx = 0;
++  let cy = 0;
++  for (const point of points) {
++    cx += point.east;
++    cy += point.north;
++  }
++  cx /= points.length;
++  cy /= points.length;
++  let radius = 1;
++  for (const point of points) radius = Math.max(radius, Math.hypot(point.east - cx, point.north - cy));
++  const factor = Math.max(0.3, 1 - distance / radius);
++  return points.map((point) => ({
++    east: cx + (point.east - cx) * factor,
++    north: cy + (point.north - cy) * factor,
++  }));
++}
++
++/**
++ * 多边形等距内缩（斜接偏移）。
++ * 凹多边形可能自交，失败时退回按质心等比缩放——保证仍是一个可用轮廓。
++ */
++export function offsetRingInward(
++  ring: readonly ParkPoint[],
++  distance: number,
++): ParkPoint[] {
++  if (ring.length < 3 || distance <= 0) return ensureCounterClockwise(ring);
++  const points = ensureCounterClockwise(ring);
++  const originalArea = Math.abs(signedArea(points));
++  const projected: { a: ParkPoint; b: ParkPoint }[] = [];
++
++  for (let index = 0; index < points.length; index += 1) {
++    const current = points[index];
++    const next = points[(index + 1) % points.length];
++    const dx = next.east - current.east;
++    const dy = next.north - current.north;
++    const length = Math.hypot(dx, dy);
++    if (length < 1e-6) continue;
++    // 逆时针多边形的内法线在边左侧
++    const nx = -dy / length;
++    const ny = dx / length;
++    projected.push({
++      a: { east: current.east + nx * distance, north: current.north + ny * distance },
++      b: { east: next.east + nx * distance, north: next.north + ny * distance },
++    });
++  }
++  if (projected.length < 3) return scaleRing(points, distance);
++
++  const result: ParkPoint[] = [];
++  for (let index = 0; index < projected.length; index += 1) {
++    const previous = projected[(index - 1 + projected.length) % projected.length];
++    const current = projected[index];
++    const p1 = previous.a;
++    const p2 = previous.b;
++    const p3 = current.a;
++    const p4 = current.b;
++    const denominator = (p1.east - p2.east) * (p3.north - p4.north) - (p1.north - p2.north) * (p3.east - p4.east);
++    let intersection: ParkPoint;
++    if (Math.abs(denominator) < 1e-9) {
++      // 近平行：取两条偏移线端点的中点
++      intersection = { east: (p2.east + p3.east) / 2, north: (p2.north + p3.north) / 2 };
++    } else {
++      const determinant1 = p1.east * p2.north - p1.north * p2.east;
++      const determinant2 = p3.east * p4.north - p3.north * p4.east;
++      intersection = {
++        east: (determinant1 * (p3.east - p4.east) - (p1.east - p2.east) * determinant2) / denominator,
++        north: (determinant1 * (p3.north - p4.north) - (p1.north - p2.north) * determinant2) / denominator,
++      };
++    }
++    // 斜接长度封顶，避免尖角飞出
++    const source = points[index];
++    if (Math.hypot(intersection.east - source.east, intersection.north - source.north) > distance * 3.2) {
++      const previousEdge = projected[(index - 1 + projected.length) % projected.length];
++      intersection = {
++        east: (previousEdge.b.east + current.a.east) / 2,
++        north: (previousEdge.b.north + current.a.north) / 2,
++      };
++    }
++    const last = result[result.length - 1];
++    if (!last || Math.hypot(last.east - intersection.east, last.north - intersection.north) > 0.05) {
++      result.push(intersection);
++    }
++  }
++
++  const valid =
++    result.length >= 3 &&
++    Math.abs(signedArea(result)) > originalArea * 0.08 &&
++    isSimplePolygon(result) &&
++    result.every((point) => pointInPolygon(point, points));
++  if (!valid) return scaleRing(points, distance);
++  return result;
++}
++
++/** 闭合折线等距采样：段长超过 maxSegment 时插点 */
++export function resampleClosed(points: readonly ParkPoint[], maxSegment: number): ParkPoint[] {
++  if (points.length < 2) return points.map((point) => ({ ...point }));
++  const result: ParkPoint[] = [];
++  for (let index = 0; index < points.length; index += 1) {
++    const current = points[index];
++    const next = points[(index + 1) % points.length];
++    const distance = Math.hypot(next.east - current.east, next.north - current.north);
++    const steps = Math.max(1, Math.ceil(distance / maxSegment));
++    for (let step = 0; step < steps; step += 1) {
++      const t = step / steps;
++      result.push({
++        east: current.east + (next.east - current.east) * t,
++        north: current.north + (next.north - current.north) * t,
++      });
++    }
++  }
++  return result;
++}
++
++/** Chaikin 圆角（闭合），只做一次，避免环路过小 */
++function chaikinClosed(points: readonly ParkPoint[], iterations: number): ParkPoint[] {
++  let current = points.map((point) => ({ ...point }));
++  for (let iteration = 0; iteration < iterations; iteration += 1) {
++    const next: ParkPoint[] = [];
++    for (let index = 0; index < current.length; index += 1) {
++      const a = current[index];
++      const b = current[(index + 1) % current.length];
++      next.push(
++        { east: a.east * 0.75 + b.east * 0.25, north: a.north * 0.75 + b.north * 0.25 },
++        { east: a.east * 0.25 + b.east * 0.75, north: a.north * 0.25 + b.north * 0.75 },
++      );
++    }
++    current = next;
++  }
++  return current;
++}
++
++function bboxOf(points: readonly ParkPoint[]): { minEast: number; minNorth: number; maxEast: number; maxNorth: number } {
++  let minEast = Number.POSITIVE_INFINITY;
++  let minNorth = Number.POSITIVE_INFINITY;
++  let maxEast = Number.NEGATIVE_INFINITY;
++  let maxNorth = Number.NEGATIVE_INFINITY;
++  for (const point of points) {
++    minEast = Math.min(minEast, point.east);
++    maxEast = Math.max(maxEast, point.east);
++    minNorth = Math.min(minNorth, point.north);
++    maxNorth = Math.max(maxNorth, point.north);
++  }
++  return { minEast, minNorth, maxEast, maxNorth };
++}
++
++function ringArea(points: readonly ParkPoint[]): number {
++  return Math.abs(signedArea(points));
++}
++
++function makeCircle(
++  center: ParkPoint,
++  radius: number,
++  sides: number,
++  rng: () => number,
++  irregularity = 0,
++): ParkPoint[] {
++  const points: ParkPoint[] = [];
++  const phase = rng() * Math.PI * 2;
++  for (let index = 0; index < sides; index += 1) {
++    const angle = phase + (index / sides) * Math.PI * 2;
++    const r = radius * (1 + (rng() * 2 - 1) * irregularity);
++    points.push({ east: center.east + Math.cos(angle) * r, north: center.north + Math.sin(angle) * r });
++  }
++  return points;
++}
++
++/* ----------------------------- 入口 / 园路 ----------------------------- */
++
++interface RoadSegment {
++  a: ParkPoint;
++  b: ParkPoint;
++  width: number;
++  roadClass: string;
++}
++
++function buildRoadSegments(roads: readonly RoadObstacle[]): RoadSegment[] {
++  const segments: RoadSegment[] = [];
++  for (const road of roads) {
++    for (let index = 0; index + 3 < road.path.length; index += 2) {
++      segments.push({
++        a: { east: road.path[index], north: road.path[index + 1] },
++        b: { east: road.path[index + 2], north: road.path[index + 3] },
++        width: road.width,
++        roadClass: road.roadClass,
++      });
++    }
++  }
++  return segments;
++}
++
++function collectEntranceHits(
++  boundary: readonly ParkPoint[],
++  segments: readonly RoadSegment[],
++): SegmentHit[] {
++  const box = bboxOf(boundary);
++  const nearby = segments.filter((segment) => {
++    const segmentBox = bboxOf([segment.a, segment.b]);
++    return !(
++      segmentBox.maxEast < box.minEast - ROAD_INTERFACE_MAX_M ||
++      segmentBox.minEast > box.maxEast + ROAD_INTERFACE_MAX_M ||
++      segmentBox.maxNorth < box.minNorth - ROAD_INTERFACE_MAX_M ||
++      segmentBox.minNorth > box.maxNorth + ROAD_INTERFACE_MAX_M
++    );
++  });
++
++  const hits: SegmentHit[] = [];
++  for (let index = 0; index < boundary.length; index += 1) {
++    const a0 = boundary[index];
++    const a1 = boundary[(index + 1) % boundary.length];
++    let best: SegmentHit | null = null;
++    for (const segment of nearby) {
++      const pair = closestSegmentPair(a0, a1, segment.a, segment.b);
++      if (pair.distance > ROAD_INTERFACE_MAX_M) continue;
++      if (!best || pair.distance < best.distance) {
++        best = { distance: pair.distance, boundary: pair.a, road: pair.b };
++      }
++    }
++    if (best) hits.push(best);
++  }
++
++  // 沿边界去重：相隔不足 45m 的接口只保留最近的一个
++  hits.sort((left, right) => left.distance - right.distance);
++  const deduped: SegmentHit[] = [];
++  for (const hit of hits) {
++    const tooClose = deduped.some(
++      (existing) =>
++        Math.hypot(existing.boundary.east - hit.boundary.east, existing.boundary.north - hit.boundary.north) < 45,
++    );
++    if (!tooClose) deduped.push(hit);
++  }
++  return deduped;
++}
++
++function entranceClassAt(
++  point: ParkPoint,
++  segments: readonly RoadSegment[],
++): { roadClass: string; width: number } {
++  let best = { roadClass: 'unknown', width: 9, distance: Number.POSITIVE_INFINITY };
++  for (const segment of segments) {
++    const distance = distancePointToSegment(
++      point.east,
++      point.north,
++      segment.a.east,
++      segment.a.north,
++      segment.b.east,
++      segment.b.north,
++    );
++    if (distance < best.distance) best = { roadClass: segment.roadClass, width: segment.width, distance };
++  }
++  return { roadClass: best.roadClass, width: best.width };
++}
++
++function nearestPoint(points: readonly ParkPoint[], target: ParkPoint): ParkPoint {
++  let best = points[0];
++  let bestDistance = Number.POSITIVE_INFINITY;
++  for (const point of points) {
++    const distance = Math.hypot(point.east - target.east, point.north - target.north);
++    if (distance < bestDistance) {
++      bestDistance = distance;
++      best = point;
++    }
++  }
++  return best;
++}
++
++function sampleCurve(
++  start: ParkPoint,
++  end: ParkPoint,
++  bow: number,
++  spacing: number,
++): ParkPoint[] {
++  const dx = end.east - start.east;
++  const dy = end.north - start.north;
++  const length = Math.hypot(dx, dy);
++  if (length < 1e-3) return [start, end];
++  const nx = -dy / length;
++  const ny = dx / length;
++  const control = {
++    east: (start.east + end.east) / 2 + nx * bow,
++    north: (start.north + end.north) / 2 + ny * bow,
++  };
++  const steps = Math.max(2, Math.ceil(length / spacing));
++  const points: ParkPoint[] = [];
++  for (let index = 0; index <= steps; index += 1) {
++    const t = index / steps;
++    const one = 1 - t;
++    points.push({
++      east: one * one * start.east + 2 * one * t * control.east + t * t * end.east,
++      north: one * one * start.north + 2 * one * t * control.north + t * t * end.north,
++    });
++  }
++  return points;
++}
++
++function buildEntrance(
++  hit: SegmentHit,
++  loop: readonly ParkPoint[],
++  segments: readonly RoadSegment[],
++  rng: () => number,
++): { entrance: ParkEntrancePlan; branch: ParkPathPlan; plaza: ParkPlazaPlan | null } {
++  const loopPoint = nearestPoint(loop, hit.boundary);
++  const directionLength = Math.hypot(loopPoint.east - hit.boundary.east, loopPoint.north - hit.boundary.north);
++  const inward =
++    directionLength > 1e-3
++      ? {
++          east: (loopPoint.east - hit.boundary.east) / directionLength,
++          north: (loopPoint.north - hit.boundary.north) / directionLength,
++        }
++      : { east: 0, north: 0 };
++  const bow = (rng() * 2 - 1) * Math.min(10, directionLength * 0.22);
++  const curve = sampleCurve(loopPoint, hit.boundary, bow, 7);
++  // 支路穿过公园边界后接到外部道路中心线，接口对得上
++  const roadExtension =
++    Math.hypot(hit.road.east - hit.boundary.east, hit.road.north - hit.boundary.north) > 0.5;
++  const points = roadExtension ? [...curve, hit.road] : curve;
++  const width = 4.0 + rng() * 1.0;
++  const info = entranceClassAt(hit.road, segments);
++
++  const radius = 7.5 + rng() * 3.5;
++  const plazaCenter = {
++    east: hit.boundary.east + inward.east * (radius + 2.5),
++    north: hit.boundary.north + inward.north * (radius + 2.5),
++  };
++  const plaza: ParkPlazaPlan = {
++    center: plazaCenter,
++    radius,
++    points: makeCircle(plazaCenter, radius, 12, rng, 0.06),
++  };
++
++  return {
++    entrance: {
++      boundary: hit.boundary,
++      road: hit.road,
++      roadDistance: hit.distance,
++      roadClass: info.roadClass,
++      pathWidth: width,
++    },
++    branch: { points, width, kind: 'branch' },
++    plaza,
++  };
++}
++
++/* ----------------------------- 斑块 / 乔木 ----------------------------- */
++
++function buildPatches(
++  lawn: readonly ParkPoint[],
++  count: number,
++  rng: () => number,
++  pathLines: readonly (readonly ParkPoint[])[],
++  plazas: readonly ParkPlazaPlan[],
++  water: readonly (readonly ParkPoint[])[],
++  buildings: readonly BuildingObstacle[],
++): ParkPoint[][] {
++  if (lawn.length < 3 || count <= 0) return [];
++  const box = bboxOf(lawn);
++  const patches: ParkPoint[][] = [];
++  const scale = Math.min(box.maxEast - box.minEast, box.maxNorth - box.minNorth);
++  for (let attempt = 0; attempt < count * 14 && patches.length < count; attempt += 1) {
++    const candidate = {
++      east: box.minEast + rng() * (box.maxEast - box.minEast),
++      north: box.minNorth + rng() * (box.maxNorth - box.minNorth),
++    };
++    if (!pointInPolygon(candidate, lawn)) continue;
++    if (distanceToRing(candidate, lawn) < 3) continue;
++    if (pathLines.some((path) => distanceToPolyline(candidate, path) < 5)) continue;
++    if (plazas.some((plaza) => Math.hypot(candidate.east - plaza.center.east, candidate.north - plaza.center.north) < plaza.radius + 3)) {
++      continue;
++    }
++    if (water.some((ring) => pointInPolygon(candidate, ring) || distanceToRing(candidate, ring) < 8)) {
++      continue;
++    }
++    if (buildings.length > 0 && distanceToBuildings(candidate, buildings) < 4) continue;
++    let radius = Math.min(30, Math.max(7, scale * (0.06 + rng() * 0.1)));
++    let polygon = makeCircle(candidate, radius, 9 + Math.floor(rng() * 4), rng, 0.28);
++    for (let shrink = 0; shrink < 4; shrink += 1) {
++      if (polygon.every((point) => pointInPolygon(point, lawn) && distanceToRing(point, lawn) > 1.2)) break;
++      radius *= 0.78;
++      polygon = makeCircle(candidate, radius, 9 + Math.floor(rng() * 4), rng, 0.24);
++    }
++    if (radius < 5) continue;
++    const overlaps = patches.some((existing) => {
++      const a = bboxOf(existing);
++      const b = bboxOf(polygon);
++      return !(b.maxEast < a.minEast || b.minEast > a.maxEast || b.maxNorth < a.minNorth || b.minNorth > a.maxNorth);
++    });
++    if (overlaps) continue;
++    patches.push(polygon);
++  }
++  return patches;
++}
++
++interface TreeContext {
++  ring: readonly ParkPoint[];
++  paths: readonly { points: readonly ParkPoint[]; width: number }[];
++  plazas: readonly ParkPlazaPlan[];
++  buildings: readonly BuildingObstacle[];
++  water: readonly ParkPoint[][];
++  waterReach: number;
++  roads: readonly RoadSegment[];
++}
++
++function roadsNearRing(
++  ring: readonly ParkPoint[],
++  segments: readonly RoadSegment[],
++  margin = 30,
++): RoadSegment[] {
++  const box = bboxOf(ring);
++  return segments.filter((segment) => {
++    const segmentBox = bboxOf([segment.a, segment.b]);
++    return !(
++      segmentBox.maxEast < box.minEast - margin ||
++      segmentBox.minEast > box.maxEast + margin ||
++      segmentBox.maxNorth < box.minNorth - margin ||
++      segmentBox.minNorth > box.maxNorth + margin
++    );
++  });
++}
++
++function distanceToBuildings(point: ParkPoint, buildings: readonly BuildingObstacle[]): number {
++  let best = Number.POSITIVE_INFINITY;
++  for (const building of buildings) {
++    const dx = point.east - building.east;
++    const dy = point.north - building.north;
++    const cos = Math.cos(-building.rotation);
++    const sin = Math.sin(-building.rotation);
++    const localX = dx * cos - dy * sin;
++    const localY = dx * sin + dy * cos;
++    const outsideX = Math.max(0, Math.abs(localX) - building.width / 2);
++    const outsideY = Math.max(0, Math.abs(localY) - building.depth / 2);
++    best = Math.min(best, Math.hypot(outsideX, outsideY));
++  }
++  return best;
++}
++
++function isTreePositionValid(point: ParkPoint, context: TreeContext): boolean {
++  if (!pointInPolygon(point, context.ring)) return false;
++  if (distanceToRing(point, context.ring) < TREE_BOUNDARY_INSET) return false;
++  for (const path of context.paths) {
++    if (distanceToPolyline(point, path.points) < path.width / 2 + TREE_PATH_CLEARANCE) return false;
++  }
++  for (const plaza of context.plazas) {
++    if (Math.hypot(point.east - plaza.center.east, point.north - plaza.center.north) < plaza.radius + 2) {
++      return false;
++    }
++  }
++  if (context.buildings.length > 0 && distanceToBuildings(point, context.buildings) < TREE_BUILDING_MARGIN) {
++    return false;
++  }
++  for (const water of context.water) {
++    if (pointInPolygon(point, water)) return false;
++    if (distanceToRing(point, water) < context.waterReach + TREE_WATER_CLEARANCE) return false;
++  }
++  for (const road of context.roads) {
++    if (
++      distancePointToSegment(point.east, point.north, road.a.east, road.a.north, road.b.east, road.b.north) <
++      road.width / 2 + 1.2
++    ) {
++      return false;
++    }
++  }
++  return true;
++}
++
++function buildClusterTrees(
++  context: TreeContext,
++  target: number,
++  rng: () => number,
++  placed: ParkTreePlan[],
++  fragmentIndex: number,
++): void {
++  const box = bboxOf(context.ring);
++  // 每簇 8–12 棵；簇心按网格分层，避免随机点全挤在公园一角
++  const clusterCount = Math.max(1, Math.ceil(target / 9));
++  const columns = Math.max(1, Math.ceil(Math.sqrt(clusterCount)));
++  const rows = Math.max(1, Math.ceil(clusterCount / columns));
++  const cells: { column: number; row: number }[] = [];
++  for (let row = 0; row < rows; row += 1) {
++    for (let column = 0; column < columns; column += 1) cells.push({ column, row });
++  }
++  for (let index = cells.length - 1; index > 0; index -= 1) {
++    const swap = Math.floor(rng() * (index + 1));
++    [cells[index], cells[swap]] = [cells[swap], cells[index]];
++  }
++  let remaining = target;
++
++  for (let cluster = 0; cluster < clusterCount && remaining > 0; cluster += 1) {
++    const cell = cells[cluster % cells.length];
++    const cellWidth = (box.maxEast - box.minEast) / columns;
++    const cellHeight = (box.maxNorth - box.minNorth) / rows;
++    let center: ParkPoint | null = null;
++    for (let attempt = 0; attempt < 70 && !center; attempt += 1) {
++      const candidate =
++        attempt < 55
++          ? {
++              east: box.minEast + (cell.column + 0.15 + rng() * 0.7) * cellWidth,
++              north: box.minNorth + (cell.row + 0.15 + rng() * 0.7) * cellHeight,
++            }
++          : {
++              east: box.minEast + rng() * (box.maxEast - box.minEast),
++              north: box.minNorth + rng() * (box.maxNorth - box.minNorth),
++            };
++      if (!isTreePositionValid(candidate, context)) continue;
++      if (placed.some((tree) => Math.hypot(tree.east - candidate.east, tree.north - candidate.north) < 12)) continue;
++      center = candidate;
++    }
++    if (!center) continue;
++
++    const wanted = Math.min(remaining, 6 + Math.floor(rng() * 7));
++    let added = 0;
++    for (let attempt = 0; attempt < wanted * 16 && added < wanted; attempt += 1) {
++      const angle = rng() * Math.PI * 2;
++      const radius = 2.2 + Math.pow(rng(), 0.7) * 9.2;
++      const candidate = {
++        east: center.east + Math.cos(angle) * radius,
++        north: center.north + Math.sin(angle) * radius,
++      };
++      if (!isTreePositionValid(candidate, context)) continue;
++      if (placed.some((tree) => Math.hypot(tree.east - candidate.east, tree.north - candidate.north) < TREE_MIN_DISTANCE)) {
++        continue;
++      }
++      placed.push(makeTree(candidate, rng, fragmentIndex));
++      added += 1;
++    }
++    remaining -= added;
++  }
++}
++
++function makeTree(point: ParkPoint, rng: () => number, fragmentIndex: number): ParkTreePlan {
++  const roll = rng();
++  const species: TreeSpecies = roll < 0.5 ? 0 : roll < 0.8 ? 1 : 2;
++  return {
++    east: point.east,
++    north: point.north,
++    species,
++    height: 0.88 + rng() * 0.4,
++    crown: 0.82 + rng() * 0.42,
++    rotation: rng() * Math.PI * 2,
++    tint: 0.86 + rng() * 0.24,
++    fragment: fragmentIndex,
++  };
++}
++
++/* ----------------------------- 驳岸 ----------------------------- */
++
++function buildRevetment(
++  water: WaterPolygon,
++  width: number,
++  halfExtent: number,
++): WaterRevetmentPlan | null {
++  const ring = flatToPoints(water.ring);
++  if (ring.length < 3) return null;
++  // 跨越沙盘边界的水面（长沙湘江）直接跳过：裁一条直边会把弯曲岸线切成直角
++  if (ring.some((point) => Math.abs(point.east) > halfExtent - 8 || Math.abs(point.north) > halfExtent - 8)) {
++    return null;
++  }
++  const counterClockwise = signedArea(ring) > 0;
++  const inner: ParkPoint[] = [];
++  const outer: ParkPoint[] = [];
++  for (let index = 0; index < ring.length; index += 1) {
++    const previous = ring[(index - 1 + ring.length) % ring.length];
++    const current = ring[index];
++    const next = ring[(index + 1) % ring.length];
++    const inDx = current.east - previous.east;
++    const inDy = current.north - previous.north;
++    const outDx = next.east - current.east;
++    const outDy = next.north - current.north;
++    const inLength = Math.hypot(inDx, inDy);
++    const outLength = Math.hypot(outDx, outDy);
++    if (inLength < 1e-6 || outLength < 1e-6) continue;
++    // 外法线（远离水体）：逆时针环的外侧在边右侧
++    const n1x = counterClockwise ? inDy / inLength : -inDy / inLength;
++    const n1y = counterClockwise ? -inDx / inLength : inDx / inLength;
++    const n2x = counterClockwise ? outDy / outLength : -outDy / outLength;
++    const n2y = counterClockwise ? -outDx / outLength : outDx / outLength;
++    let nx = n1x + n2x;
++    let ny = n1y + n2y;
++    const normalLength = Math.hypot(nx, ny);
++    if (normalLength < 1e-6) continue;
++    nx /= normalLength;
++    ny /= normalLength;
++    inner.push(current);
++    outer.push({ east: current.east + nx * width, north: current.north + ny * width });
++  }
++  if (inner.length < 3) return null;
++  return {
++    name: water.name ?? null,
++    type: water.type ?? null,
++    inner,
++    outer,
++    width,
++  };
++}
++
++/* ----------------------------- 主流程 ----------------------------- */
++
++export function buildParkLayout(
++  inputs: readonly ParkInput[],
++  options: ParkLayoutOptions,
++): ParkLayout {
++  const minTrees = options.minTrees ?? 40;
++  const maxTrees = options.maxTrees ?? 150;
++  const revetmentWidth = options.revetmentWidth ?? 4;
++  const halfExtent = options.halfExtent ?? 2000;
++  const buildings = options.buildings ?? [];
++  const roadSegments = buildRoadSegments(options.roads ?? []);
++  const waterRings = (options.water ?? [])
++    .map((water) => flatToPoints(water.ring))
++    .filter((ring) => ring.length >= 3);
++
++  const parks: ParkPlan[] = [];
++  let treeTotal = 0;
++  let pathTotal = 0;
++  let plazaTotal = 0;
++  let patchTotal = 0;
++  const signatureParts: string[] = [];
++
++  inputs.forEach((input, parkIndex) => {
++    const layoutName = input.name ?? `程序化公园 P${String(parkIndex + 1).padStart(2, '0')}`;
++    const seedText = `${options.cityId}|${parkIndex}|${layoutName}`;
++    const seed = hashString(seedText);
++    const rng = createRng(seed);
++    const rawRings = (input.rings && input.rings.length > 0 ? input.rings : [input.ring])
++      .map((flat) => flatToPoints(flat))
++      .filter((ring) => ring.length >= 3);
++    const rings = rawRings.map((ring) => ensureCounterClockwise(ring));
++    const fragments: ParkFragmentPlan[] = rings.map((ring) => ({
++      ring,
++      lawn: [],
++      patches: [],
++      treeCount: 0,
++    }));
++
++    // 主面：面积最大的一块，主环路 / 入口 / 广场都放这里
++    let mainFragmentIndex = 0;
++    for (let index = 1; index < fragments.length; index += 1) {
++      if (ringArea(fragments[index].ring) > ringArea(fragments[mainFragmentIndex].ring)) {
++        mainFragmentIndex = index;
++      }
++    }
++    const mainRing = fragments[mainFragmentIndex]?.ring ?? [];
++    const mainBox = bboxOf(mainRing);
++    const minDimension = Math.min(mainBox.maxEast - mainBox.minEast, mainBox.maxNorth - mainBox.minNorth);
++    const loopInset = Math.min(LOOP_MAX_INSET, Math.max(LOOP_MIN_INSET, minDimension * 0.15));
++    let loop = offsetRingInward(mainRing, loopInset);
++    loop = chaikinClosed(resampleClosed(loop, 20), 1);
++    const insideCheck = (point: ParkPoint): boolean =>
++      pointInPolygon(point, mainRing) && distanceToRing(point, mainRing) > 2;
++    if (loop.length < 3 || !loop.every(insideCheck)) {
++      loop = offsetRingInward(mainRing, loopInset * 0.75);
++    }
++    if (loop.length < 3) loop = scaleRing(mainRing, Math.max(6, loopInset * 0.6));
++
++    const paths: ParkPathPlan[] = [];
++    const plazas: ParkPlazaPlan[] = [];
++    const entrances: ParkEntrancePlan[] = [];
++    let loopWidth = 4.8 + rng() * 0.2;
++    const hits = collectEntranceHits(mainRing, roadSegments);
++    let chosen = hits.slice(0, 4);
++    if (chosen.length === 0) {
++      // 附近没有道路接口：仍给 2 条朝向边界内侧的支路，保证园区有路网
++      const fallbackCount = 2;
++      const step = Math.max(1, Math.floor(mainRing.length / fallbackCount));
++      for (let index = 0; index < fallbackCount; index += 1) {
++        const boundary = mainRing[(index * step) % mainRing.length];
++        const nearest = nearestPoint(loop, boundary);
++        const curve = sampleCurve(nearest, boundary, (rng() * 2 - 1) * 5, 8);
++        const width = 4.0 + rng() * 1.0;
++        paths.push({ points: curve, width, kind: 'branch' });
++        entrances.push({
++          boundary,
++          road: boundary,
++          roadDistance: 0,
++          roadClass: 'none',
++          pathWidth: width,
++        });
++        if (index < 2) {
++          const radius = 7.5 + rng() * 3.5;
++          const length = Math.hypot(nearest.east - boundary.east, nearest.north - boundary.north) || 1;
++          const inward = {
++            east: (nearest.east - boundary.east) / length,
++            north: (nearest.north - boundary.north) / length,
++          };
++          const center = {
++            east: boundary.east + inward.east * (radius + 2.5),
++            north: boundary.north + inward.north * (radius + 2.5),
++          };
++          plazas.push({ center, radius, points: makeCircle(center, radius, 12, rng, 0.06) });
++        }
++      }
++    } else {
++      // 2–4 条：优先保留最近的，再按方位补足，避免支路挤在同一侧
++      const selected: SegmentHit[] = [chosen[0]];
++      for (const hit of chosen.slice(1)) {
++        const spread = selected.every(
++          (existing) =>
++            Math.hypot(existing.boundary.east - hit.boundary.east, existing.boundary.north - hit.boundary.north) > 55,
++        );
++        if (spread) selected.push(hit);
++        if (selected.length >= 4) break;
++      }
++      chosen = selected;
++      if (chosen.length < 2 && hits.length > 1) {
++        const far = hits[hits.length - 1];
++        if (!chosen.includes(far)) chosen.push(far);
++      }
++      // 只有一侧临路时补一条园内支路：每园至少 2 条支路，仍不与外部道路冲突
++      if (chosen.length < 2) {
++        let fallback: ParkPoint | null = null;
++        let fallbackGap = 0;
++        for (const boundary of mainRing) {
++          const gap = chosen.reduce(
++            (min, hit) =>
++              Math.min(
++                min,
++                Math.hypot(hit.boundary.east - boundary.east, hit.boundary.north - boundary.north),
++              ),
++            Number.POSITIVE_INFINITY,
++          );
++          if (gap > fallbackGap) {
++            fallbackGap = gap;
++            fallback = boundary;
++          }
++        }
++        if (fallback) {
++          chosen.push({ distance: 0, boundary: fallback, road: fallback });
++        }
++      }
++      chosen.forEach((hit, index) => {
++        const built = buildEntrance(hit, loop, roadSegments, rng);
++        paths.push(built.branch);
++        entrances.push(built.entrance);
++        // 1–2 处入口广场：前两个入口各配一块，其余只做支路
++        if (index < 2 && built.plaza) plazas.push(built.plaza);
++      });
++    }
++
++    paths.unshift({ points: [...loop, loop[0]], width: loopWidth, kind: 'loop' });
++    pathTotal += paths.length;
++
++    const pathLines = paths.map((path) => path.points);
++    const targetTrees = Math.max(
++      minTrees,
++      Math.min(maxTrees, Math.round(rings.reduce((sum, ring) => sum + ringArea(ring), 0) / 650)),
++    );
++    const fragmentWeights = fragments.map((fragment) => (ringArea(fragment.ring) >= 700 ? ringArea(fragment.ring) : 0));
++    const weightTotal = fragmentWeights.reduce((sum, value) => sum + value, 0) || 1;
++
++    const parkBuildings = buildings.filter((building) => {
++      const parkBox = bboxOf(mainRing);
++      return (
++        building.east > parkBox.minEast - 40 &&
++        building.east < parkBox.maxEast + 40 &&
++        building.north > parkBox.minNorth - 40 &&
++        building.north < parkBox.maxNorth + 40
++      );
++    });
++
++    const trees: ParkTreePlan[] = [];
++    fragments.forEach((fragment, fragmentIndex) => {
++      const area = ringArea(fragment.ring);
++      if (area < 700) return;
++      const lawnInset = Math.min(14, Math.max(3, Math.sqrt(area) * 0.035));
++      let lawn = offsetRingInward(fragment.ring, lawnInset);
++      if (lawn.length < 3) lawn = [];
++      fragment.lawn = lawn;
++
++      const target = Math.max(
++        0,
++        Math.round((targetTrees * fragmentWeights[fragmentIndex]) / weightTotal),
++      );
++      if (target === 0) return;
++
++      const fragmentPaths =
++        fragmentIndex === mainFragmentIndex
++          ? pathLines
++          : [];
++      const fragmentPlazas = fragmentIndex === mainFragmentIndex ? plazas : [];
++      const context: TreeContext = {
++        ring: fragment.ring,
++        paths: fragmentPaths.map((points, index) => ({
++          points,
++          width: paths[index]?.width ?? 4,
++        })),
++        plazas: fragmentPlazas,
++        buildings: parkBuildings,
++        water: waterRings,
++        waterReach: revetmentWidth,
++        roads: roadsNearRing(fragment.ring, roadSegments),
++      };
++      buildClusterTrees(context, target, createRng(seed ^ (fragmentIndex + 1) * 0x9e3779b9), trees, fragmentIndex);
++      fragment.treeCount = trees.filter((tree) => tree.fragment === fragmentIndex).length;
++    });
++
++    // 现场不足时在主面补种（仍走成组分布，不做均匀撒点）
++    if (trees.length < minTrees && fragments[mainFragmentIndex]) {
++      const fragment = fragments[mainFragmentIndex];
++      const context: TreeContext = {
++        ring: fragment.ring,
++        paths: pathLines.map((points, index) => ({ points, width: paths[index]?.width ?? 4 })),
++        plazas,
++        buildings: parkBuildings,
++        water: waterRings,
++        waterReach: revetmentWidth,
++        roads: roadsNearRing(fragment.ring, roadSegments),
++      };
++      buildClusterTrees(context, minTrees - trees.length, createRng(seed ^ 0x51ed270b), trees, mainFragmentIndex);
++      fragment.treeCount = trees.filter((tree) => tree.fragment === mainFragmentIndex).length;
++    }
++    if (trees.length > maxTrees) trees.length = maxTrees;
++    treeTotal += trees.length;
++
++    // 斑块：主面最多 10 块，其余面 1–3 块，形成「主草坪 + 深浅斑块」层次
++    fragments.forEach((fragment, fragmentIndex) => {
++      if (fragment.lawn.length < 3) return;
++      const area = ringArea(fragment.ring);
++      const isMain = fragmentIndex === mainFragmentIndex;
++      const count = isMain ? 10 + Math.floor(rng() * 6) : area > 2500 ? 2 : 1;
++      const fragmentPaths = isMain ? pathLines : [];
++      const patches = buildPatches(
++        fragment.lawn,
++        count,
++        createRng(seed ^ (fragmentIndex + 1) * 0x85ebca6b),
++        fragmentPaths,
++        isMain ? plazas : [],
++        waterRings,
++        parkBuildings,
++      );
++      fragment.patches = patches;
++      patchTotal += patches.length;
++    });
++    plazaTotal += plazas.length;
++
++    for (const tree of trees) {
++      signatureParts.push(
++        `${tree.east.toFixed(2)},${tree.north.toFixed(2)},${tree.species},${tree.height.toFixed(3)},${tree.crown.toFixed(3)},${tree.tint.toFixed(3)}`,
++      );
++    }
++
++    parks.push({
++      index: parkIndex,
++      name: layoutName,
++      seed: seed.toString(16),
++      fragments,
++      paths,
++      plazas,
++      entrances,
++      trees,
++      loopInset,
++    });
++  });
++
++  const revetments: WaterRevetmentPlan[] = [];
++  for (const water of options.water ?? []) {
++    const revetment = buildRevetment(water, revetmentWidth, halfExtent);
++    if (revetment) revetments.push(revetment);
++  }
++
++  return {
++    cityId: options.cityId,
++    parks,
++    revetments,
++    treeCount: treeTotal,
++    pathCount: pathTotal,
++    plazaCount: plazaTotal,
++    patchCount: patchTotal,
++    signature: hashString(signatureParts.join('|')).toString(16),
++  };
++}
+diff --git a/tests/smoke.spec.ts b/tests/smoke.spec.ts
+index a8ebd37..d637498 100644
+--- a/tests/smoke.spec.ts
++++ b/tests/smoke.spec.ts
+@@ -354,14 +354,14 @@ test('M0 标签层 / 神农城详情卡 / 地形 LOD / 相机边界', async ({ p
+   expect(consoleErrors).toEqual([]);
+ });
+ 
+-test('基准模式短跑：?bench=1&seconds=3 生成 raw / steady 双统计', async ({ page }) => {
++test('基准模式短跑：?bench=1&seconds=8 生成 raw / steady 双统计', async ({ page }) => {
+   const consoleErrors: string[] = [];
+   page.on('console', (message) => {
+     if (message.type() === 'error') consoleErrors.push(message.text());
+   });
+ 
+-  // 沙箱没有 GPU，帧率很低，用 ?warmup=2 缩短预热窗口，保证 steady 也有样本
+-  await page.goto('/?bench=1&seconds=3&tier=high&warmup=2');
++  // 沙箱没有 GPU，M7 公园细化后单帧更慢；拉长 steady 窗口并保留 2 帧预热
++  await page.goto('/?bench=1&seconds=8&tier=high&warmup=2');
+   await page.waitForFunction(() => window.__PERF_API__?.ready === true, undefined, {
+     timeout: 120_000,
+   });
+@@ -424,7 +424,7 @@ test('基准模式短跑：?bench=1&seconds=3 生成 raw / steady 双统计', as
+   expect(result.devicePixelRatio).toBeGreaterThan(0);
+ 
+   expect(result.firstInteractiveMs).not.toBeNull();
+-  expect(result.durationSeconds).toBe(3);
++  expect(result.durationSeconds).toBe(8);
+   expect(result.poses).toBe(3);
+ 
+   // 两个出口都在
+@@ -474,8 +474,8 @@ test('基准 cycle 短跑：high→mid→low→high 四段 + 切档耗时 / 首
+   });
+   page.on('pageerror', (error) => consoleErrors.push(`pageerror: ${error.message}`));
+ 
+-  // 5s 版本：4 段各 1.25s，settle 自动压到 312.5ms
+-  await page.goto('/?bench=1&mode=cycle&seconds=5&warmup=1');
++  // 24s 版本：4 段各 6s，沙箱单帧约 1.4s 时每段仍有 3–4 帧可采
++  await page.goto('/?bench=1&mode=cycle&seconds=24&warmup=1');
+   await page.waitForFunction(() => window.__PERF_API__?.ready === true, undefined, {
+     timeout: 120_000,
+   });
+@@ -1836,6 +1836,8 @@ test('M2 建筑 LOD 关闭对照：?lod=0 全部近档', async ({ page }) => {
+ });
+ 
+ test('M6 展示模式：悬停地标高亮、点击聚焦 600m、缩放夹紧、胶囊 / ESC 返回', async ({ page }) => {
++  // M7 公园细化后单帧更慢，聚焦 / 拾取链路步骤多，放宽到 5 分钟
++  test.setTimeout(300_000);
+   const consoleErrors: string[] = [];
+   page.on('console', (message) => {
+     if (message.type() === 'error') consoleErrors.push(message.text());
+@@ -2121,3 +2123,125 @@ test('M6 展示模式：悬停地标高亮、点击聚焦 600m、缩放夹紧、
+ 
+   expect(consoleErrors).toEqual([]);
+ });
++
++test('M7 公园景观：草坪分层 / 园路 / 乔木 / 广场 / 驳岸，预算与确定性', async ({ page }) => {
++  const consoleErrors: string[] = [];
++  page.on('console', (message) => {
++    if (message.type() === 'error') consoleErrors.push(message.text());
++  });
++  page.on('pageerror', (error) => consoleErrors.push(`pageerror: ${error.message}`));
++
++  const waitFrames = async (count: number): Promise<void> => {
++    const start = await page.evaluate(() => window.__PERF_API__!.getReport().frames);
++    await page
++      .waitForFunction(
++        ([frames, need]) => window.__PERF_API__!.getReport().frames >= frames + need,
++        [start, count],
++        { timeout: 60_000 },
++      )
++      .catch(() => undefined);
++  };
++
++  const displayStats: Record<string, { panorama: number; close: number; triangles: number }> = {};
++  const signatures: Record<string, string> = {};
++
++  for (const city of ['zhuzhou', 'changsha'] as const) {
++    await page.goto(`/?view=display&city=${city}&quality=high`);
++    await page.waitForFunction(() => window.__PERF_API__?.ready === true, undefined, {
++      timeout: 120_000,
++    });
++    await page.waitForTimeout(700);
++    const panorama = await page.evaluate(() => window.__PERF_API__!.getReport());
++    // 全景整体隐藏乔木：不提交任何树木实例，公园地面细节仍保留
++    expect(panorama.parks.visible).toBe(false);
++    expect(panorama.parks.trees).toBeGreaterThanOrEqual(400);
++    expect(panorama.parks.trees).toBeLessThanOrEqual(1500);
++    expect(panorama.parks.treeDrawCalls).toBe(3);
++    expect(panorama.parks.treeSpecies).toBe(3);
++    expect(panorama.parks.paths).toBeGreaterThanOrEqual(20);
++    expect(panorama.parks.plazas).toBeGreaterThanOrEqual(10);
++    expect(panorama.parks.revetments).toBeGreaterThan(0);
++    expect(panorama.parks.triangles).toBeLessThanOrEqual(80_000);
++    signatures[city] = panorama.parks.signature;
++
++    await page.evaluate(() => window.__PERF_API__!.setDisplayDistance(500));
++    await waitFrames(4);
++    const close = await page.evaluate(() => window.__PERF_API__!.getReport());
++    expect(close.parks.visible).toBe(true);
++    expect(close.display.detail).toBeGreaterThan(0.99);
++    // 近景只比全景多 3 个树木 InstancedMesh 的 draw call
++    expect(close.drawCalls - panorama.drawCalls).toBeLessThanOrEqual(3);
++    expect(close.triangles).toBeLessThanOrEqual(500_000);
++    expect(close.parks.triangles).toBeLessThanOrEqual(80_000);
++    expect(close.parks.flatTriangles + close.parks.treeTriangles).toBe(close.parks.triangles);
++    await page.screenshot({ path: resolve(OUT_DIR, `m7-display-500m-${city}.png`) });
++    displayStats[city] = {
++      panorama: panorama.drawCalls,
++      close: close.drawCalls,
++      triangles: close.parks.triangles,
++    };
++    console.log(`[smoke] M7 ${city}`, {
++      panorama: panorama.drawCalls,
++      close: close.drawCalls,
++      treeTriangles: close.parks.treeTriangles,
++      flatTriangles: close.parks.flatTriangles,
++      trees: close.parks.trees,
++      paths: close.parks.paths,
++      plazas: close.parks.plazas,
++      patches: close.parks.patches,
++      revetments: close.parks.revetments,
++    });
++  }
++  expect(displayStats.zhuzhou.close - displayStats.zhuzhou.panorama).toBeLessThanOrEqual(3);
++  expect(displayStats.changsha.close - displayStats.changsha.panorama).toBeLessThanOrEqual(3);
++
++  // 代表性公园 500m 前后对比：株洲 P01 / P02，长沙 P07 / P04
++  const parkShots = {
++    zhuzhou: [
++      { id: 'P01', east: -4, north: 422 },
++      { id: 'P02', east: -1492, north: 1787 },
++    ],
++    changsha: [
++      { id: 'P07', east: 1239, north: 945 },
++      { id: 'P04', east: 1520, north: 1365 },
++    ],
++  };
++  for (const [city, parks] of Object.entries(parkShots)) {
++    await page.goto(`/?city=${city}&quality=high`);
++    await page.waitForFunction(() => window.__PERF_API__?.ready === true, undefined, {
++      timeout: 120_000,
++    });
++    await page.waitForTimeout(600);
++    await page.addStyleTag({ content: '#hud,#label-layer,#detail-card{display:none!important}' });
++    for (const park of parks) {
++      await page.evaluate(
++        ({ east, north }) => window.__PERF_API__!.setView(east, north, 500),
++        park,
++      );
++      await waitFrames(3);
++      const report = await page.evaluate(() => window.__PERF_API__!.getReport());
++      expect(report.parks.trees).toBeGreaterThanOrEqual(400);
++      expect(report.parks.visible).toBe(true);
++      await page.screenshot({
++        path: resolve(OUT_DIR, `m7-after-${city}-${park.id}-500m.png`),
++      });
++    }
++  }
++
++  // 固定种子：同城重载后布局签名不变
++  await page.goto('/?city=zhuzhou&quality=high');
++  await page.waitForFunction(
++    () => (window.__PERF_API__?.getReport().parks.signature ?? '').length > 0,
++    undefined,
++    { timeout: 120_000 },
++  );
++  const reloaded = await page.evaluate(() => window.__PERF_API__!.getReport().parks.signature);
++  expect(reloaded).toBe(signatures.zhuzhou);
++
++  // 神农湖驳岸：岸线跟随水面多边形（不是矩形切边）
++  await page.evaluate(() => window.__PERF_API__!.setView(-1709, 238, 500));
++  await waitFrames(3);
++  await page.screenshot({ path: resolve(OUT_DIR, 'm7-after-shennonghu-500m.png') });
++
++  expect(consoleErrors).toEqual([]);
++});
