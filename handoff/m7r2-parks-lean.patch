@@ -1,0 +1,1624 @@
+diff --git a/README.md b/README.md
+index 1c1372c..c334737 100644
+--- a/README.md
++++ b/README.md
+@@ -102,7 +102,7 @@ npm run assets:build -- --city all --data-root /path/to/shared
+ - 标签：圆形内联 SVG 图标（地标 / 公园 / 桥梁 / 广场 / 水系）+ 胶囊 + 引线 + 圆点，三层引线错层避让，每城 10–14 个；左上角中文 + 英文标题卡，右下角「退出展示」。推近时 DOM 标签与贴地路名按同一 `detail` 相位淡出（近景归零），避免固定像素标签和 30m 字高路名糊住建筑细节。
+ - 水面越界：长沙 `water.json` 的湘江 / 咸嘉湖多边形超出 4km 方框，展示模式在 shader 里按高度图 UV 裁掉方框外的水面（标准视图同样生效）。
+ - 烘焙 AO：构建期从仓库已有建筑 / DEM / 公园离线烘焙 `ao.bin`（AOB1：32B 头 + 逐栋立面 u8 + 256² 地面天空可见度 u8），展示模式在地形 / 公园 / 展示道路 / 建筑材质里按世界坐标采样，逐栋立面再叠 0–16m 的垂直渐变；不新增 draw call、不做后处理。株洲 67,368B / 烘焙 130ms，长沙 71,132B / 81ms；`npm run assets:ao` 可单独重建。标准模式 `uAOStrength` 恒为 0（乘 1 不变），`?ao=0` 可关闭。实测两城加 AO 前后展示模式 draw call / 三角形完全一致。
+-- 公园景观（M7）：公园地面仍是原来那 1 个合并网格，草坪底色 / 主草坪 / 深浅斑块 / 主环路 + 2–4 条支路 / 1–2 处入口铺装 / 水系驳岸全部写进顶点色；主环路从公园多边形内缩生成，支路接到 50m 内最近的外部道路中心线。乔木每园 40–150 棵、3 个树种合并成 3 个 `InstancedMesh`（+3 draw call），按网格分层簇心成组分布，边界内缩 6.5m 并避开建筑 OBB / 道路 / 园路 / 广场 / 水面；固定 `mulberry32(city|park|name)` 种子，重载签名一致。展示模式 >5200m、标准模式 >3000m 时整组隐藏乔木（12% 滞回），每帧只切一次 `group.visible`，不遍历实例。实测株洲全景 draw call 21→21、500m 21→24，公园新增 66,495 三角形；长沙 20→20、20→23，公园新增 24,995 三角形。当前资产没有公园多边形包含水面（神农湖距最近公园 487m），驳岸因此沿水系多边形生成，跨出 4km 边界的湘江面主动跳过。
++- 公园景观（M7）：公园地面仍是原来那 1 个合并网格，草坪底色 / 主草坪 / 深浅斑块 / 曲线主环路 + 支路 / 1–2 处入口铺装 / 水系驳岸 / 水岸步道与亲水平台全部写进顶点色。主环路从公园多边形内缩后按 7m 重采样 + 4 轮大窗口平滑（无直角折返）；支路用三次 Hermite 从主环切线切出、沿「边界 → 道路」方向接到 50m 内最近的外部道路中心线，最长支路再分叉一次；渲染时每条园路分块取 3–5m 变宽。乔木每园 60–230 棵（面积 / 430）、3 个树种合并成 3 个 `InstancedMesh`（+3 draw call），按网格分层簇心成组分布，边界内缩 6.5m 并避开建筑 OBB / 道路 / 园路 / 广场 / 水面。水岸沿驳岸外缘再加 2.5m 步道环（道路 / 建筑处自动断开）、每约 90m 一组芦苇、1–2 处外挑亲水平台，并接入园路或外部道路；全部合进公园地面网格，0 新增 draw call。固定 `mulberry32(city|park|name)` 种子，重载签名一致。展示模式 >5200m、标准模式 >3000m 时整组隐藏乔木（12% 滞回），每帧只切一次 `group.visible`，不遍历实例。实测株洲公园 88,312 三角形（地面 39,788 + 树 48,524，2,087 棵）、长沙 32,147（15,209 + 16,938，733 棵），均 < 110k；展示模式全景 / 500m draw call 株洲 21 / 24、长沙 20 / 23。当前资产没有公园多边形包含水面（神农湖距最近公园 736m），驳岸与水岸步道因此沿水系多边形生成，跨出 4km 边界的湘江面主动跳过。
+ - 实测（SwiftShader 1440×900，high，全景 / 2600m 中间 / 500m 近景）：株洲 **20 / 21 / 19 draw call、95.5k / 101.2k / 101.1k 三角形**，长沙 **19 / 21 / 19 draw call、200.3k / 242.2k / 221.7k 三角形**；展示模式切换 9–14ms，两城切城仍 ≤1s。道路按地形自适应细分（最大 3 层二分，高差阈值 0.4m），平路不增加三角形。
+ - 脚本出口：`window.__PERF_API__.setDisplayDistance(d)` 可沿当前视线直接推拉到指定距离（夹在 500m–默认机位×1.24），用于截图 / 录屏与冒烟断言。
+ 
+@@ -328,8 +328,8 @@ npm run smoke   # Chromium：16 个用例（拖拽/切档、标签/路名/卡片
+ - `src/ui/displayLabels.test.ts`：五类图标 SVG 与中文名、广场 / 水系按名称识别、水系面积、株洲 14 个（13 POI + 神农湖）与长沙 14 个（含 2 广场 / 2 水系）、上限 14 与同名去重、胶囊尺寸估算。
+ - `src/ui/displayMode.test.ts`：`?view=display` 解析、切城保持 view、退出只删 view、两城中英文标题。
+ - `src/scene/roadRibbon.test.ts`：描边 + 核心两次 pass 三角形数、顶点贴地抬高、颜色写入顺序、空折线。
+-- `src/scene/parkLayout.test.ts`：方形 / L 形等距内缩、合成公园的园路 / 广场 / 乔木数量与边界 / 建筑 / 道路 / 水体避让、固定种子重复构建、成组分布、连续驳岸、两城真实资产逐园校验。
+-- `src/scene/parkDetail.test.ts`：两城公园细化 ≤80k 三角形、3 个树木 draw call、公园地面 0 新增 draw call、顶点色分档、重复构建逐顶点一致。
++- `src/scene/parkLayout.test.ts`：方形 / L 形等距内缩、合成公园的园路 / 广场 / 乔木数量与边界 / 建筑 / 道路 / 水体避让、园路平滑无直角折返、固定种子重复构建、成组分布、连续驳岸、水岸步道避让 / 芦苇在水里 / 平台外挑 / 接驳终点、两城真实资产逐园校验。
++- `src/scene/parkDetail.test.ts`：两城公园细化 ≤110k 三角形、3 个树木 draw call、公园地面 0 新增 draw call、水岸步道 / 芦苇 / 平台 / 接驳统计、顶点色分档、重复构建逐顶点一致。
+ - `src/scene/dioramaBase.test.ts`：板深 -180～-220m、外沿 4.5km、四个拐角顶点落在 R=260m 圆弧上。
+ - `tests/smoke.spec.ts`：真实资产加载、draw call < 30、1800 栋、两档 DEM 各 64 块、标签/开卡/相机边界、远层只聚焦、贴地路名 1 draw call / 单屏 ≤60 / 总量 ≤200 / 图集 ≤300KB、标签层开关不影响路名、切档后路名不变、远层路名淡出为 0、OSM footprint 100 锚点 / 648 源顶点 / 6816B / 1 draw call / 基座间隙 ≤0.2m、坡地贴合截图、切档后合并网格不丢、3D 点建筑高亮（拾取 ≤8ms）、点 POI 开卡、飞到 POI 终点误差 ≤5m、普通建筑卡字段、连续 20 次切换、基准 pose / cycle / long 短跑字段齐全（cycle 4 段顺序 + 切档耗时、long 桶 + heap 序列）、运行中手动切档写入 `tierEvents`、双城切换（长沙 5519 栋 / 10 公园 / 5342 footprint / 14 POI / low ≤150k / 切城 ≤1s，切回株洲 1800 栋且 DOM 标签数量与相机复位）、展示模式（两城 FOV 26 / 云 10 / 标签 10–14 / draw call ≤30 / 切城保持 / 退出恢复 HUD、相机与 URL）、无 console error。
+ 
+diff --git "a/docs/M7-\345\205\254\345\233\255\346\231\257\350\247\202\347\273\206\345\214\226\346\212\245\345\221\212.md" "b/docs/M7-\345\205\254\345\233\255\346\231\257\350\247\202\347\273\206\345\214\226\346\212\245\345\221\212.md"
+index d9a97b5..092bc78 100644
+--- "a/docs/M7-\345\205\254\345\233\255\346\231\257\350\247\202\347\273\206\345\214\226\346\212\245\345\221\212.md"
++++ "b/docs/M7-\345\205\254\345\233\255\346\231\257\350\247\202\347\273\206\345\214\226\346\212\245\345\221\212.md"
+@@ -88,7 +88,7 @@ SwiftShader 1440×900、high 档，`?view=display` 静止帧：
+ - 沙箱 SwiftShader 单帧约 1.4s，公园细化后原有基准短跑窗口采不到 steady 帧：把 pose 窗口 3s→8s、cycle 5s→24s（断言字段不变，同步更新 `durationSeconds` 期望）；M6 展示模式用例本身耗时约 174s，贴近旧的 180s 默认超时，单独放宽到 300s。这是测试窗口适配，不是放宽预算断言。
+ - 既有 M2 多城市 / M2 展示模式 / M3 展示推近回归通过。
+ 
+-## 7. 改动文件
++## 7. 改动文件（第一 / 二轮）
+ 
+ - 新增 `src/scene/parkLayout.ts`（纯布局逻辑）、`src/scene/parkDetail.ts`（几何 / 实例）
+ - 新增 `src/scene/parkLayout.test.ts`、`src/scene/parkDetail.test.ts`
+@@ -97,3 +97,62 @@ SwiftShader 1440×900、high 档，`?view=display` 静止帧：
+ - 修改 `src/perf/api.ts`、`src/app.ts`（`parks` 统计与城市种子）
+ - 修改 `tests/smoke.spec.ts`（M7 用例）
+ - 新增 `handoff/m7-*.png` 与 `docs/M7-公园景观细化报告.md`
++
++## 8. 第三轮：曲线园路 + 加密乔木 + 水岸步道
++
++### 8.1 目标
++
++在第二轮（`127de74`）基础上一次做完三件事，draw call 不增：
++
++1. 乔木加密约 50%（株洲约 2,000 棵、长沙约 730 棵），仍是 3 个 `InstancedMesh`，公园三角形（地面 + 树）≤ 110k，远距整组隐藏保留。
++2. 主环路与支路改成平滑曲线，无直角折返；支路从主环切出后再分叉，末端仍接 50m 内最近外部道路；宽度 3–5m 有变化。
++3. 沿水面多边形加 2.5m 宽步道环、成组芦苇、1–2 处亲水平台；不压道路、不伸进建筑，步道接入园路或外部道路。
++
++### 8.2 实现
++
++| 内容 | 本轮做法 |
++| --- | --- |
++| 乔木密度 | 目标改为 `面积 / 430`、每园夹在 60–230 棵（上一轮是 `/650`、40–150），簇心仍按网格分层 |
++| 主环路 | 内缩后按 7m 弧长重采样，再做 4 轮 5 抽头二项式平滑（等效圆弧半径 ≥30m）；深凹角外溢时退回两轮 Chaikin |
++| 支路 | 三次 Hermite 曲线：起点沿主环切线、终点沿「边界 → 道路」方向，进出都不折；宽度 4.0–5.0m |
++| 分叉 | 最长支路 55% 处再引一条岔路，终点取离所有入口最远的边界点（只在不穿水面 / 建筑 / 道路时生成） |
++| 宽度变化 | 渲染时每条园路按 8 段切块，块宽在 nominal ±0.45m 内变化，夹在 3–5m |
++| 水岸步道 | 沿驳岸外缘再外扩 2.5m；逐顶点判定可铺，道路 / 建筑 / 沙盘边界 / 岸线急折处断开，形成自然断口 |
++| 芦苇 | 沿可铺岸线每约 90m 一组，平台旁再补一组；每丛 4 片交叉叶片，落在水面内、离岸 0.5m 以上 |
++| 亲水平台 | 每个水岸 1–2 处，8.8m 宽 × 8.3m 深，从步道外缘外挑 5.8m 入水；只放在整段可铺的岸线上 |
++| 接驳 | 优先接 150m 内园路，否则接 40m 内外部道路；长接驳段校验不穿水面 / 建筑 |
++| 避让 | 乔木与步道同时避让建筑 OBB、道路走廊、园路、广场、水面（水岸净距加宽到驳岸 + 步道 + 2m） |
++| 确定性 | 水面 / 芦苇 / 平台另用 `hash(water|city|index|name)` 种子；树与水面布局都进签名 |
++
++### 8.3 性能实测（标准视图 300m，隐藏 HUD / 标签 / 详情卡）
++
++| 公园 | draw call 前 → 后 | 三角形 前 → 后 | 公园三角形 前 → 后 |
++| --- | --- | --- | --- |
++| 株洲 P01 | 19 → 19 | 136,787 → 158,604 | 66,495 → 88,312 |
++| 株洲 P02 | 18 → 18 | 127,615 → 149,432 | 66,495 → 88,312 |
++| 长沙 P07 | 18 → 18 | 120,871 → 128,023 | 24,995 → 32,147 |
++
++- 株洲公园合计 **88,312** 三角形（地面 39,788 + 树 48,524），长沙 **32,147**（地面 15,209 + 树 16,938），均 < 110k。
++- 展示模式全景 / 500m：株洲 21 / 24 draw call（+3 全部来自树木实例），长沙 20 / 23；与上一轮一致，水岸、芦苇、平台、接驳段都合进公园地面网格，**0 新增 draw call**。
++- 乔木：株洲 **2,087** 棵、长沙 **733** 棵（上一轮 1,352 / 484）。
++- 园路：两城各 **34** 条（含主环、入口支路、岔路）；入口广场 20 / 20 处；斑块 261 / 130 块。
++- 水岸：株洲 2 段步道 2,314m、4 处亲水平台、277 丛芦苇、2 段接驳；长沙 1 段步道 265m、1 处平台、54 丛芦苇、1 段接驳。驳岸 3 / 12 处不变。
++
++### 8.4 前后对比图
++
++标准视图 300m、同一机位：
++
++- 株洲 P01：[前](../handoff/m7r2-before-zhuzhou-P01.png) / [后](../handoff/m7r2-after-zhuzhou-P01.png)
++- 株洲 P02：[前](../handoff/m7r2-before-zhuzhou-P02.png) / [后](../handoff/m7r2-after-zhuzhou-P02.png)
++- 长沙 P07：[前](../handoff/m7r2-before-changsha-P07.png) / [后](../handoff/m7r2-after-changsha-P07.png)
++- 神农湖水岸近景（130m，步道 + 芦苇 + 亲水平台）：[前](../handoff/m7r2-before-shennonghu-waterfront.png) / [后](../handoff/m7r2-after-shennonghu-waterfront.png)
++
++### 8.5 测试与改动
++
++- `npm test`：**40 个测试文件 / 355 项全部通过**；`npx playwright test` 全绿。
++- `parkLayout.test.ts` 扩到 11 项：新增「园路平滑无直角折返」「水岸步道不压路 / 不压建筑、芦苇在水里、平台探出水面、接驳终点落在路网」；两城乔木总量改为 1,900–2,200 / 650–800。
++- `parkDetail.test.ts`：预算改 110k，补水岸统计断言。
++- `tests/smoke.spec.ts`：M7 用例补 `walkwayMeters / platforms / reeds / connectors` 断言，预算 110k。
++- 新增 `scripts/m7r2-shots.mjs`：300m 前后对比与神农湖水岸近景的一键截图 / 指标输出。
++
++
+diff --git a/scripts/m7r2-shots.mjs b/scripts/m7r2-shots.mjs
+new file mode 100644
+index 0000000..908204e
+--- /dev/null
++++ b/scripts/m7r2-shots.mjs
+@@ -0,0 +1,84 @@
++#!/usr/bin/env node
++/**
++ * M7 第三轮（曲线园路 / 加密乔木 / 水岸步道）截图脚本。
++ *
++ * 用法：
++ *   node scripts/m7r2-shots.mjs --base http://127.0.0.1:4173 --out handoff --tag before
++ *
++ * 机位与冒烟一致：标准模式，setView(east, north, distance)；
++ * 神农湖水岸近景用 180m，便于看清步道 / 芦苇 / 亲水平台。
++ */
++import { chromium } from 'playwright-core';
++import { mkdirSync } from 'node:fs';
++import { resolve } from 'node:path';
++
++const args = process.argv.slice(2);
++function arg(name, fallback) {
++  const index = args.indexOf(`--${name}`);
++  return index >= 0 && index + 1 < args.length ? args[index + 1] : fallback;
++}
++
++const base = arg('base', 'http://127.0.0.1:4173');
++const outDir = resolve(process.cwd(), arg('out', 'handoff'));
++const tag = arg('tag', 'after');
++const city = arg('city', 'both');
++mkdirSync(outDir, { recursive: true });
++
++const SHOTS = [
++  { city: 'zhuzhou', id: 'zhuzhou-P01', east: -4, north: 422, distance: 300 },
++  { city: 'zhuzhou', id: 'zhuzhou-P02', east: -1492, north: 1787, distance: 300 },
++  { city: 'changsha', id: 'changsha-P07', east: 1239, north: 945, distance: 300 },
++  { city: 'zhuzhou', id: 'shennonghu-waterfront', east: -1789, north: 60, distance: 130 },
++];
++
++const browser = await chromium.launch({
++  executablePath: '/opt/google/chrome/chrome',
++  args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--no-sandbox'],
++});
++const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
++const errors = [];
++page.on('console', (message) => {
++  if (message.type() === 'error') errors.push(message.text());
++});
++page.on('pageerror', (error) => errors.push(`pageerror: ${error.message}`));
++
++for (const shot of SHOTS) {
++  if (city !== 'both' && city !== shot.city) continue;
++  await page.goto(`${base}/?city=${shot.city}&quality=high`, { waitUntil: 'load' });
++  await page.waitForFunction(() => window.__PERF_API__?.ready === true, undefined, { timeout: 180_000 });
++  await page.waitForTimeout(900);
++  await page.addStyleTag({ content: '#hud,#label-layer,#detail-card{display:none!important}' });
++  await page.evaluate(
++    ({ east, north, distance }) => window.__PERF_API__.setView(east, north, distance),
++    shot,
++  );
++  await page.waitForTimeout(700);
++  const path = resolve(outDir, `m7r2-${tag}-${shot.id}.png`);
++  await page.screenshot({ path });
++  const report = await page.evaluate(() => window.__PERF_API__.getReport());
++  console.log(
++    JSON.stringify({
++      shot: shot.id,
++      drawCalls: report.drawCalls,
++      triangles: report.triangles,
++      parks: {
++        trees: report.parks.trees,
++        triangles: report.parks.triangles,
++        flatTriangles: report.parks.flatTriangles,
++        treeTriangles: report.parks.treeTriangles,
++        paths: report.parks.paths,
++        visible: report.parks.visible,
++        walkwayMeters: report.parks.walkwayMeters,
++        platforms: report.parks.platforms,
++        reeds: report.parks.reeds,
++      },
++      path,
++    }),
++  );
++}
++
++await browser.close();
++if (errors.length > 0) {
++  console.error('控制台报错：', errors);
++  process.exitCode = 1;
++}
+diff --git a/src/scene/createScene.ts b/src/scene/createScene.ts
+index a3a0abc..6556773 100644
+--- a/src/scene/createScene.ts
++++ b/src/scene/createScene.ts
+@@ -246,6 +246,11 @@ const EMPTY_PARK_STATS: ParkDetailStats = {
+   plazas: 0,
+   patches: 0,
+   revetments: 0,
++  walkways: 0,
++  walkwayMeters: 0,
++  reeds: 0,
++  platforms: 0,
++  connectors: 0,
+   signature: '',
+   visible: false,
+ };
+diff --git a/src/scene/palette.ts b/src/scene/palette.ts
+index ffdb3cd..543d1c6 100644
+--- a/src/scene/palette.ts
++++ b/src/scene/palette.ts
+@@ -110,6 +110,12 @@ export const PARK_DETAIL = {
+     plazaEdge: 0xc4b698,
+     revetment: 0xc5bda9,
+     revetmentWet: 0x8f8a7e,
++    walkway: 0xe8cd97,
++    walkwayEdge: 0xa9865a,
++    platform: 0xcbb894,
++    platformEdge: 0x8f7f61,
++    reed: 0xa9b06a,
++    reedDark: 0x7d8a4c,
+     trunk: 0x6b563f,
+     leaves: [0x668f42, 0x557f3b, 0x7da253] as const,
+   },
+@@ -124,6 +130,12 @@ export const PARK_DETAIL = {
+     plazaEdge: 0xe0cdac,
+     revetment: 0xd7cfb8,
+     revetmentWet: 0x9d9688,
++    walkway: 0xf6d79b,
++    walkwayEdge: 0xb08a55,
++    platform: 0xe4d0a6,
++    platformEdge: 0xa68f6d,
++    reed: 0xc2c97a,
++    reedDark: 0x93a05a,
+     trunk: 0x7a6044,
+     leaves: [0x79a94e, 0x629345, 0x8fb965] as const,
+   },
+diff --git a/src/scene/parkDetail.test.ts b/src/scene/parkDetail.test.ts
+index aa246b5..dabc34e 100644
+--- a/src/scene/parkDetail.test.ts
++++ b/src/scene/parkDetail.test.ts
+@@ -54,7 +54,7 @@ function loadCity(city: string) {
+ 
+ describe('parkDetail：两城公园几何', () => {
+   for (const city of ['zhuzhou', 'changsha'] as const) {
+-    it(`${city}：≤80k 三角形、3 个树木 draw call、公园地面复用一个 draw call`, () => {
++    it(`${city}：≤110k 三角形、3 个树木 draw call、公园地面复用一个 draw call`, () => {
+       const assets = loadCity(city);
+       const layout = buildParkLayout(assets.parks, {
+         cityId: city,
+@@ -64,13 +64,19 @@ describe('parkDetail：两城公园几何', () => {
+         halfExtent: 2000,
+       });
+       const detail = buildParkDetail({ layout, display: false, heightAt: () => 0 });
+-      expect(detail.stats.trees).toBeGreaterThanOrEqual(400);
+-      expect(detail.stats.trees).toBeLessThanOrEqual(1500);
++      const treeRange = city === 'zhuzhou' ? [1900, 2200] : [650, 800];
++      expect(detail.stats.trees).toBeGreaterThanOrEqual(treeRange[0]);
++      expect(detail.stats.trees).toBeLessThanOrEqual(treeRange[1]);
+       expect(detail.stats.treeSpecies).toBe(3);
+       expect(detail.stats.treeDrawCalls).toBe(3);
+       expect(detail.stats.flatDrawCalls).toBe(0);
+-      expect(detail.stats.triangles).toBeLessThanOrEqual(80_000);
+-      expect(detail.stats.triangles).toBeGreaterThan(5_000);
++      expect(detail.stats.triangles).toBeLessThanOrEqual(110_000);
++      expect(detail.stats.triangles).toBeGreaterThan(20_000);
++      expect(detail.stats.walkways).toBeGreaterThan(0);
++      expect(detail.stats.walkwayMeters).toBeGreaterThan(80);
++      expect(detail.stats.platforms).toBeGreaterThanOrEqual(1);
++      expect(detail.stats.reeds).toBeGreaterThan(0);
++      expect(detail.stats.connectors).toBeGreaterThanOrEqual(1);
+       expect(detail.treeBuckets.reduce((sum, bucket) => sum + bucket.length, 0)).toBe(detail.stats.trees);
+       expect(detail.stats.flatTriangles).toBeGreaterThan(0);
+       expect(detail.stats.treeTriangles).toBeGreaterThan(0);
+diff --git a/src/scene/parkDetail.ts b/src/scene/parkDetail.ts
+index 68574c7..2a2b73e 100644
+--- a/src/scene/parkDetail.ts
++++ b/src/scene/parkDetail.ts
+@@ -18,7 +18,9 @@ import type {
+   ParkLayout,
+   ParkPathPlan,
+   ParkPoint,
++  ReedPlan,
+   WaterRevetmentPlan,
++  WaterfrontPlan,
+ } from './parkLayout';
+ 
+ export interface ParkDetailStats {
+@@ -38,6 +40,12 @@ export interface ParkDetailStats {
+   plazas: number;
+   patches: number;
+   revetments: number;
++  /** 水岸步道：环数 / 总长（米）/ 芦苇丛 / 亲水平台 / 接驳段 */
++  walkways: number;
++  walkwayMeters: number;
++  reeds: number;
++  platforms: number;
++  connectors: number;
+   /** 公园布局签名（确定性校验） */
+   signature: string;
+   /** 当前帧乔木组是否可见（远距整体隐藏） */
+@@ -199,12 +207,25 @@ function mergePathGeometry(
+ ): void {
+   if (paths.length === 0) return;
+   const palette = display ? PARK_DETAIL.display : PARK_DETAIL.standard;
+-  const scenePaths = paths.map((path) => {
+-    const flat: number[] = [];
+-    for (const point of path.points) flat.push(point.east, point.north);
+-    return flat;
++  // 每条园路再切成若干块，块宽在 3–5m 之间缓慢变化，避免一眼看出等宽网格
++  const scenePaths: number[][] = [];
++  const widths: number[] = [];
++  paths.forEach((path, pathIndex) => {
++    const points = path.points;
++    if (points.length < 2) return;
++    const segmentCount = points.length - 1;
++    const chunks = Math.max(1, Math.min(6, Math.round(segmentCount / 8)));
++    const chunkSize = Math.max(1, Math.ceil(segmentCount / chunks));
++    for (let start = 0; start < segmentCount; start += chunkSize) {
++      const end = Math.min(segmentCount, start + chunkSize);
++      const flat: number[] = [];
++      for (let index = start; index <= end; index += 1) flat.push(points[index].east, points[index].north);
++      const phase = Math.sin(pathIndex * 2.1 + (start / Math.max(1, segmentCount)) * Math.PI * 2);
++      scenePaths.push(flat);
++      widths.push(Math.max(3, Math.min(5, path.width + phase * 0.45)));
++    }
+   });
+-  const widths = paths.map((path) => path.width);
++  if (scenePaths.length === 0) return;
+   const ribbon = buildRoadRibbonGeometry(
+     scenePaths,
+     pathSceneHeight(heightAt),
+@@ -250,6 +271,12 @@ function buildFlatGeometry(
+   const plazaEdge = colorOf(palette.plazaEdge);
+   const revetmentColor = colorOf(palette.revetment);
+   const revetmentWet = colorOf(palette.revetmentWet);
++  const walkwayColor = colorOf(palette.walkway);
++  const walkwayEdge = colorOf(palette.walkwayEdge);
++  const platformColor = colorOf(palette.platform);
++  const platformEdge = colorOf(palette.platformEdge);
++  const reedColor = colorOf(palette.reed);
++  const reedDark = colorOf(palette.reedDark);
+ 
+   for (const park of layout.parks) {
+     for (const fragment of park.fragments) {
+@@ -317,6 +344,18 @@ function buildFlatGeometry(
+     pushRevetment(accumulator, revetment, heightAt, revetmentColor, revetmentWet);
+   }
+ 
++  // 水岸层：步道环 + 亲水平台 + 芦苇（全部合进同一个公园地面网格）
++  for (const waterfront of layout.waterfronts) {
++    pushWalkway(accumulator, waterfront, heightAt, walkwayColor, walkwayEdge);
++    for (const platform of waterfront.platforms) {
++      pushPlatform(accumulator, platform, heightAt, platformColor, platformEdge);
++    }
++    pushReeds(accumulator, waterfront.reeds, reedColor, reedDark);
++  }
++
++  // 步道接驳段：接园路 / 外部道路
++  mergePathGeometry(accumulator, layout.connectors, heightAt, display);
++
+   const geometry = new THREE.BufferGeometry();
+   geometry.setAttribute('position', new THREE.Float32BufferAttribute(accumulator.positions, 3));
+   geometry.setAttribute('color', new THREE.Float32BufferAttribute(accumulator.colors, 3));
+@@ -364,6 +403,128 @@ function pushRevetment(
+   );
+ }
+ 
++/* ----------------------------- 水岸步道 ----------------------------- */
++
++/** 沿可铺标记生成一条带状步道（被道路 / 建筑占用处断开） */
++function pushWalkway(
++  accumulator: FlatAccumulator,
++  waterfront: WaterfrontPlan,
++  heightAt: (east: number, north: number) => number,
++  color: readonly [number, number, number],
++  edgeColor: readonly [number, number, number],
++): void {
++  const inner = waterfront.inner;
++  const outer = waterfront.outer;
++  const count = Math.min(inner.length, outer.length);
++  if (count < 3) return;
++  // 外缘 0.4m 收一条深色压边，步道轮廓更清楚
++  const insetOuter = inner.map((innerPoint, index) => {
++    const outerPoint = outer[index];
++    const dx = outerPoint.east - innerPoint.east;
++    const dy = outerPoint.north - innerPoint.north;
++    const length = Math.hypot(dx, dy) || 1;
++    return {
++      east: outerPoint.east - (dx / length) * 0.4,
++      north: outerPoint.north - (dy / length) * 0.4,
++    };
++  });
++
++  const pushRun = (
++    innerRing: readonly ParkPoint[],
++    outerRing: readonly ParkPoint[],
++    bandColor: readonly [number, number, number],
++    yOffset: number,
++  ): void => {
++    for (let index = 0; index < count; index += 1) {
++      const nextIndex = (index + 1) % count;
++      if (!waterfront.enabled[index] || !waterfront.enabled[nextIndex]) continue;
++      const base = accumulator.positions.length / 3;
++      for (const point of [
++        innerRing[index],
++        outerRing[index],
++        innerRing[nextIndex],
++        outerRing[nextIndex],
++      ]) {
++        accumulator.positions.push(
++          point.east,
++          heightAt(point.east, point.north) + yOffset,
++          -point.north,
++        );
++        accumulator.colors.push(bandColor[0], bandColor[1], bandColor[2]);
++      }
++      accumulator.indices.push(base, base + 2, base + 1, base + 1, base + 2, base + 3);
++    }
++  };
++
++  pushRun(inner, insetOuter, color, 0.9);
++  pushRun(insetOuter, outer, edgeColor, 0.905);
++}
++
++/** 亲水平台：铺装面 + 深色压边，平台外挑到水面上 */
++function pushPlatform(
++  accumulator: FlatAccumulator,
++  platform: { center: ParkPoint; points: readonly ParkPoint[] },
++  heightAt: (east: number, north: number) => number,
++  color: readonly [number, number, number],
++  edgeColor: readonly [number, number, number],
++): void {
++  const points = platform.points;
++  if (points.length < 3) return;
++  const landHeight = Math.max(
++    heightAt(platform.center.east, platform.center.north),
++    WATER_LEVEL_M,
++  );
++  const deckY = Math.max(WATER_LEVEL_M + 0.6, landHeight + 0.55);
++  pushPolygon(accumulator, points, () => deckY, color);
++  const inner = points.map((point) => ({
++    east: platform.center.east + (point.east - platform.center.east) * 0.86,
++    north: platform.center.north + (point.north - platform.center.north) * 0.86,
++  }));
++  pushRingBand(
++    accumulator,
++    inner,
++    points,
++    () => deckY + 0.02,
++    () => deckY,
++    edgeColor,
++  );
++}
++
++/** 芦苇丛：每丛 4 片交叉叶片（8 个三角形），成组落在浅水区 */
++function pushReeds(
++  accumulator: FlatAccumulator,
++  reeds: readonly ReedPlan[],
++  color: readonly [number, number, number],
++  darkColor: readonly [number, number, number],
++): void {
++  const baseY = WATER_LEVEL_M + 0.04;
++  reeds.forEach((reed, reedIndex) => {
++    const bladeColor = reedIndex % 2 === 0 ? color : darkColor;
++    const topY = baseY + reed.height;
++    for (let blade = 0; blade < 4; blade += 1) {
++      const angle = reed.rotation + (blade * Math.PI) / 4;
++      const dx = Math.cos(angle) * 0.42 * reed.scale;
++      const dz = Math.sin(angle) * 0.42 * reed.scale;
++      const tipX = Math.cos(angle) * 0.09 * reed.scale;
++      const tipZ = Math.sin(angle) * 0.09 * reed.scale;
++      const base = accumulator.positions.length / 3;
++      const corners: readonly [number, number, number][] = [
++        [reed.east - dx, baseY, -reed.north + dz],
++        [reed.east + dx, baseY, -reed.north - dz],
++        [reed.east + tipX, topY, -reed.north - tipZ],
++        [reed.east - tipX, topY, -reed.north + tipZ],
++      ];
++      for (const [east, height, z] of corners) {
++        accumulator.positions.push(east, height, z);
++        accumulator.colors.push(bladeColor[0], bladeColor[1], bladeColor[2]);
++      }
++      accumulator.indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
++    }
++  });
++}
++
++
++
+ /* ----------------------------- 树木模板 ----------------------------- */
+ 
+ function coloredPart(source: THREE.BufferGeometry, hex: number): THREE.BufferGeometry {
+@@ -484,6 +645,11 @@ export function buildParkDetail(input: ParkDetailBuildInput): ParkDetailBuild {
+       plazas: layout.plazaCount,
+       patches: layout.patchCount,
+       revetments: layout.revetments.length,
++      walkways: layout.walkwayCount,
++      walkwayMeters: Math.round(layout.walkwayMeters),
++      reeds: layout.reedCount,
++      platforms: layout.platformCount,
++      connectors: layout.connectors.length,
+       signature: layout.signature,
+       visible: true,
+     },
+diff --git a/src/scene/parkLayout.test.ts b/src/scene/parkLayout.test.ts
+index 7fc3b42..802d6d0 100644
+--- a/src/scene/parkLayout.test.ts
++++ b/src/scene/parkLayout.test.ts
+@@ -3,12 +3,15 @@ import { readFileSync } from 'node:fs';
+ import { join } from 'node:path';
+ import {
+   buildParkLayout,
++  distancePointToSegment,
+   distanceToPolyline,
+   distanceToRing,
++  flatToPoints,
+   pointInPolygon,
+   offsetRingInward,
+   type BuildingObstacle,
+   type ParkLayout,
++  type ParkPoint,
+   type RoadObstacle,
+   type WaterPolygon,
+ } from './parkLayout';
+@@ -143,14 +146,14 @@ describe('parkLayout：合成公园', () => {
+   it('园路 / 广场 / 乔木数量与约束成立', () => {
+     const layout = buildParkLayout(parks, { cityId: 'test', roads, water, buildings });
+     const park = layout.parks[0];
+-    expect(park.trees.length).toBeGreaterThanOrEqual(40);
+-    expect(park.trees.length).toBeLessThanOrEqual(150);
++    expect(park.trees.length).toBeGreaterThanOrEqual(60);
++    expect(park.trees.length).toBeLessThanOrEqual(230);
+ 
+     const loops = park.paths.filter((path) => path.kind === 'loop');
+     const branches = park.paths.filter((path) => path.kind === 'branch');
+     expect(loops).toHaveLength(1);
+     expect(branches.length).toBeGreaterThanOrEqual(2);
+-    expect(branches.length).toBeLessThanOrEqual(4);
++    expect(branches.length).toBeLessThanOrEqual(5);
+     for (const path of park.paths) {
+       expect(path.width).toBeGreaterThanOrEqual(3);
+       expect(path.width).toBeLessThanOrEqual(5);
+@@ -225,6 +228,37 @@ describe('parkLayout：合成公园', () => {
+     ).toBe(true);
+   });
+ 
++  it('园路是平滑曲线：没有直角折返', () => {
++    const layout = buildParkLayout(parks, { cityId: 'test', roads, water, buildings });
++    const maxDeflection = (points: readonly ParkPoint[], closed: boolean): number => {
++      let worst = 0;
++      const count = points.length;
++      const limit = closed ? count : count - 2;
++      for (let index = 1; index <= limit; index += 1) {
++        const previous = points[(index - 1 + count) % count];
++        const current = points[index % count];
++        const next = points[(index + 1) % count];
++        const inAngle = Math.atan2(current.north - previous.north, current.east - previous.east);
++        const outAngle = Math.atan2(next.north - current.north, next.east - current.east);
++        let delta = Math.abs(outAngle - inAngle);
++        if (delta > Math.PI) delta = Math.PI * 2 - delta;
++        worst = Math.max(worst, delta);
++      }
++      return (worst * 180) / Math.PI;
++    };
++    const loop = layout.parks[0].paths.find((path) => path.kind === 'loop');
++    expect(loop).toBeTruthy();
++    // 主环首尾同点（渲染用闭合折线），判定角度前先去掉重复点
++    const loopPoints = loop!.points.filter(
++      (point, index) => index === 0 || point.east !== loop!.points[0].east || point.north !== loop!.points[0].north,
++    );
++    expect(maxDeflection(loopPoints, true)).toBeLessThan(30);
++    for (const branch of layout.parks[0].paths.filter((path) => path.kind === 'branch')) {
++      // 末端接外部道路，最后一段允许略折；主体必须平滑
++      expect(maxDeflection(branch.points, false)).toBeLessThan(40);
++    }
++  });
++
+   it('园内水体生成连续驳岸（不跳过顶点、不切成直角）', () => {
+     const layout = buildParkLayout(parks, { cityId: 'test', roads, water, buildings });
+     expect(layout.revetments).toHaveLength(1);
+@@ -244,10 +278,14 @@ describe('parkLayout：合成公园', () => {
+ });
+ 
+ describe('parkLayout：两城真实资产', () => {
++  const TREE_BUDGET: Record<'zhuzhou' | 'changsha', [number, number]> = {
++    zhuzhou: [1900, 2200],
++    changsha: [650, 800],
++  };
+   for (const city of ['zhuzhou', 'changsha'] as const) {
+     const assets = loadCity(city);
+ 
+-    it(`${city}：每园 40–150 棵、边界内缩、避开建筑 / 道路 / 水体`, () => {
++    it(`${city}：乔木加密到目标量、边界内缩、避开建筑 / 道路 / 水体`, () => {
+       const layout = buildParkLayout(assets.parks, {
+         cityId: city,
+         roads: assets.roads,
+@@ -256,16 +294,22 @@ describe('parkLayout：两城真实资产', () => {
+         halfExtent: 2000,
+       });
+       expect(layout.parks).toHaveLength(10);
+-      expect(layout.treeCount).toBeLessThanOrEqual(1500);
++      const [minTotal, maxTotal] = TREE_BUDGET[city];
++      expect(layout.treeCount).toBeGreaterThanOrEqual(minTotal);
++      expect(layout.treeCount).toBeLessThanOrEqual(maxTotal);
+       for (const park of layout.parks) {
+-        expect(park.trees.length).toBeGreaterThanOrEqual(40);
+-        expect(park.trees.length).toBeLessThanOrEqual(150);
++        expect(park.trees.length).toBeGreaterThanOrEqual(60);
++        expect(park.trees.length).toBeLessThanOrEqual(230);
+         expect(park.paths.filter((path) => path.kind === 'loop')).toHaveLength(1);
+         const branches = park.paths.filter((path) => path.kind === 'branch');
+         expect(branches.length).toBeGreaterThanOrEqual(2);
+-        expect(branches.length).toBeLessThanOrEqual(4);
++        expect(branches.length).toBeLessThanOrEqual(5);
+         expect(park.plazas.length).toBeGreaterThanOrEqual(1);
+         expect(park.plazas.length).toBeLessThanOrEqual(2);
++        for (const path of park.paths) {
++          expect(path.width).toBeGreaterThanOrEqual(3);
++          expect(path.width).toBeLessThanOrEqual(5);
++        }
+       }
+       checkTreesInsideParks(layout);
+       // 两城都有水面驳岸；神农湖必须在内
+@@ -282,5 +326,97 @@ describe('parkLayout：两城真实资产', () => {
+       });
+       expect(repeat.signature).toBe(layout.signature);
+     });
++
++    it(`${city}：水岸步道不压路 / 不压建筑、芦苇在水里、平台探出水面`, () => {
++      const layout = buildParkLayout(assets.parks, {
++        cityId: city,
++        roads: assets.roads,
++        water: assets.water,
++        buildings: assets.buildings,
++        halfExtent: 2000,
++      });
++      expect(layout.waterfronts.length).toBeGreaterThan(0);
++      expect(layout.walkwayMeters).toBeGreaterThan(80);
++      expect(layout.platformCount).toBeGreaterThanOrEqual(1);
++      const waterRings = assets.water.map((area) => flatToPoints(area.ring)).filter((ring) => ring.length >= 3);
++      for (const waterfront of layout.waterfronts) {
++        expect(waterfront.width).toBeCloseTo(2.5, 6);
++        expect(waterfront.enabled.some(Boolean)).toBe(true);
++        for (let index = 0; index < waterfront.inner.length; index += 1) {
++          if (!waterfront.enabled[index]) continue;
++          for (const point of [waterfront.inner[index], waterfront.outer[index]]) {
++            // 步道不压道路
++            for (const road of assets.roads) {
++              for (let i = 0; i + 3 < road.path.length; i += 2) {
++                const distance = distancePointToSegment(
++                  point.east,
++                  point.north,
++                  road.path[i],
++                  road.path[i + 1],
++                  road.path[i + 2],
++                  road.path[i + 3],
++                );
++                expect(distance).toBeGreaterThan(road.width / 2);
++              }
++            }
++            // 步道不伸进建筑
++            for (const building of assets.buildings) {
++              const localX =
++                (point.east - building.east) * Math.cos(-building.rotation) -
++                (point.north - building.north) * Math.sin(-building.rotation);
++              const localY =
++                (point.east - building.east) * Math.sin(-building.rotation) +
++                (point.north - building.north) * Math.cos(-building.rotation);
++              const inside =
++                Math.abs(localX) < building.width / 2 + 0.1 && Math.abs(localY) < building.depth / 2 + 0.1;
++              expect(inside).toBe(false);
++            }
++          }
++        }
++        // 芦苇成组落在水面内
++        for (const reed of waterfront.reeds) {
++          expect(waterRings.some((ring) => pointInPolygon(reed, ring))).toBe(true);
++        }
++        // 平台外缘确实探到水面（外挑边中点落在水里）
++        for (const platform of waterfront.platforms) {
++          const outerMid = {
++            east: (platform.points[1].east + platform.points[2].east) / 2,
++            north: (platform.points[1].north + platform.points[2].north) / 2,
++          };
++          expect(waterRings.some((ring) => pointInPolygon(outerMid, ring))).toBe(true);
++        }
++      }
++      if (city === 'zhuzhou') {
++        const shennong = layout.waterfronts.find((item) => item.name === '神农湖');
++        expect(shennong).toBeTruthy();
++        expect(shennong!.reeds.length).toBeGreaterThanOrEqual(40);
++        expect(shennong!.platforms.length).toBeGreaterThanOrEqual(1);
++        expect(shennong!.platforms.length).toBeLessThanOrEqual(2);
++        expect(layout.connectors.length).toBeGreaterThanOrEqual(1);
++        expect(layout.reedCount).toBeGreaterThanOrEqual(60);
++      } else {
++        expect(layout.connectors.length).toBeGreaterThanOrEqual(1);
++      }
++      // 接驳段终点要落在园路或外部道路上
++      for (const connector of layout.connectors) {
++        expect(connector.kind).toBe('connector');
++        const end = connector.points[connector.points.length - 1];
++        const onParkPath = layout.parks.some((park) =>
++          park.paths.some((path) => distanceToPolyline(end, path.points) < 0.6),
++        );
++        const onRoad = assets.roads.some((road) => {
++          for (let i = 0; i + 3 < road.path.length; i += 2) {
++            if (
++              distancePointToSegment(end.east, end.north, road.path[i], road.path[i + 1], road.path[i + 2], road.path[i + 3]) <
++              0.6
++            ) {
++              return true;
++            }
++          }
++          return false;
++        });
++        expect(onParkPath || onRoad).toBe(true);
++      }
++    });
+   }
+ });
+diff --git a/src/scene/parkLayout.ts b/src/scene/parkLayout.ts
+index 43d99e6..0ec37ee 100644
+--- a/src/scene/parkLayout.ts
++++ b/src/scene/parkLayout.ts
+@@ -68,7 +68,8 @@ export interface ParkPathPlan {
+   points: ParkPoint[];
+   /** 园路外缘总宽（米，3–5） */
+   width: number;
+-  kind: 'loop' | 'branch';
++  /** loop 主环 / branch 支路 / connector 水岸步道接驳段 */
++  kind: 'loop' | 'branch' | 'connector';
+ }
+ 
+ export interface ParkPlazaPlan {
+@@ -117,16 +118,57 @@ export interface WaterRevetmentPlan {
+   /** 向陆地偏移后的外缘 */
+   outer: ParkPoint[];
+   width: number;
++  /** 逐顶点朝陆地的单位法线（步道 / 平台继续外扩用） */
++  normals: ParkPoint[];
++}
++
++/** 水岸芦苇丛（单丛：位置 + 高度 + 朝向 + 尺度） */
++export interface ReedPlan {
++  east: number;
++  north: number;
++  height: number;
++  rotation: number;
++  scale: number;
++}
++
++/** 亲水平台（铺装轮廓，向水面外挑） */
++export interface WaterPlatformPlan {
++  center: ParkPoint;
++  /** 平台铺装多边形（首尾不重复） */
++  points: ParkPoint[];
++}
++
++/** 水岸步道：沿水面多边形的 2.5m 步道环 + 芦苇 + 亲水平台 */
++export interface WaterfrontPlan {
++  name: string | null;
++  type: string | null;
++  /** 步道内缘（贴驳岸外缘） */
++  inner: ParkPoint[];
++  /** 步道外缘 */
++  outer: ParkPoint[];
++  width: number;
++  /** 逐顶点可铺：false 表示被道路 / 建筑 / 沙盘边界占用，跳过该段 */
++  enabled: boolean[];
++  reeds: ReedPlan[];
++  platforms: WaterPlatformPlan[];
+ }
+ 
+ export interface ParkLayout {
+   cityId: string;
+   parks: ParkPlan[];
+   revetments: WaterRevetmentPlan[];
++  waterfronts: WaterfrontPlan[];
++  /** 水岸步道接驳段（步道 ↔ 园路 / 外部道路） */
++  connectors: ParkPathPlan[];
+   treeCount: number;
+   pathCount: number;
+   plazaCount: number;
+   patchCount: number;
++  /** 水岸步道环数 / 总长（米）/ 芦苇丛数 / 亲水平台数 */
++  walkwayCount: number;
++  walkwayMeters: number;
++  reedCount: number;
++  platformCount: number;
+   /** 布局签名：树坐标 + 物种 + 尺寸的 FNV-1a 哈希 */
+   signature: string;
+ }
+@@ -136,7 +178,7 @@ export interface ParkLayoutOptions {
+   buildings?: readonly BuildingObstacle[];
+   roads?: readonly RoadObstacle[];
+   water?: readonly WaterPolygon[];
+-  /** 每园最少 / 最多乔木（默认 40 / 150） */
++  /** 每园最少 / 最多乔木（默认 60 / 230） */
+   minTrees?: number;
+   maxTrees?: number;
+   /** 驳岸外扩宽度（米，默认 4） */
+@@ -154,6 +196,18 @@ const LOOP_MIN_INSET = 8;
+ const LOOP_MAX_INSET = 30;
+ /** 入口支路只连接 50m 内的外部道路；更远的公园退回无接口支路 */
+ const ROAD_INTERFACE_MAX_M = 50;
++/** 园路每平方米配置的乔木数（约 1 棵 / 430㎡），密度较上一轮 +50% */
++const TREE_AREA_PER_TREE = 430;
++/** 水岸步道宽度（米） */
++const WALKWAY_WIDTH = 2.5;
++/** 步道 / 平台与道路、建筑的净距（米） */
++const WALKWAY_CLEARANCE = 1.0;
++/** 低于该面积的水面不做步道环（避免小水塘重复铺装） */
++const WATERFRONT_MIN_AREA = 3000;
++/** 水岸步道接园路的最大距离（米） */
++const WALKWAY_TO_PARK_MAX_M = 150;
++/** 水岸步道接外部道路的最大距离（米） */
++const WALKWAY_TO_ROAD_MAX_M = 40;
+ 
+ /* ----------------------------- 基础几何 ----------------------------- */
+ 
+@@ -477,6 +531,35 @@ function chaikinClosed(points: readonly ParkPoint[], iterations: number): ParkPo
+   return current;
+ }
+ 
++/**
++ * 闭合折线的大窗口平滑（5 抽头二项式核）：7m 重采样后连做几轮，
++ * 直角 / 短折线会被抹成半径 30m 以上的圆弧，且点数不膨胀。
++ */
++export function smoothClosedRing(
++  points: readonly ParkPoint[],
++  passes: number,
++): ParkPoint[] {
++  let current = points.map((point) => ({ ...point }));
++  if (current.length < 5) return current;
++  for (let pass = 0; pass < passes; pass += 1) {
++    const count = current.length;
++    const next: ParkPoint[] = new Array(count);
++    for (let index = 0; index < count; index += 1) {
++      const a = current[(index - 2 + count) % count];
++      const b = current[(index - 1 + count) % count];
++      const c = current[index];
++      const d = current[(index + 1) % count];
++      const e = current[(index + 2) % count];
++      next[index] = {
++        east: (a.east + 2 * b.east + 3 * c.east + 2 * d.east + e.east) / 9,
++        north: (a.north + 2 * b.north + 3 * c.north + 2 * d.north + e.north) / 9,
++      };
++    }
++    current = next;
++  }
++  return current;
++}
++
+ function bboxOf(points: readonly ParkPoint[]): { minEast: number; minNorth: number; maxEast: number; maxNorth: number } {
+   let minEast = Number.POSITIVE_INFINITY;
+   let minNorth = Number.POSITIVE_INFINITY;
+@@ -598,43 +681,75 @@ function entranceClassAt(
+   return { roadClass: best.roadClass, width: best.width };
+ }
+ 
+-function nearestPoint(points: readonly ParkPoint[], target: ParkPoint): ParkPoint {
+-  let best = points[0];
++function normalizeDirection(dx: number, dy: number): ParkPoint {
++  const length = Math.hypot(dx, dy);
++  if (length < 1e-6) return { east: 0, north: 0 };
++  return { east: dx / length, north: dy / length };
++}
++
++function nearestPointIndex(points: readonly ParkPoint[], target: ParkPoint): number {
++  let best = 0;
+   let bestDistance = Number.POSITIVE_INFINITY;
+-  for (const point of points) {
+-    const distance = Math.hypot(point.east - target.east, point.north - target.north);
++  for (let index = 0; index < points.length; index += 1) {
++    const distance = Math.hypot(points[index].east - target.east, points[index].north - target.north);
+     if (distance < bestDistance) {
+       bestDistance = distance;
+-      best = point;
++      best = index;
+     }
+   }
+   return best;
+ }
+ 
+-function sampleCurve(
++/** 折线在第 index 点的单位切线（闭合折线） */
++function tangentAtIndex(points: readonly ParkPoint[], index: number): ParkPoint {
++  const count = points.length;
++  if (count < 2) return { east: 1, north: 0 };
++  const previous = points[(index - 1 + count) % count];
++  const next = points[(index + 1) % count];
++  return normalizeDirection(next.east - previous.east, next.north - previous.north);
++}
++
++/**
++ * 三次 Hermite 曲线：给定两端点与两端切线，天然进出平滑，
++ * 支路从主环切出、再垂直接到外部道路时都不会出现直角折返。
++ */
++function hermiteCurve(
+   start: ParkPoint,
++  startDirection: ParkPoint,
+   end: ParkPoint,
+-  bow: number,
++  endDirection: ParkPoint,
+   spacing: number,
++  tension = 0.42,
+ ): ParkPoint[] {
+-  const dx = end.east - start.east;
+-  const dy = end.north - start.north;
+-  const length = Math.hypot(dx, dy);
+-  if (length < 1e-3) return [start, end];
+-  const nx = -dy / length;
+-  const ny = dx / length;
+-  const control = {
+-    east: (start.east + end.east) / 2 + nx * bow,
+-    north: (start.north + end.north) / 2 + ny * bow,
+-  };
+-  const steps = Math.max(2, Math.ceil(length / spacing));
++  const chord = normalizeDirection(end.east - start.east, end.north - start.north);
++  const length = Math.hypot(end.east - start.east, end.north - start.north);
++  if (length < 1e-3) return [{ ...start }, { ...end }];
++  // 切线统一成「从起点指向终点」的方向，避免出现回头弯
++  const startTangent =
++    startDirection.east * chord.east + startDirection.north * chord.north > 0
++      ? startDirection
++      : { east: -startDirection.east, north: -startDirection.north };
++  const endTangent =
++    endDirection.east * chord.east + endDirection.north * chord.north > 0
++      ? endDirection
++      : { east: -endDirection.east, north: -endDirection.north };
++  const m0 = length * tension;
++  const m1 = length * tension;
++  const steps = Math.max(4, Math.ceil(length / spacing));
+   const points: ParkPoint[] = [];
+   for (let index = 0; index <= steps; index += 1) {
+     const t = index / steps;
+-    const one = 1 - t;
++    const t2 = t * t;
++    const t3 = t2 * t;
++    const h00 = 2 * t3 - 3 * t2 + 1;
++    const h10 = t3 - 2 * t2 + t;
++    const h01 = -2 * t3 + 3 * t2;
++    const h11 = t3 - t2;
+     points.push({
+-      east: one * one * start.east + 2 * one * t * control.east + t * t * end.east,
+-      north: one * one * start.north + 2 * one * t * control.north + t * t * end.north,
++      east:
++        h00 * start.east + h10 * m0 * startTangent.east + h01 * end.east + h11 * m1 * endTangent.east,
++      north:
++        h00 * start.north + h10 * m0 * startTangent.north + h01 * end.north + h11 * m1 * endTangent.north,
+     });
+   }
+   return points;
+@@ -646,7 +761,9 @@ function buildEntrance(
+   segments: readonly RoadSegment[],
+   rng: () => number,
+ ): { entrance: ParkEntrancePlan; branch: ParkPathPlan; plaza: ParkPlazaPlan | null } {
+-  const loopPoint = nearestPoint(loop, hit.boundary);
++  const loopIndex = nearestPointIndex(loop, hit.boundary);
++  const loopPoint = loop[loopIndex];
++  const loopTangent = tangentAtIndex(loop, loopIndex);
+   const directionLength = Math.hypot(loopPoint.east - hit.boundary.east, loopPoint.north - hit.boundary.north);
+   const inward =
+     directionLength > 1e-3
+@@ -654,16 +771,19 @@ function buildEntrance(
+           east: (loopPoint.east - hit.boundary.east) / directionLength,
+           north: (loopPoint.north - hit.boundary.north) / directionLength,
+         }
+-      : { east: 0, north: 0 };
+-  const bow = (rng() * 2 - 1) * Math.min(10, directionLength * 0.22);
+-  const curve = sampleCurve(loopPoint, hit.boundary, bow, 7);
++      : { east: loopTangent.east, north: loopTangent.north };
+   // 支路穿过公园边界后接到外部道路中心线，接口对得上
+   const roadExtension =
+     Math.hypot(hit.road.east - hit.boundary.east, hit.road.north - hit.boundary.north) > 0.5;
++  // 抵达端切线：有外部道路时沿「边界 → 道路」方向平滑出园，否则沿内法线
++  const endDirection = roadExtension
++    ? normalizeDirection(hit.road.east - hit.boundary.east, hit.road.north - hit.boundary.north)
++    : { east: -inward.east, north: -inward.north };
++  const curve = hermiteCurve(loopPoint, loopTangent, hit.boundary, endDirection, 7);
+   const points = roadExtension ? [...curve, hit.road] : curve;
+   const width = 4.0 + rng() * 1.0;
+   const info = entranceClassAt(hit.road, segments);
+-
++  // 广场放在入口内侧，半径与支路宽度匹配
+   const radius = 7.5 + rng() * 3.5;
+   const plazaCenter = {
+     east: hit.boundary.east + inward.east * (radius + 2.5),
+@@ -904,6 +1024,7 @@ function buildRevetment(
+   const counterClockwise = signedArea(ring) > 0;
+   const inner: ParkPoint[] = [];
+   const outer: ParkPoint[] = [];
++  const normals: ParkPoint[] = [];
+   for (let index = 0; index < ring.length; index += 1) {
+     const previous = ring[(index - 1 + ring.length) % ring.length];
+     const current = ring[index];
+@@ -928,6 +1049,7 @@ function buildRevetment(
+     ny /= normalLength;
+     inner.push(current);
+     outer.push({ east: current.east + nx * width, north: current.north + ny * width });
++    normals.push({ east: nx, north: ny });
+   }
+   if (inner.length < 3) return null;
+   return {
+@@ -936,17 +1058,401 @@ function buildRevetment(
+     inner,
+     outer,
+     width,
++    normals,
+   };
+ }
+ 
++/* ----------------------------- 水岸步道 ----------------------------- */
++
++interface WaterfrontContext {
++  roads: readonly RoadSegment[];
++  buildings: readonly BuildingObstacle[];
++  waterRings: readonly ParkPoint[][];
++  halfExtent: number;
++}
++
++function isRoadClear(point: ParkPoint, roads: readonly RoadSegment[], clearance: number): boolean {
++  for (const road of roads) {
++    if (
++      distancePointToSegment(point.east, point.north, road.a.east, road.a.north, road.b.east, road.b.north) <
++      road.width / 2 + clearance
++    ) {
++      return false;
++    }
++  }
++  return true;
++}
++
++/** 步道 / 平台 / 芦苇的通用避让：道路、建筑、沙盘边界、其他水面 */
++function isWaterfrontPointClear(
++  point: ParkPoint,
++  context: WaterfrontContext,
++  options: { allowWater?: boolean; buildingMargin?: number; skipRoads?: boolean } = {},
++): boolean {
++  if (
++    Math.abs(point.east) > context.halfExtent - 6 ||
++    Math.abs(point.north) > context.halfExtent - 6
++  ) {
++    return false;
++  }
++  if (!options.skipRoads && !isRoadClear(point, context.roads, WALKWAY_CLEARANCE)) return false;
++  if (distanceToBuildings(point, context.buildings) < (options.buildingMargin ?? WALKWAY_CLEARANCE)) {
++    return false;
++  }
++  if (!options.allowWater) {
++    for (const ring of context.waterRings) {
++      if (pointInPolygon(point, ring)) return false;
++    }
++  }
++  return true;
++}
++
++function buildWaterfront(
++  water: WaterPolygon,
++  revetment: WaterRevetmentPlan,
++  context: WaterfrontContext,
++  rng: () => number,
++): WaterfrontPlan | null {
++  const ring = flatToPoints(water.ring);
++  if (ring.length < 3 || ringArea(ring) < WATERFRONT_MIN_AREA) return null;
++  const inner = revetment.outer;
++  const normals = revetment.normals.map((normal) => normalizeDirection(normal.east, normal.north));
++  if (inner.length !== normals.length || inner.length < 3) return null;
++
++  const outer = inner.map((point, index) => ({
++    east: point.east + normals[index].east * WALKWAY_WIDTH,
++    north: point.north + normals[index].north * WALKWAY_WIDTH,
++  }));
++
++  // 逐顶点判定可铺：道路 / 建筑 / 边界 / 水面遮挡处跳过，形成自然断口
++  const enabled = outer.map((point, index) => {
++    const mid = {
++      east: point.east - normals[index].east * (WALKWAY_WIDTH / 2),
++      north: point.north - normals[index].north * (WALKWAY_WIDTH / 2),
++    };
++    if (!isWaterfrontPointClear(point, context)) return false;
++    if (!isWaterfrontPointClear(mid, context)) return false;
++    // 岸线急折处内外缘会翻转，避免步道自交
++    const previous = normals[(index - 1 + normals.length) % normals.length];
++    const next = normals[(index + 1) % normals.length];
++    if (previous.east * next.east + previous.north * next.north < 0.2) return false;
++    return true;
++  });
++
++  if (!enabled.some(Boolean)) return null;
++  const platforms: WaterPlatformPlan[] = [];
++  const runs: { start: number; length: number }[] = [];
++  const count = enabled.length;
++  const anyDisabled = enabled.some((value) => !value);
++  let index = 0;
++  while (index < count) {
++    if (!enabled[index]) {
++      index += 1;
++      continue;
++    }
++    if (anyDisabled && enabled[(index - 1 + count) % count]) {
++      index += 1;
++      continue;
++    }
++    let length = 0;
++    while (length < count && enabled[(index + length) % count]) length += 1;
++    runs.push({ start: index, length });
++    index += length;
++  }
++  runs.sort((left, right) => right.length - left.length || left.start - right.start);
++
++  for (const run of runs) {
++    if (platforms.length >= 2) break;
++    if (run.length < 2) continue;
++    const centerIndex = (run.start + Math.floor(run.length / 2)) % count;
++    const shore = inner[centerIndex];
++    if (
++      platforms.some(
++        (platform) => Math.hypot(platform.center.east - shore.east, platform.center.north - shore.north) < 70,
++      )
++    ) {
++      continue;
++    }
++    const normal = normals[centerIndex];
++    const tangent = tangentAtIndex(inner, centerIndex);
++    const landEdge = {
++      east: shore.east + normal.east * WALKWAY_WIDTH,
++      north: shore.north + normal.north * WALKWAY_WIDTH,
++    };
++    const waterEdge = {
++      east: shore.east - normal.east * 5.8,
++      north: shore.north - normal.north * 5.8,
++    };
++    const halfLength = 4.4;
++    const points = [
++      { east: landEdge.east + tangent.east * halfLength, north: landEdge.north + tangent.north * halfLength },
++      { east: waterEdge.east + tangent.east * halfLength, north: waterEdge.north + tangent.north * halfLength },
++      { east: waterEdge.east - tangent.east * halfLength, north: waterEdge.north - tangent.north * halfLength },
++      { east: landEdge.east - tangent.east * halfLength, north: landEdge.north - tangent.north * halfLength },
++    ];
++    if (!points.every((point) => isWaterfrontPointClear(point, context, { allowWater: true }))) continue;
++    // 平台必须真的探出水面，否则退化成岸边铺装
++    const overWater = {
++      east: waterEdge.east,
++      north: waterEdge.north,
++    };
++    if (!pointInAnyPolygon(overWater, context.waterRings)) continue;
++    platforms.push({
++      center: { east: shore.east, north: shore.north },
++      points,
++    });
++  }
++
++  // 芦苇：沿可铺岸段成组分布，落在浅水区（水面内、离岸 0.6–5m）
++  const reeds: ReedPlan[] = [];
++  const shoreSamples: { point: ParkPoint; normal: ParkPoint; index: number }[] = [];
++  for (let i = 0; i < count; i += 1) {
++    if (!enabled[i] || !enabled[(i + 1) % count]) continue;
++    const nextIndex = (i + 1) % count;
++    const a = inner[i];
++    const b = inner[nextIndex];
++    const segmentLength = Math.hypot(b.east - a.east, b.north - a.north);
++    const steps = Math.max(1, Math.round(segmentLength / 6));
++    for (let step = 0; step < steps; step += 1) {
++      const t = step / steps;
++      shoreSamples.push({
++        point: { east: a.east + (b.east - a.east) * t, north: a.north + (b.north - a.north) * t },
++        normal: {
++          east: normals[i].east + (normals[nextIndex].east - normals[i].east) * t,
++          north: normals[i].north + (normals[nextIndex].north - normals[i].north) * t,
++        },
++        index: i,
++      });
++    }
++  }
++  if (shoreSamples.length > 0) {
++    // 每约 90m 岸线一组芦苇；大水面最多 14 组，平台旁再补一组
++    const enabledLength = inner.reduce((total, point, index) => {
++      const nextIndex = (index + 1) % count;
++      if (!enabled[index] || !enabled[nextIndex]) return total;
++      const next = inner[nextIndex];
++      return total + Math.hypot(next.east - point.east, next.north - point.north);
++    }, 0);
++    const clusterCount = Math.max(1, Math.min(14, Math.round(enabledLength / 90)));
++    const bases: { point: ParkPoint; normal: ParkPoint }[] = [];
++    for (let cluster = 0; cluster < clusterCount; cluster += 1) {
++      bases.push(shoreSamples[Math.floor(rng() * shoreSamples.length)]);
++    }
++    // 亲水平台两侧一定有芦苇，近景才成组
++    for (const platform of platforms) {
++      const shoreIndex = nearestPointIndex(inner, platform.center);
++      bases.push({ point: inner[shoreIndex], normal: normals[shoreIndex] });
++    }
++    for (const base of bases) {
++      const normal = normalizeDirection(base.normal.east, base.normal.north);
++      const tangent = normalizeDirection(normal.north, -normal.east);
++      const clumps = 10 + Math.floor(rng() * 8);
++      for (let clump = 0; clump < clumps; clump += 1) {
++        const along = (rng() * 2 - 1) * 7;
++        // 从步道内缘（离岸 revetmentWidth）继续向水面推进 0.8–4m
++        const outward = revetment.width + 0.8 + Math.pow(rng(), 0.8) * 3.2;
++        const candidate = {
++          east: base.point.east - normal.east * outward + tangent.east * along,
++          north: base.point.north - normal.north * outward + tangent.north * along,
++        };
++        if (!pointInPolygon(candidate, ring)) continue;
++        if (distanceToRing(candidate, ring) < 0.5) continue;
++        if (!isWaterfrontPointClear(candidate, context, { allowWater: true, buildingMargin: 1.5 })) continue;
++        reeds.push({
++          east: candidate.east,
++          north: candidate.north,
++          height: 1.3 + rng() * 1.2,
++          rotation: rng() * Math.PI,
++          scale: 1.0 + rng() * 0.7,
++        });
++      }
++    }
++  }
++
++  return {
++    name: water.name ?? null,
++    type: water.type ?? null,
++    inner,
++    outer,
++    width: WALKWAY_WIDTH,
++    enabled,
++    reeds,
++    platforms,
++  };
++}
++
++/** 步道接驳：优先接园路，其次接 40m 内的外部道路 */
++function buildWaterfrontConnectors(
++  waterfronts: readonly WaterfrontPlan[],
++  parkPaths: readonly { points: readonly ParkPoint[] }[],
++  context: WaterfrontContext,
++  rng: () => number,
++): ParkPathPlan[] {
++  const connectors: ParkPathPlan[] = [];
++  for (const waterfront of waterfronts) {
++    const candidates = waterfront.inner
++      .map((point, index) => ({ point, index }))
++      .filter((entry) => waterfront.enabled[entry.index]);
++    if (candidates.length === 0) continue;
++
++    let best: { point: ParkPoint; target: ParkPoint; targetTangent: ParkPoint; distance: number } | null = null;
++    for (const candidate of candidates) {
++      for (const path of parkPaths) {
++        const targetIndex = nearestPointIndex(path.points, candidate.point);
++        const target = path.points[targetIndex];
++        const distance = Math.hypot(target.east - candidate.point.east, target.north - candidate.point.north);
++        if (distance < 6 || distance > WALKWAY_TO_PARK_MAX_M) continue;
++        if (best && distance >= best.distance) continue;
++        best = {
++          point: candidate.point,
++          target,
++          targetTangent: tangentAtIndex(path.points, targetIndex),
++          distance,
++        };
++      }
++    }
++
++    if (!best) {
++      // 没有园路可接：接到最近的外部道路（环湖步道通常自带 footway）
++      for (const candidate of candidates) {
++        for (const road of context.roads) {
++          const pair = closestSegmentPair(
++            candidate.point,
++            candidate.point,
++            road.a,
++            road.b,
++          );
++          const distance = Math.hypot(pair.b.east - candidate.point.east, pair.b.north - candidate.point.north);
++          if (distance < 2 || distance > WALKWAY_TO_ROAD_MAX_M) continue;
++          if (best && distance >= best.distance) continue;
++          best = {
++            point: candidate.point,
++            target: pair.b,
++            targetTangent: normalizeDirection(road.b.east - road.a.east, road.b.north - road.a.north),
++            distance,
++          };
++        }
++      }
++    }
++    if (!best) continue;
++
++    const startIndex = nearestPointIndex(waterfront.inner, best.point);
++    const curve = hermiteCurve(
++      best.point,
++      tangentAtIndex(waterfront.inner, startIndex),
++      best.target,
++      best.targetTangent,
++      6,
++      0.36,
++    );
++    // 长接驳段要求全程避开水面与建筑；短接口（<20m）由两端可铺点决定
++    if (
++      best.distance > 20 &&
++      !curve.every(
++        (point, index) =>
++          index === 0 ||
++          index === curve.length - 1 ||
++          isWaterfrontPointClear(point, context, {
++            allowWater: false,
++            buildingMargin: 0,
++            skipRoads: true,
++          }),
++      )
++    ) {
++      continue;
++    }
++    connectors.push({ points: curve, width: 3.2 + rng() * 0.6, kind: 'connector' });
++  }
++  return connectors;
++}
++
++
++function polylineLength(points: readonly ParkPoint[]): number {
++  let total = 0;
++  for (let index = 0; index + 1 < points.length; index += 1) {
++    total += Math.hypot(points[index + 1].east - points[index].east, points[index + 1].north - points[index].north);
++  }
++  return total;
++}
++
++/**
++ * 支路分叉：从最长支路中段再分出一条岔路，终点落在离所有入口最远的边界点，
++ * 形成自然的路网树状结构（而不是每条支路都从主环垂直长出来）。
++ */
++function buildForkBranch(
++  mainRing: readonly ParkPoint[],
++  loop: readonly ParkPoint[],
++  paths: readonly ParkPathPlan[],
++  entrances: readonly ParkEntrancePlan[],
++  waterRings: readonly ParkPoint[][],
++  buildings: readonly BuildingObstacle[],
++  roads: readonly RoadSegment[],
++  rng: () => number,
++): ParkPathPlan | null {
++  const parents = paths.filter((path) => path.kind === 'branch' && path.points.length >= 6);
++  if (parents.length === 0) return null;
++  let parent = parents[0];
++  let parentLength = 0;
++  for (const candidate of parents) {
++    const length = polylineLength(candidate.points);
++    if (length > parentLength) {
++      parentLength = length;
++      parent = candidate;
++    }
++  }
++  if (parentLength < 70) return null;
++
++  const forkIndex = Math.max(1, Math.min(parent.points.length - 2, Math.round((parent.points.length - 1) * 0.55)));
++  const fork = parent.points[forkIndex];
++  const forkTangent = normalizeDirection(
++    parent.points[forkIndex + 1].east - parent.points[forkIndex - 1].east,
++    parent.points[forkIndex + 1].north - parent.points[forkIndex - 1].north,
++  );
++
++  let boundary: ParkPoint | null = null;
++  let best = 0;
++  for (const candidate of mainRing) {
++    const gap = entrances.reduce(
++      (min, entrance) =>
++        Math.min(
++          min,
++          Math.hypot(entrance.boundary.east - candidate.east, entrance.boundary.north - candidate.north),
++        ),
++      Number.POSITIVE_INFINITY,
++    );
++    if (gap < 50) continue;
++    const distance = Math.hypot(candidate.east - fork.east, candidate.north - fork.north);
++    if (distance > best) {
++      best = distance;
++      boundary = candidate;
++    }
++  }
++  if (!boundary || best < 40) return null;
++
++  const loopPoint = loop[nearestPointIndex(loop, boundary)];
++  const endDirection = normalizeDirection(boundary.east - loopPoint.east, boundary.north - loopPoint.north);
++  const curve = hermiteCurve(fork, forkTangent, boundary, endDirection, 7, 0.4);
++  const valid = curve.every((point, index) => {
++    // 终点落在公园边界上，pointInPolygon 不可靠：改用「离边界 < 0.5m」判定
++    const onBoundary = index === curve.length - 1 && distanceToRing(point, mainRing) < 0.5;
++    if (!onBoundary && !pointInPolygon(point, mainRing)) return false;
++    if (waterRings.some((ring) => pointInPolygon(point, ring))) return false;
++    if (buildings.length > 0 && distanceToBuildings(point, buildings) < TREE_BUILDING_MARGIN) return false;
++    if (!isRoadClear(point, roads, 1.0)) return false;
++    return true;
++  });
++  if (!valid) return null;
++  return { points: curve, width: 3.1 + rng() * 1.2, kind: 'branch' };
++}
++
+ /* ----------------------------- 主流程 ----------------------------- */
+ 
+ export function buildParkLayout(
+   inputs: readonly ParkInput[],
+   options: ParkLayoutOptions,
+ ): ParkLayout {
+-  const minTrees = options.minTrees ?? 40;
+-  const maxTrees = options.maxTrees ?? 150;
++  const minTrees = options.minTrees ?? 60;
++  const maxTrees = options.maxTrees ?? 230;
+   const revetmentWidth = options.revetmentWidth ?? 4;
+   const halfExtent = options.halfExtent ?? 2000;
+   const buildings = options.buildings ?? [];
+@@ -990,11 +1496,13 @@ export function buildParkLayout(
+     const minDimension = Math.min(mainBox.maxEast - mainBox.minEast, mainBox.maxNorth - mainBox.minNorth);
+     const loopInset = Math.min(LOOP_MAX_INSET, Math.max(LOOP_MIN_INSET, minDimension * 0.15));
+     let loop = offsetRingInward(mainRing, loopInset);
+-    loop = chaikinClosed(resampleClosed(loop, 20), 1);
++    // 7m 重采样 + 4 轮大窗口平滑：直角折返被抹成连续圆弧
++    loop = smoothClosedRing(resampleClosed(loop, 7), 4);
+     const insideCheck = (point: ParkPoint): boolean =>
+-      pointInPolygon(point, mainRing) && distanceToRing(point, mainRing) > 2;
++      pointInPolygon(point, mainRing) && distanceToRing(point, mainRing) > 1.5;
+     if (loop.length < 3 || !loop.every(insideCheck)) {
+-      loop = offsetRingInward(mainRing, loopInset * 0.75);
++      // 深凹角可能被平滑推进邻面：退回两轮 Chaikin 的保守版本
++      loop = chaikinClosed(resampleClosed(offsetRingInward(mainRing, loopInset * 0.9), 10), 2);
+     }
+     if (loop.length < 3) loop = scaleRing(mainRing, Math.max(6, loopInset * 0.6));
+ 
+@@ -1010,8 +1518,10 @@ export function buildParkLayout(
+       const step = Math.max(1, Math.floor(mainRing.length / fallbackCount));
+       for (let index = 0; index < fallbackCount; index += 1) {
+         const boundary = mainRing[(index * step) % mainRing.length];
+-        const nearest = nearestPoint(loop, boundary);
+-        const curve = sampleCurve(nearest, boundary, (rng() * 2 - 1) * 5, 8);
++        const loopIndex = nearestPointIndex(loop, boundary);
++        const nearest = loop[loopIndex];
++        const outward = normalizeDirection(boundary.east - nearest.east, boundary.north - nearest.north);
++        const curve = hermiteCurve(nearest, tangentAtIndex(loop, loopIndex), boundary, outward, 8);
+         const width = 4.0 + rng() * 1.0;
+         paths.push({ points: curve, width, kind: 'branch' });
+         entrances.push({
+@@ -1023,11 +1533,7 @@ export function buildParkLayout(
+         });
+         if (index < 2) {
+           const radius = 7.5 + rng() * 3.5;
+-          const length = Math.hypot(nearest.east - boundary.east, nearest.north - boundary.north) || 1;
+-          const inward = {
+-            east: (nearest.east - boundary.east) / length,
+-            north: (nearest.north - boundary.north) / length,
+-          };
++          const inward = { east: -outward.east, north: -outward.north };
+           const center = {
+             east: boundary.east + inward.east * (radius + 2.5),
+             north: boundary.north + inward.north * (radius + 2.5),
+@@ -1083,16 +1589,6 @@ export function buildParkLayout(
+     }
+ 
+     paths.unshift({ points: [...loop, loop[0]], width: loopWidth, kind: 'loop' });
+-    pathTotal += paths.length;
+-
+-    const pathLines = paths.map((path) => path.points);
+-    const targetTrees = Math.max(
+-      minTrees,
+-      Math.min(maxTrees, Math.round(rings.reduce((sum, ring) => sum + ringArea(ring), 0) / 650)),
+-    );
+-    const fragmentWeights = fragments.map((fragment) => (ringArea(fragment.ring) >= 700 ? ringArea(fragment.ring) : 0));
+-    const weightTotal = fragmentWeights.reduce((sum, value) => sum + value, 0) || 1;
+-
+     const parkBuildings = buildings.filter((building) => {
+       const parkBox = bboxOf(mainRing);
+       return (
+@@ -1102,6 +1598,30 @@ export function buildParkLayout(
+         building.north < parkBox.maxNorth + 40
+       );
+     });
++    // 一棵支路再分叉，路网从「主环 + 放射支路」长成树状
++    const fork = buildForkBranch(
++      mainRing,
++      loop,
++      paths,
++      entrances,
++      waterRings,
++      parkBuildings,
++      roadsNearRing(mainRing, roadSegments, 40),
++      rng,
++    );
++    if (fork) paths.push(fork);
++    pathTotal += paths.length;
++
++    const pathLines = paths.map((path) => path.points);
++    const targetTrees = Math.max(
++      minTrees,
++      Math.min(
++        maxTrees,
++        Math.round(rings.reduce((sum, ring) => sum + ringArea(ring), 0) / TREE_AREA_PER_TREE),
++      ),
++    );
++    const fragmentWeights = fragments.map((fragment) => (ringArea(fragment.ring) >= 700 ? ringArea(fragment.ring) : 0));
++    const weightTotal = fragmentWeights.reduce((sum, value) => sum + value, 0) || 1;
+ 
+     const trees: ParkTreePlan[] = [];
+     fragments.forEach((fragment, fragmentIndex) => {
+@@ -1132,7 +1652,7 @@ export function buildParkLayout(
+         plazas: fragmentPlazas,
+         buildings: parkBuildings,
+         water: waterRings,
+-        waterReach: revetmentWidth,
++        waterReach: revetmentWidth + WALKWAY_WIDTH,
+         roads: roadsNearRing(fragment.ring, roadSegments),
+       };
+       buildClusterTrees(context, target, createRng(seed ^ (fragmentIndex + 1) * 0x9e3779b9), trees, fragmentIndex);
+@@ -1148,7 +1668,7 @@ export function buildParkLayout(
+         plazas,
+         buildings: parkBuildings,
+         water: waterRings,
+-        waterReach: revetmentWidth,
++        waterReach: revetmentWidth + WALKWAY_WIDTH,
+         roads: roadsNearRing(fragment.ring, roadSegments),
+       };
+       buildClusterTrees(context, minTrees - trees.length, createRng(seed ^ 0x51ed270b), trees, mainFragmentIndex);
+@@ -1198,19 +1718,65 @@ export function buildParkLayout(
+   });
+ 
+   const revetments: WaterRevetmentPlan[] = [];
+-  for (const water of options.water ?? []) {
++  const waterfronts: WaterfrontPlan[] = [];
++  const waterfrontContext: WaterfrontContext = {
++    roads: roadSegments,
++    buildings,
++    waterRings,
++    halfExtent,
++  };
++  (options.water ?? []).forEach((water, index) => {
+     const revetment = buildRevetment(water, revetmentWidth, halfExtent);
+-    if (revetment) revetments.push(revetment);
++    if (!revetment) return;
++    revetments.push(revetment);
++    const waterfront = buildWaterfront(
++      water,
++      revetment,
++      waterfrontContext,
++      createRng(hashString(`water|${options.cityId}|${index}|${water.name ?? ''}`)),
++    );
++    if (waterfront) waterfronts.push(waterfront);
++  });
++
++  const parkPaths = parks.flatMap((park) => park.paths.map((path) => ({ points: path.points })));
++  const connectors = buildWaterfrontConnectors(
++    waterfronts,
++    parkPaths,
++    waterfrontContext,
++    createRng(hashString(`water-connector|${options.cityId}`)),
++  );
++
++  let walkwayMeters = 0;
++  let platformTotal = 0;
++  let reedTotal = 0;
++  for (const waterfront of waterfronts) {
++    for (let index = 0; index < waterfront.inner.length; index += 1) {
++      if (!waterfront.enabled[index] || !waterfront.enabled[(index + 1) % waterfront.inner.length]) continue;
++      const current = waterfront.inner[index];
++      const next = waterfront.inner[(index + 1) % waterfront.inner.length];
++      walkwayMeters += Math.hypot(next.east - current.east, next.north - current.north);
++    }
++    platformTotal += waterfront.platforms.length;
++    reedTotal += waterfront.reeds.length;
+   }
+ 
+   return {
+     cityId: options.cityId,
+     parks,
+     revetments,
++    waterfronts,
++    connectors,
+     treeCount: treeTotal,
+     pathCount: pathTotal,
+     plazaCount: plazaTotal,
+     patchCount: patchTotal,
+-    signature: hashString(signatureParts.join('|')).toString(16),
++    walkwayCount: waterfronts.length,
++    walkwayMeters,
++    reedCount: reedTotal,
++    platformCount: platformTotal,
++    signature: hashString(
++      [...signatureParts, ...waterfronts.map((item) => `${item.name ?? 'water'}:${item.enabled.filter(Boolean).length}`)]
++        .join('|'),
++    ).toString(16),
+   };
+ }
+diff --git a/tests/smoke.spec.ts b/tests/smoke.spec.ts
+index d637498..b79db01 100644
+--- a/tests/smoke.spec.ts
++++ b/tests/smoke.spec.ts
+@@ -2154,14 +2154,18 @@ test('M7 公园景观：草坪分层 / 园路 / 乔木 / 广场 / 驳岸，预
+     const panorama = await page.evaluate(() => window.__PERF_API__!.getReport());
+     // 全景整体隐藏乔木：不提交任何树木实例，公园地面细节仍保留
+     expect(panorama.parks.visible).toBe(false);
+-    expect(panorama.parks.trees).toBeGreaterThanOrEqual(400);
+-    expect(panorama.parks.trees).toBeLessThanOrEqual(1500);
++    expect(panorama.parks.trees).toBeGreaterThanOrEqual(650);
++    expect(panorama.parks.trees).toBeLessThanOrEqual(2300);
+     expect(panorama.parks.treeDrawCalls).toBe(3);
+     expect(panorama.parks.treeSpecies).toBe(3);
+     expect(panorama.parks.paths).toBeGreaterThanOrEqual(20);
+     expect(panorama.parks.plazas).toBeGreaterThanOrEqual(10);
+     expect(panorama.parks.revetments).toBeGreaterThan(0);
+-    expect(panorama.parks.triangles).toBeLessThanOrEqual(80_000);
++    expect(panorama.parks.walkwayMeters).toBeGreaterThan(80);
++    expect(panorama.parks.platforms).toBeGreaterThanOrEqual(1);
++    expect(panorama.parks.reeds).toBeGreaterThan(0);
++    expect(panorama.parks.connectors).toBeGreaterThanOrEqual(1);
++    expect(panorama.parks.triangles).toBeLessThanOrEqual(110_000);
+     signatures[city] = panorama.parks.signature;
+ 
+     await page.evaluate(() => window.__PERF_API__!.setDisplayDistance(500));
+@@ -2172,8 +2176,9 @@ test('M7 公园景观：草坪分层 / 园路 / 乔木 / 广场 / 驳岸，预
+     // 近景只比全景多 3 个树木 InstancedMesh 的 draw call
+     expect(close.drawCalls - panorama.drawCalls).toBeLessThanOrEqual(3);
+     expect(close.triangles).toBeLessThanOrEqual(500_000);
+-    expect(close.parks.triangles).toBeLessThanOrEqual(80_000);
++    expect(close.parks.triangles).toBeLessThanOrEqual(110_000);
+     expect(close.parks.flatTriangles + close.parks.treeTriangles).toBe(close.parks.triangles);
++    expect(close.parks.walkways).toBeGreaterThanOrEqual(1);
+     await page.screenshot({ path: resolve(OUT_DIR, `m7-display-500m-${city}.png`) });
+     displayStats[city] = {
+       panorama: panorama.drawCalls,
