@@ -90,6 +90,7 @@ import { buildRoadRibbonGeometry } from './roadRibbon';
 import { roadWidthForClass } from './roadWidth';
 import { selectRoadNameLabels } from './roadNames';
 import {
+  applyShrubInstances,
   applyTreeInstances,
   buildParkDetail,
   type ParkDetailStats,
@@ -237,10 +238,14 @@ const EMPTY_PARK_STATS: ParkDetailStats = {
   fragments: 0,
   trees: 0,
   treeSpecies: 0,
+  speciesCounts: [0, 0, 0, 0, 0],
   treeDrawCalls: 0,
+  shrubDrawCalls: 0,
+  shrubs: 0,
   flatDrawCalls: 0,
   flatTriangles: 0,
   treeTriangles: 0,
+  shrubTriangles: 0,
   triangles: 0,
   paths: 0,
   plazas: 0,
@@ -882,12 +887,24 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
       if (bucket.length === 0) return;
       const mesh = new THREE.InstancedMesh(detail.treeGeometries[index], parkTreeMaterial, bucket.length);
       mesh.instanceMatrix.setUsage(THREE.StaticDrawUsage);
-      // 树木不投影：阴影 pass 也会占用 draw call，预算只留给 3 个实例化批次
+      // 树与灌木都不投影：阴影 pass 也会占用 draw call，预算只留给 5 个实例化批次
       mesh.castShadow = false;
       mesh.receiveShadow = true;
       applyTreeInstances(mesh, bucket);
       group.add(mesh);
     });
+    if (detail.shrubInstances.length > 0) {
+      const shrubs = new THREE.InstancedMesh(
+        detail.shrubGeometry,
+        parkTreeMaterial,
+        detail.shrubInstances.length,
+      );
+      shrubs.instanceMatrix.setUsage(THREE.StaticDrawUsage);
+      shrubs.castShadow = false;
+      shrubs.receiveShadow = true;
+      applyShrubInstances(shrubs, detail.shrubInstances);
+      group.add(shrubs);
+    }
     if (group.children.length > 0) {
       parkTreeGroup = group;
       scene.add(group);

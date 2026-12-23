@@ -2156,8 +2156,12 @@ test('M7 公园景观：草坪分层 / 园路 / 乔木 / 广场 / 驳岸，预�
     expect(panorama.parks.visible).toBe(false);
     expect(panorama.parks.trees).toBeGreaterThanOrEqual(650);
     expect(panorama.parks.trees).toBeLessThanOrEqual(2300);
-    expect(panorama.parks.treeDrawCalls).toBe(3);
-    expect(panorama.parks.treeSpecies).toBe(3);
+    expect(panorama.parks.treeDrawCalls).toBe(4);
+    expect(panorama.parks.shrubDrawCalls).toBe(1);
+    expect(panorama.parks.treeSpecies).toBe(5);
+    expect(panorama.parks.speciesCounts).toHaveLength(5);
+    expect(panorama.parks.speciesCounts.every((count) => count > 0)).toBe(true);
+    expect(panorama.parks.shrubs).toBeGreaterThan(100);
     expect(panorama.parks.paths).toBeGreaterThanOrEqual(20);
     expect(panorama.parks.plazas).toBeGreaterThanOrEqual(10);
     expect(panorama.parks.revetments).toBeGreaterThan(0);
@@ -2165,7 +2169,7 @@ test('M7 公园景观：草坪分层 / 园路 / 乔木 / 广场 / 驳岸，预�
     expect(panorama.parks.platforms).toBeGreaterThanOrEqual(1);
     expect(panorama.parks.reeds).toBeGreaterThan(0);
     expect(panorama.parks.connectors).toBeGreaterThanOrEqual(1);
-    expect(panorama.parks.triangles).toBeLessThanOrEqual(110_000);
+    expect(panorama.parks.triangles).toBeLessThanOrEqual(130_000);
     signatures[city] = panorama.parks.signature;
 
     await page.evaluate(() => window.__PERF_API__!.setDisplayDistance(500));
@@ -2173,11 +2177,13 @@ test('M7 公园景观：草坪分层 / 园路 / 乔木 / 广场 / 驳岸，预�
     const close = await page.evaluate(() => window.__PERF_API__!.getReport());
     expect(close.parks.visible).toBe(true);
     expect(close.display.detail).toBeGreaterThan(0.99);
-    // 近景只比全景多 3 个树木 InstancedMesh 的 draw call
-    expect(close.drawCalls - panorama.drawCalls).toBeLessThanOrEqual(3);
+    // 全景隐藏 → 500m 出现 4 个乔木 + 1 个灌木批次，共 +5 个 draw call（相对上一轮 +2）
+    expect(close.drawCalls - panorama.drawCalls).toBeLessThanOrEqual(5);
     expect(close.triangles).toBeLessThanOrEqual(500_000);
-    expect(close.parks.triangles).toBeLessThanOrEqual(110_000);
-    expect(close.parks.flatTriangles + close.parks.treeTriangles).toBe(close.parks.triangles);
+    expect(close.parks.triangles).toBeLessThanOrEqual(130_000);
+    expect(close.parks.flatTriangles + close.parks.treeTriangles + close.parks.shrubTriangles).toBe(
+      close.parks.triangles,
+    );
     expect(close.parks.walkways).toBeGreaterThanOrEqual(1);
     await page.screenshot({ path: resolve(OUT_DIR, `m7-display-500m-${city}.png`) });
     displayStats[city] = {
@@ -2197,8 +2203,11 @@ test('M7 公园景观：草坪分层 / 园路 / 乔木 / 广场 / 驳岸，预�
       revetments: close.parks.revetments,
     });
   }
-  expect(displayStats.zhuzhou.close - displayStats.zhuzhou.panorama).toBeLessThanOrEqual(3);
-  expect(displayStats.changsha.close - displayStats.changsha.panorama).toBeLessThanOrEqual(3);
+  expect(displayStats.zhuzhou.close - displayStats.zhuzhou.panorama).toBeLessThanOrEqual(5);
+  expect(displayStats.changsha.close - displayStats.changsha.panorama).toBeLessThanOrEqual(5);
+  // 相对上一轮（24 / 23）最多 +2
+  expect(displayStats.zhuzhou.close).toBeLessThanOrEqual(26);
+  expect(displayStats.changsha.close).toBeLessThanOrEqual(25);
 
   // 代表性公园 500m 前后对比：株洲 P01 / P02，长沙 P07 / P04
   const parkShots = {
