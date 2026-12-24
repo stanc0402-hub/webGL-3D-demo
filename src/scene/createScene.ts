@@ -786,6 +786,7 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
   let parkLayout: ParkLayout | null = null;
   let parkLayoutDirty = true;
   let parkTreeGroup: THREE.Group | null = null;
+  let parkShrubMesh: THREE.InstancedMesh | null = null;
   let parkTreesVisible = false;
   let parkRebuildQueued = false;
   let parkStats: ParkDetailStats = { ...EMPTY_PARK_STATS };
@@ -835,6 +836,7 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
     }
     parkTreeGroup.clear();
     parkTreeGroup = null;
+    parkShrubMesh = null;
   }
 
   /** 公园布局所需的障碍物：建筑、道路、水面都来自当前城市资产 */
@@ -904,6 +906,7 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
       shrubs.receiveShadow = true;
       applyShrubInstances(shrubs, detail.shrubInstances);
       group.add(shrubs);
+      parkShrubMesh = shrubs;
     }
     if (group.children.length > 0) {
       parkTreeGroup = group;
@@ -919,8 +922,13 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
   function updateParkTreeVisibility(force = false): void {
     if (!parkTreeGroup) return;
     const distance = camera.position.distanceTo(controls.target);
-    const limit = displayActive ? 5200 : 3000;
+    // low 档把绿植收起得更早（1000m），保证低配总三角形预算；中 / 高与展示模式维持原阈值
+    const tier = currentProfile?.tier ?? 'high';
+    const limit = displayActive ? 5200 : tier === 'low' ? 1000 : 3000;
     const wanted = parkTreesVisible ? distance <= limit * 1.12 : distance <= limit;
+    // low 档先收起灌木层（单批次），乔木仍保留；切档只改一次 mesh.visible
+    const shrubsWanted = wanted && tier !== 'low';
+    if (parkShrubMesh && parkShrubMesh.visible !== shrubsWanted) parkShrubMesh.visible = shrubsWanted;
     if (!force && wanted === parkTreesVisible) return;
     parkTreesVisible = wanted;
     parkTreeGroup.visible = wanted;

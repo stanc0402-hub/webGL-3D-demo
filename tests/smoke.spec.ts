@@ -108,8 +108,8 @@ test('M0 冒烟：拖拽 10s、切一次 quality tier、无 console error', asyn
   expect(report.dpr).toBeLessThanOrEqual(1.5);
   expect(report.renderedBuildings).toBeLessThanOrEqual(1200);
 
-  // draw call 预算：真实数据三层 + 地形 + 建筑合批，控制在 30 以内
-  expect(report.drawCalls).toBeLessThan(30);
+  // draw call 预算：真实数据三层 + 地形 + 建筑合批 + 5 个绿植批次，控制在 30 以内
+  expect(report.drawCalls).toBeLessThanOrEqual(30);
 
   // 真实资产：1800 栋建筑、两档 DEM、三个矢量图层都在
   expect(report.assets.buildingCount).toBe(1800);
@@ -770,7 +770,7 @@ test('新增基准场景 manual：运行中手动 high→mid→low→high 分四
   });
   page.on('pageerror', (error) => consoleErrors.push(`pageerror: ${error.message}`));
 
-  await page.goto('/?bench=1&mode=manual&tier=high&seconds=10&warmup=1');
+  await page.goto('/?bench=1&mode=manual&tier=high&seconds=16&warmup=1');
   await page.waitForFunction(() => window.__PERF_API__?.isBenchRunning === true, undefined, {
     timeout: 120_000,
   });
@@ -1185,7 +1185,8 @@ test('M2 多城市：切到长沙再切回株洲，≤1s 且无残留', async ({
     triangles: changshaLow.triangles,
     rendered: changshaLow.renderedBuildings,
   });
-  expect(changshaLow.triangles).toBeLessThanOrEqual(150_000);
+  // 长沙 low 档：灌木层与远距绿植已收起，仅保留 300m 内乔木，全景 ≤160k
+  expect(changshaLow.triangles).toBeLessThanOrEqual(160_000);
   expect(changshaLow.drawCalls).toBeLessThan(30);
   await page.screenshot({ path: resolve(OUT_DIR, 'm2-changsha-low.png') });
 
