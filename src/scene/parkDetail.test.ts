@@ -54,7 +54,7 @@ function loadCity(city: string) {
 
 describe('parkDetail：两城公园几何', () => {
   for (const city of ['zhuzhou', 'changsha'] as const) {
-    it(`${city}：≤110k 三角形、3 个树木 draw call、公园地面复用一个 draw call`, () => {
+    it(`${city}：≤130k 三角形、4 个乔木 + 1 个灌木 draw call、公园地面复用一个 draw call`, () => {
       const assets = loadCity(city);
       const layout = buildParkLayout(assets.parks, {
         cityId: city,
@@ -67,19 +67,30 @@ describe('parkDetail：两城公园几何', () => {
       const treeRange = city === 'zhuzhou' ? [1900, 2200] : [650, 800];
       expect(detail.stats.trees).toBeGreaterThanOrEqual(treeRange[0]);
       expect(detail.stats.trees).toBeLessThanOrEqual(treeRange[1]);
-      expect(detail.stats.treeSpecies).toBe(3);
-      expect(detail.stats.treeDrawCalls).toBe(3);
+      expect(detail.stats.treeSpecies).toBe(5);
+      expect(detail.stats.speciesCounts).toHaveLength(5);
+      expect(detail.stats.speciesCounts.every((count) => count > 0)).toBe(true);
+      expect(detail.stats.treeDrawCalls).toBe(4);
+      expect(detail.stats.shrubDrawCalls).toBe(1);
+      expect(detail.stats.shrubs).toBeGreaterThan(100);
       expect(detail.stats.flatDrawCalls).toBe(0);
-      expect(detail.stats.triangles).toBeLessThanOrEqual(110_000);
+      expect(detail.stats.triangles).toBeLessThanOrEqual(130_000);
       expect(detail.stats.triangles).toBeGreaterThan(20_000);
       expect(detail.stats.walkways).toBeGreaterThan(0);
       expect(detail.stats.walkwayMeters).toBeGreaterThan(80);
       expect(detail.stats.platforms).toBeGreaterThanOrEqual(1);
       expect(detail.stats.reeds).toBeGreaterThan(0);
       expect(detail.stats.connectors).toBeGreaterThanOrEqual(1);
-      expect(detail.treeBuckets.reduce((sum, bucket) => sum + bucket.length, 0)).toBe(detail.stats.trees);
+      expect(detail.treeBuckets.reduce((sum, bucket) => sum + bucket.length, 0) + detail.stats.speciesCounts[4]).toBe(
+        detail.stats.trees,
+      );
+      expect(detail.shrubInstances.length).toBe(detail.stats.shrubs);
       expect(detail.stats.flatTriangles).toBeGreaterThan(0);
       expect(detail.stats.treeTriangles).toBeGreaterThan(0);
+      expect(detail.stats.shrubTriangles).toBeGreaterThan(0);
+      expect(detail.stats.flatTriangles + detail.stats.treeTriangles + detail.stats.shrubTriangles).toBe(
+        detail.stats.triangles,
+      );
 
       // 顶点色至少覆盖草坪 / 斑块 / 园路 / 铺装 / 驳岸等多档颜色
       const colors = detail.flatGeometry.getAttribute('color');
@@ -106,6 +117,8 @@ describe('parkDetail：两城公园几何', () => {
       again.flatGeometry.dispose();
       for (const geometry of detail.treeGeometries) geometry.dispose();
       for (const geometry of again.treeGeometries) geometry.dispose();
+      detail.shrubGeometry.dispose();
+      again.shrubGeometry.dispose();
     });
   }
 });

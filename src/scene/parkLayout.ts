@@ -45,23 +45,40 @@ export interface ParkInput {
   rings?: readonly (readonly number[])[];
 }
 
-export type TreeSpecies = 0 | 1 | 2;
+/** 0 阔叶球冠 / 1 塔形针叶 / 2 伞状 / 3 柱形 / 4 矮灌木 */
+export type TreeSpecies = 0 | 1 | 2 | 3 | 4;
 
 export interface ParkTreePlan {
   east: number;
   north: number;
-  /** 0 阔叶 / 1 针叶 / 2 柱状 */
   species: TreeSpecies;
-  /** 高度倍率 0.82–1.22 */
+  /** 高度倍率 0.85–1.25 */
   height: number;
-  /** 冠幅倍率 0.78–1.24 */
+  /** 冠幅倍率 0.85–1.25 */
   crown: number;
   /** 绕 Y 轴朝向（弧度） */
   rotation: number;
-  /** 明度倍率 0.86–1.1 */
+  /** 明度倍率 0.88–1.06 */
   tint: number;
+  /** 色相偏移 −1..1（渲染时换算成红/蓝通道微调） */
+  hue: number;
   /** 所在面下标 */
   fragment: number;
+}
+
+/** 灌木层（沿园路 / 水岸成带，或作为第 5 类「矮灌木」成丛点缀） */
+export interface ParkShrubPlan {
+  east: number;
+  north: number;
+  /** 丛幅倍率 0.8–1.4 */
+  width: number;
+  /** 株高倍率 0.75–1.35 */
+  height: number;
+  rotation: number;
+  tint: number;
+  hue: number;
+  /** band 沿路 / 驳岸成带，form 第 5 类树型的成丛矮灌木 */
+  kind: 'band' | 'form';
 }
 
 export interface ParkPathPlan {
@@ -160,7 +177,13 @@ export interface ParkLayout {
   waterfronts: WaterfrontPlan[];
   /** 水岸步道接驳段（步道 ↔ 园路 / 外部道路） */
   connectors: ParkPathPlan[];
+  /** 灌木层（沿园路 / 水岸成带 + 第 5 类矮灌木） */
+  shrubs: ParkShrubPlan[];
   treeCount: number;
+  /** 灌木层总数（沿路 / 水岸成带 + 第 5 类矮灌木） */
+  shrubCount: number;
+  /** 5 类树型的数量 [阔叶, 针叶, 伞状, 柱形, 矮灌木] */
+  speciesCounts: number[];
   pathCount: number;
   plazaCount: number;
   patchCount: number;
@@ -938,7 +961,7 @@ function buildClusterTrees(
 ): void {
   const box = bboxOf(context.ring);
   // 每簇 8–12 棵；簇心按网格分层，避免随机点全挤在公园一角
-  const clusterCount = Math.max(1, Math.ceil(target / 9));
+  const clusterCount = Math.max(1, Math.ceil(target / 6.8));
   const columns = Math.max(1, Math.ceil(Math.sqrt(clusterCount)));
   const rows = Math.max(1, Math.ceil(clusterCount / columns));
   const cells: { column: number; row: number }[] = [];
@@ -973,11 +996,15 @@ function buildClusterTrees(
     }
     if (!center) continue;
 
-    const wanted = Math.min(remaining, 6 + Math.floor(rng() * 7));
+    // 密度分层：林荫区（密、紧凑）与草坪孤植区（疏、铺开）交替出现
+    const dense = rng() < 0.58;
+    const wanted = Math.min(remaining, dense ? 9 + Math.floor(rng() * 7) : 2 + Math.floor(rng() * 3));
+    const spreadBase = dense ? 1.6 : 5.5;
+    const spreadRange = dense ? 4.8 : 12;
     let added = 0;
-    for (let attempt = 0; attempt < wanted * 16 && added < wanted; attempt += 1) {
+    for (let attempt = 0; attempt < wanted * 18 && added < wanted; attempt += 1) {
       const angle = rng() * Math.PI * 2;
-      const radius = 2.2 + Math.pow(rng(), 0.7) * 9.2;
+      const radius = spreadBase + Math.pow(rng(), 0.7) * spreadRange;
       const candidate = {
         east: center.east + Math.cos(angle) * radius,
         north: center.north + Math.sin(angle) * radius,
@@ -991,21 +1018,182 @@ function buildClusterTrees(
     }
     remaining -= added;
   }
+
+  // 收尾：被道路 / 水面切掉的角落用稀疏补植兜底，保证每园下限
+  let guard = 0;
+  while (remaining > 0 && guard < remaining * 60) {
+    guard += 1;
+    const candidate = {
+      east: box.minEast + rng() * (box.maxEast - box.minEast),
+      north: box.minNorth + rng() * (box.maxNorth - box.minNorth),
+    };
+    if (!isTreePositionValid(candidate, context)) continue;
+    if (placed.some((tree) => Math.hypot(tree.east - candidate.east, tree.north - candidate.north) < TREE_MIN_DISTANCE)) {
+      continue;
+    }
+    placed.push(makeTree(candidate, rng, fragmentIndex));
+    remaining -= 1;
+  }
 }
 
 function makeTree(point: ParkPoint, rng: () => number, fragmentIndex: number): ParkTreePlan {
   const roll = rng();
-  const species: TreeSpecies = roll < 0.5 ? 0 : roll < 0.8 ? 1 : 2;
+  // 阔叶 32% / 针叶 22% / 伞状 18% / 柱形 15% / 矮灌木 13%
+  const species: TreeSpecies = roll < 0.32 ? 0 : roll < 0.54 ? 1 : roll < 0.72 ? 2 : roll < 0.87 ? 3 : 4;
   return {
     east: point.east,
     north: point.north,
     species,
-    height: 0.88 + rng() * 0.4,
-    crown: 0.82 + rng() * 0.42,
+    height: 0.85 + rng() * 0.4,
+    crown: 0.85 + rng() * 0.4,
     rotation: rng() * Math.PI * 2,
-    tint: 0.86 + rng() * 0.24,
+    tint: 0.88 + rng() * 0.18,
+    hue: rng() * 2 - 1,
     fragment: fragmentIndex,
   };
+}
+
+/* ----------------------------- 灌木层 ----------------------------- */
+
+const SHRUB_BAND_SPACING = 4.8;
+const SHRUB_BOUNDARY_INSET = 4.5;
+
+interface ShrubContext {
+  ring: readonly ParkPoint[] | null;
+  paths: readonly { points: readonly ParkPoint[]; width: number }[];
+  plazas: readonly ParkPlazaPlan[];
+  buildings: readonly BuildingObstacle[];
+  water: readonly ParkPoint[][];
+  waterReach: number;
+  roads: readonly RoadSegment[];
+}
+
+function isShrubPositionValid(point: ParkPoint, context: ShrubContext): boolean {
+  if (context.ring) {
+    if (!pointInPolygon(point, context.ring)) return false;
+    if (distanceToRing(point, context.ring) < SHRUB_BOUNDARY_INSET) return false;
+  }
+  for (const path of context.paths) {
+    if (distanceToPolyline(point, path.points) < path.width / 2 + 0.45) return false;
+  }
+  for (const plaza of context.plazas) {
+    if (Math.hypot(point.east - plaza.center.east, point.north - plaza.center.north) < plaza.radius + 1.2) {
+      return false;
+    }
+  }
+  if (context.buildings.length > 0 && distanceToBuildings(point, context.buildings) < 1.8) return false;
+  for (const water of context.water) {
+    if (pointInPolygon(point, water)) return false;
+    if (distanceToRing(point, water) < context.waterReach + 0.4) return false;
+  }
+  for (const road of context.roads) {
+    if (
+      distancePointToSegment(point.east, point.north, road.a.east, road.a.north, road.b.east, road.b.north) <
+      road.width / 2 + 0.8
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function makeShrub(
+  point: ParkPoint,
+  rng: () => number,
+  kind: ParkShrubPlan['kind'],
+): ParkShrubPlan {
+  return {
+    east: point.east,
+    north: point.north,
+    width: 0.8 + rng() * 0.6,
+    height: 0.75 + rng() * 0.6,
+    rotation: rng() * Math.PI * 2,
+    tint: 0.9 + rng() * 0.16,
+    hue: rng() * 2 - 1,
+    kind,
+  };
+}
+
+/** 沿园路两侧成带布置灌木，间距 2.6–4.2m、两侧不同步，避免完全对称 */
+function buildPathShrubs(
+  context: ShrubContext,
+  shrubs: ParkShrubPlan[],
+  rng: () => number,
+): void {
+  for (const path of context.paths) {
+    const points = path.points;
+    for (let index = 0; index + 1 < points.length; index += 1) {
+      const a = points[index];
+      const b = points[index + 1];
+      const length = Math.hypot(b.east - a.east, b.north - a.north);
+      if (length < 1e-6) continue;
+      const tangent = { east: (b.east - a.east) / length, north: (b.north - a.north) / length };
+      const normal = { east: tangent.north, north: -tangent.east };
+      let travelled = 0;
+      while (travelled < length) {
+        travelled += SHRUB_BAND_SPACING * (0.76 + rng() * 0.5);
+        if (travelled >= length) break;
+        const t = travelled / length;
+        const base = { east: a.east + (b.east - a.east) * t, north: a.north + (b.north - a.north) * t };
+        for (const side of [1, -1]) {
+          // 两侧不同步：一侧密、一侧稀，留出草坪视野
+          if (rng() < (side > 0 ? 0.42 : 0.62)) continue;
+          const offset = path.width / 2 + 0.75 + rng() * 1.35;
+          const candidate = {
+            east: base.east + normal.east * side * offset,
+            north: base.north + normal.north * side * offset,
+          };
+          if (!isShrubPositionValid(candidate, context)) continue;
+          shrubs.push(makeShrub(candidate, rng, 'band'));
+        }
+      }
+    }
+  }
+}
+
+/** 沿水岸步道靠陆一侧成带布置灌木；不进水、不压步道 */
+function buildWaterfrontShrubs(
+  waterfront: WaterfrontPlan,
+  context: Omit<ShrubContext, 'ring' | 'plazas' | 'paths'>,
+  shrubs: ParkShrubPlan[],
+  rng: () => number,
+): void {
+  const ring = waterfront.inner;
+  if (ring.length < 3) return;
+  let cx = 0;
+  let cy = 0;
+  for (const point of ring) {
+    cx += point.east;
+    cy += point.north;
+  }
+  cx /= ring.length;
+  cy /= ring.length;
+  for (let index = 0; index < ring.length; index += 1) {
+    const next = (index + 1) % ring.length;
+    if (!waterfront.enabled[index] || !waterfront.enabled[next]) continue;
+    const a = ring[index];
+    const b = ring[next];
+    const length = Math.hypot(b.east - a.east, b.north - a.north);
+    if (length < 1e-6) continue;
+    const tangent = { east: (b.east - a.east) / length, north: (b.north - a.north) / length };
+    let normal = { east: tangent.north, north: -tangent.east };
+    const mid = { east: (a.east + b.east) / 2, north: (a.north + b.north) / 2 };
+    // 法线朝向远离水体中心的一侧（陆侧）
+    if (normal.east * (mid.east - cx) + normal.north * (mid.north - cy) < 0) {
+      normal = { east: -normal.east, north: -normal.north };
+    }
+    let travelled = SHRUB_BAND_SPACING * 0.5;
+    while (travelled < length) {
+      const t = travelled / length;
+      const base = { east: a.east + (b.east - a.east) * t, north: a.north + (b.north - a.north) * t };
+      const offset = WALKWAY_WIDTH * 1.5 + 0.55 + rng() * 1.5;
+      const candidate = { east: base.east + normal.east * offset, north: base.north + normal.north * offset };
+      if (rng() > 0.45 && isShrubPositionValid(candidate, { ...context, ring: null, plazas: [], paths: [] })) {
+        shrubs.push(makeShrub(candidate, rng, 'band'));
+      }
+      travelled += SHRUB_BAND_SPACING * (0.78 + rng() * 0.5);
+    }
+  }
 }
 
 /* ----------------------------- 驳岸 ----------------------------- */
@@ -1462,6 +1650,7 @@ export function buildParkLayout(
     .filter((ring) => ring.length >= 3);
 
   const parks: ParkPlan[] = [];
+  const shrubs: ParkShrubPlan[] = [];
   let treeTotal = 0;
   let pathTotal = 0;
   let plazaTotal = 0;
@@ -1698,6 +1887,21 @@ export function buildParkLayout(
     });
     plazaTotal += plazas.length;
 
+    // 灌木带：只贴主环路与支路两侧，草坪中间留空
+    buildPathShrubs(
+      {
+        ring: mainRing,
+        paths: paths.map((path) => ({ points: path.points, width: path.width })),
+        plazas,
+        buildings: parkBuildings,
+        water: waterRings,
+        waterReach: revetmentWidth + WALKWAY_WIDTH,
+        roads: roadsNearRing(mainRing, roadSegments),
+      },
+      shrubs,
+      createRng(seed ^ 0x3c6ef372),
+    );
+
     for (const tree of trees) {
       signatureParts.push(
         `${tree.east.toFixed(2)},${tree.north.toFixed(2)},${tree.species},${tree.height.toFixed(3)},${tree.crown.toFixed(3)},${tree.tint.toFixed(3)}`,
@@ -1739,6 +1943,20 @@ export function buildParkLayout(
   });
 
   const parkPaths = parks.flatMap((park) => park.paths.map((path) => ({ points: path.points })));
+  // 灌木带：水岸步道靠陆一侧
+  waterfronts.forEach((waterfront, index) => {
+    buildWaterfrontShrubs(
+      waterfront,
+      {
+        buildings,
+        water: waterRings,
+        waterReach: revetmentWidth + WALKWAY_WIDTH,
+        roads: roadSegments,
+      },
+      shrubs,
+      createRng(hashString(`water-shrub|${options.cityId}|${index}`)),
+    );
+  });
   const connectors = buildWaterfrontConnectors(
     waterfronts,
     parkPaths,
@@ -1760,13 +1978,23 @@ export function buildParkLayout(
     reedTotal += waterfront.reeds.length;
   }
 
+  const speciesCounts = [0, 0, 0, 0, 0];
+  for (const park of parks) {
+    for (const tree of park.trees) speciesCounts[tree.species] += 1;
+  }
+  // 第 5 类矮灌木既是树型也是灌木层实例，计入灌木总数
+  const shrubCount = shrubs.reduce((sum, shrub) => sum + (shrub.kind === 'band' ? 1 : 0), 0) + speciesCounts[4];
+
   return {
     cityId: options.cityId,
     parks,
     revetments,
     waterfronts,
     connectors,
+    shrubs,
     treeCount: treeTotal,
+    shrubCount,
+    speciesCounts,
     pathCount: pathTotal,
     plazaCount: plazaTotal,
     patchCount: patchTotal,

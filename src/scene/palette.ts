@@ -117,7 +117,8 @@ export const PARK_DETAIL = {
     reed: 0xa9b06a,
     reedDark: 0x7d8a4c,
     trunk: 0x6b563f,
-    leaves: [0x668f42, 0x557f3b, 0x7da253] as const,
+    leaves: [0x668f42, 0x557f3b, 0x7da253, 0x6f9a4a] as const,
+    shrub: 0x5c8a3e,
   },
   display: {
     lawnEdge: 0x87b054,
@@ -137,7 +138,8 @@ export const PARK_DETAIL = {
     reed: 0xc2c97a,
     reedDark: 0x93a05a,
     trunk: 0x7a6044,
-    leaves: [0x79a94e, 0x629345, 0x8fb965] as const,
+    leaves: [0x79a94e, 0x629345, 0x8fb965, 0x86ad57] as const,
+    shrub: 0x6b9a45,
   },
 } as const;
 

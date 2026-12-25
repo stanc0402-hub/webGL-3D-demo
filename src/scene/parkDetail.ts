@@ -4,10 +4,11 @@
  * 一次构建三样东西：
  * 1. 合并地面几何：草坪底色 / 主草坪 / 深浅斑块 / 园路 / 入口铺装 / 驳岸，
  *    全部写进同一个 BufferGeometry 的顶点色 → 复用原有公园网格的 1 个 draw call；
- * 2. 3 种低模树的 InstancedMesh 模板与逐棵实例数据 → 固定 3 个 draw call；
- * 3. 统计（三角形 / 乔木 / 园路 / 广场 / 驳岸），供 HUD、测试与报告读取。
+ * 2. 5 类树型的低模模板：4 个乔木 InstancedMesh + 1 个灌木 InstancedMesh
+ *    （第 5 类「矮灌木」并入灌木批次）→ 固定 5 个 draw call，比上一轮 +2；
+ * 3. 统计（三角形 / 乔木 / 灌木 / 园路 / 广场 / 驳岸），供 HUD、测试与报告读取。
  *
- * 树木只做「整组可见性」开关（距离阈值），不会每帧遍历实例。
+ * 树木与灌木同属一个组，只做「整组可见性」开关（距离阈值），不会每帧遍历实例。
  */
 
 import * as THREE from 'three';
@@ -27,14 +28,22 @@ export interface ParkDetailStats {
   parks: number;
   fragments: number;
   trees: number;
+  /** 树型种类（5：阔叶 / 针叶 / 伞状 / 柱形 / 矮灌木） */
   treeSpecies: number;
-  /** 新增的树木 draw call（3 个 InstancedMesh） */
+  /** 5 类树型各自数量，顺序同上 */
+  speciesCounts: number[];
+  /** 乔木 draw call（4 个 InstancedMesh） */
   treeDrawCalls: number;
+  /** 灌木层 draw call（1 个 InstancedMesh） */
+  shrubDrawCalls: number;
+  /** 灌木实例数（沿路 / 水岸成带 + 矮灌木） */
+  shrubs: number;
   /** 公园地面仍是原有的 1 个合并网格，新增 draw call 为 0 */
   flatDrawCalls: number;
   flatTriangles: number;
   treeTriangles: number;
-  /** 本城公园细化新增三角形合计 */
+  shrubTriangles: number;
+  /** 本城公园细化新增三角形合计（地面 + 树 + 灌木） */
   triangles: number;
   paths: number;
   plazas: number;
@@ -60,13 +69,29 @@ export interface ParkTreeInstance {
   crown: number;
   rotation: number;
   tint: number;
+  hue: number;
+}
+
+/** 灌木实例（矮灌木与沿路 / 水岸灌木带共用） */
+export interface ParkShrubInstance {
+  east: number;
+  north: number;
+  baseY: number;
+  width: number;
+  height: number;
+  rotation: number;
+  tint: number;
+  hue: number;
 }
 
 export interface ParkDetailBuild {
   flatGeometry: THREE.BufferGeometry;
-  /** 3 个树种模板（顺序与 buckets 一致） */
+  /** 4 个乔木模板（阔叶 / 针叶 / 伞状 / 柱形，顺序与 buckets 一致） */
   treeGeometries: THREE.BufferGeometry[];
   treeBuckets: ParkTreeInstance[][];
+  /** 灌木模板与实例（第 5 类矮灌木也走这里） */
+  shrubGeometry: THREE.BufferGeometry;
+  shrubInstances: ParkShrubInstance[];
   stats: ParkDetailStats;
 }
 
@@ -543,43 +568,119 @@ function coloredPart(source: THREE.BufferGeometry, hex: number): THREE.BufferGeo
   return geometry;
 }
 
-function buildTreeTemplates(display: boolean): THREE.BufferGeometry[] {
+/** 低模树冠单元：八面体 8 个三角形，按非等比缩放拼出不同轮廓 */
+function lobe(
+  radius: number,
+  scaleX: number,
+  scaleY: number,
+  scaleZ: number,
+  color: number,
+  x: number,
+  y: number,
+  z = 0,
+): THREE.BufferGeometry {
+  const geometry = coloredPart(new THREE.OctahedronGeometry(radius, 0), color);
+  geometry.scale(scaleX, scaleY, scaleZ);
+  geometry.translate(x, y, z);
+  return geometry;
+}
+
+/** 分枝：三棱柱，斜插进树冠，近景能看出分枝感 */
+function branch(
+  height: number,
+  tilt: number,
+  yaw: number,
+  color: number,
+  y: number,
+): THREE.BufferGeometry {
+  const geometry = coloredPart(new THREE.CylinderGeometry(0.09, 0.16, height, 3, 1, true), color);
+  geometry.translate(0, height / 2, 0);
+  geometry.rotateZ(tilt);
+  geometry.rotateY(yaw);
+  geometry.translate(0, y, 0);
+  return geometry;
+}
+
+interface TreeTemplates {
+  trees: THREE.BufferGeometry[];
+  shrub: THREE.BufferGeometry;
+}
+
+function buildTreeTemplates(display: boolean): TreeTemplates {
   const palette = display ? PARK_DETAIL.display : PARK_DETAIL.standard;
   const templates: THREE.BufferGeometry[] = [];
 
-  // 0 阔叶：粗一点的树干 + 低面数球冠
+  // 0 阔叶球冠：树干 + 2 根分枝 + 3 层错落树冠（近景可见分层）
   {
-    const trunk = coloredPart(new THREE.CylinderGeometry(0.2, 0.34, 3.6, 5, 1, true), palette.trunk);
-    trunk.translate(0, 1.8, 0);
-    const crown = coloredPart(new THREE.IcosahedronGeometry(3.1, 0), palette.leaves[0]);
-    crown.scale(1.08, 0.88, 1.08);
-    crown.translate(0, 5.7, 0);
-    templates.push(mergeOrThrow([trunk, crown]));
+    const trunk = coloredPart(new THREE.CylinderGeometry(0.18, 0.34, 3.2, 5, 1, true), palette.trunk);
+    trunk.translate(0, 1.6, 0);
+    templates.push(
+      mergeOrThrow([
+        trunk,
+        branch(1.8, 0.62, 0.4, palette.trunk, 2.5),
+        branch(1.6, -0.7, 2.4, palette.trunk, 2.2),
+        lobe(1, 1.85, 1.45, 1.85, palette.leaves[0], 0, 5.5),
+        lobe(1, 1.3, 1.05, 1.3, palette.leaves[0], -1.5, 4.45, 0.3),
+        lobe(1, 1.15, 0.95, 1.15, palette.leaves[0], 1.45, 4.75, -0.35),
+      ]),
+    );
   }
 
-  // 1 针叶：细树干 + 长圆锥
+  // 1 塔形针叶：三层递减圆锥叠成塔
   {
-    const trunk = coloredPart(new THREE.CylinderGeometry(0.17, 0.3, 2.6, 5, 1, true), palette.trunk);
-    trunk.translate(0, 1.3, 0);
-    const crown = coloredPart(new THREE.ConeGeometry(2.65, 8.4, 7, 1, true), palette.leaves[1]);
-    crown.translate(0, 5.9, 0);
-    templates.push(mergeOrThrow([trunk, crown]));
+    const trunk = coloredPart(new THREE.CylinderGeometry(0.14, 0.28, 2.5, 5, 1, true), palette.trunk);
+    trunk.translate(0, 1.25, 0);
+    const tiers: THREE.BufferGeometry[] = [];
+    const specs = [
+      { radius: 2.45, height: 3.8, y: 1.9 },
+      { radius: 1.7, height: 3.2, y: 4.2 },
+    ];
+    for (const spec of specs) {
+      const tier = coloredPart(new THREE.ConeGeometry(spec.radius, spec.height, 6, 1, true), palette.leaves[1]);
+      tier.translate(0, spec.y + spec.height / 2, 0);
+      tiers.push(tier);
+    }
+    templates.push(mergeOrThrow([trunk, ...tiers]));
   }
 
-  // 2 柱状：短树干 + 窄高圆锥（街道 / 入口常用）
+  // 2 伞状：高干 + 平展双层伞冠
   {
-    const trunk = coloredPart(new THREE.CylinderGeometry(0.15, 0.25, 2.2, 5, 1, true), palette.trunk);
-    trunk.translate(0, 1.1, 0);
-    const crown = coloredPart(new THREE.ConeGeometry(1.7, 9.2, 6, 1, true), palette.leaves[2]);
-    crown.translate(0, 6.3, 0);
-    templates.push(mergeOrThrow([trunk, crown]));
+    const trunk = coloredPart(new THREE.CylinderGeometry(0.16, 0.3, 3.8, 5, 1, true), palette.trunk);
+    trunk.translate(0, 1.9, 0);
+    templates.push(
+      mergeOrThrow([
+        trunk,
+        branch(2.0, 0.85, 0.9, palette.trunk, 3.1),
+        lobe(1, 2.9, 0.5, 2.9, palette.leaves[2], 0, 5.15),
+        lobe(1, 1.75, 0.42, 1.75, palette.leaves[2], 0, 5.65),
+      ]),
+    );
   }
 
-  for (const template of templates) {
+  // 3 柱形：短干 + 细高两层冠（街道 / 入口）
+  {
+    const trunk = coloredPart(new THREE.CylinderGeometry(0.13, 0.22, 2.0, 5, 1, true), palette.trunk);
+    trunk.translate(0, 1.0, 0);
+    templates.push(
+      mergeOrThrow([
+        trunk,
+        lobe(1, 1.05, 2.6, 1.05, palette.leaves[3], 0, 4.2),
+        lobe(1, 0.8, 1.5, 0.8, palette.leaves[3], 0, 6.0),
+      ]),
+    );
+  }
+
+  // 5 类里的「矮灌木」与沿路灌木带共用低矮双丘模板（16 个三角形，轮廓不是扁平薄片）
+  const shrub = mergeOrThrow([
+    lobe(1, 0.95, 0.82, 0.85, palette.shrub, 0, 0.66),
+    lobe(1, 0.68, 0.6, 0.66, palette.shrub, 0.58, 0.38, -0.3),
+  ]);
+
+  for (const template of [...templates, shrub]) {
     template.computeVertexNormals();
     template.computeBoundingSphere();
   }
-  return templates;
+  return { trees: templates, shrub };
 }
 
 function mergeOrThrow(geometries: THREE.BufferGeometry[]): THREE.BufferGeometry {
@@ -600,8 +701,10 @@ function geometryTriangles(geometry: THREE.BufferGeometry): number {
 export function buildParkDetail(input: ParkDetailBuildInput): ParkDetailBuild {
   const { layout, display, heightAt } = input;
   const flat = buildFlatGeometry(layout, display, heightAt);
-  const treeGeometries = buildTreeTemplates(display);
-  const treeBuckets: ParkTreeInstance[][] = [[], [], []];
+  const templates = buildTreeTemplates(display);
+  const treeGeometries = templates.trees;
+  const treeBuckets: ParkTreeInstance[][] = [[], [], [], []];
+  const shrubInstances: ParkShrubInstance[] = [];
   const seen = new Set<string>();
 
   for (const park of layout.parks) {
@@ -609,38 +712,82 @@ export function buildParkDetail(input: ParkDetailBuildInput): ParkDetailBuild {
       const key = `${tree.east.toFixed(2)}|${tree.north.toFixed(2)}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      const bucket = treeBuckets[tree.species];
-      bucket.push({
+      const baseY = heightAt(tree.east, tree.north) + 0.35;
+      if (tree.species === 4) {
+        // 第 5 类矮灌木：与灌木带共用批次，尺寸略大于路缘灌木
+        shrubInstances.push({
+          east: tree.east,
+          north: tree.north,
+          baseY,
+          width: tree.crown * 1.25,
+          height: tree.height * 1.15,
+          rotation: tree.rotation,
+          tint: tree.tint,
+          hue: tree.hue,
+        });
+        continue;
+      }
+      treeBuckets[tree.species].push({
         east: tree.east,
         north: tree.north,
-        baseY: heightAt(tree.east, tree.north) + 0.35,
+        baseY,
         height: tree.height,
         crown: tree.crown,
         rotation: tree.rotation,
         tint: tree.tint,
+        hue: tree.hue,
       });
     }
+  }
+
+  // 沿园路 / 水岸的灌木带（几何与矮灌木共用）
+  const shrubSeen = new Set<string>();
+  for (const shrub of layout.shrubs) {
+    const key = `${shrub.east.toFixed(2)}|${shrub.north.toFixed(2)}`;
+    if (shrubSeen.has(key)) continue;
+    shrubSeen.add(key);
+    shrubInstances.push({
+      east: shrub.east,
+      north: shrub.north,
+      baseY: heightAt(shrub.east, shrub.north) + 0.32,
+      width: shrub.width,
+      height: shrub.height,
+      rotation: shrub.rotation,
+      tint: shrub.tint,
+      hue: shrub.hue,
+    });
   }
 
   const treeTriangles = treeBuckets.reduce(
     (sum, bucket, index) => sum + bucket.length * geometryTriangles(treeGeometries[index]),
     0,
   );
+  const shrubTriangles = shrubInstances.length * geometryTriangles(templates.shrub);
+  const speciesCounts = [
+    ...treeBuckets.map((bucket) => bucket.length),
+    layout.speciesCounts[4] ?? 0,
+  ];
 
   return {
     flatGeometry: flat.geometry,
     treeGeometries,
     treeBuckets,
+    shrubGeometry: templates.shrub,
+    shrubInstances,
     stats: {
       parks: layout.parks.length,
       fragments: layout.parks.reduce((sum, park) => sum + park.fragments.length, 0),
-      trees: treeBuckets.reduce((sum, bucket) => sum + bucket.length, 0),
-      treeSpecies: treeGeometries.length,
+      trees: treeBuckets.reduce((sum, bucket) => sum + bucket.length, 0) + (layout.speciesCounts[4] ?? 0),
+      treeSpecies: 5,
+      speciesCounts,
       treeDrawCalls: treeGeometries.length,
+      shrubDrawCalls: 1,
+      shrubs: shrubInstances.length,
       flatDrawCalls: 0,
       flatTriangles: flat.triangles,
       treeTriangles,
-      triangles: flat.triangles + treeTriangles,
+      shrubTriangles,
+      triangles: flat.triangles + treeTriangles + shrubTriangles,
       paths: layout.pathCount,
       plazas: layout.plazaCount,
       patches: layout.patchCount,
@@ -669,7 +816,30 @@ export function applyTreeInstances(
     dummy.scale.set(tree.crown, tree.height, tree.crown);
     dummy.updateMatrix();
     mesh.setMatrixAt(index, dummy.matrix);
-    color.setRGB(tree.tint, tree.tint, tree.tint);
+    // 明度 tint + 轻微色相偏移（红/蓝通道反向微调，避免整片同色）
+    color.setRGB(tree.tint * (1 + tree.hue * 0.05), tree.tint, tree.tint * (1 - tree.hue * 0.05));
+    mesh.setColorAt(index, color);
+  });
+  mesh.count = instances.length;
+  mesh.instanceMatrix.needsUpdate = true;
+  if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+  mesh.computeBoundingSphere();
+}
+
+/** 灌木实例：宽 / 高分开缩放，颜色同样带轻微色相偏移 */
+export function applyShrubInstances(
+  mesh: THREE.InstancedMesh,
+  instances: readonly ParkShrubInstance[],
+): void {
+  const dummy = new THREE.Object3D();
+  const color = new THREE.Color();
+  instances.forEach((shrub, index) => {
+    dummy.position.set(shrub.east, shrub.baseY, -shrub.north);
+    dummy.rotation.set(0, shrub.rotation, 0);
+    dummy.scale.set(shrub.width, shrub.height, shrub.width);
+    dummy.updateMatrix();
+    mesh.setMatrixAt(index, dummy.matrix);
+    color.setRGB(shrub.tint * (1 + shrub.hue * 0.05), shrub.tint, shrub.tint * (1 - shrub.hue * 0.05));
     mesh.setColorAt(index, color);
   });
   mesh.count = instances.length;

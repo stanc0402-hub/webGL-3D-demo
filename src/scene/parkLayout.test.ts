@@ -196,7 +196,45 @@ describe('parkLayout：合成公园', () => {
     }
 
     const species = new Set(park.trees.map((tree) => tree.species));
-    expect(species.size).toBe(3);
+    expect(species.size).toBe(5);
+  });
+
+  it('灌木沿园路与水岸成带，且不压园路 / 不入水', () => {
+    const layout = buildParkLayout(parks, { cityId: 'test', roads, water, buildings });
+    expect(layout.shrubs.length).toBeGreaterThan(0);
+    const bands = layout.shrubs.filter((shrub) => shrub.kind === 'band');
+    expect(bands.length).toBeGreaterThan(0);
+    const pathLines = layout.parks.flatMap((park) => park.paths);
+    for (const shrub of bands) {
+      for (const path of pathLines) {
+        expect(distanceToPolyline(shrub, path.points)).toBeGreaterThanOrEqual(path.width / 2 + 0.4);
+      }
+    }
+    for (const shrub of layout.shrubs) {
+      for (const area of water) {
+        expect(pointInPolygon(shrub, flatToPoints(area.ring))).toBe(false);
+      }
+    }
+    // 第 5 类矮灌木计入灌木层总数
+    expect(layout.speciesCounts[4]).toBeGreaterThan(0);
+    expect(layout.shrubCount).toBe(bands.length + layout.speciesCounts[4]);
+  });
+
+  it('尺寸与色相有浮动，避免整齐划一', () => {
+    const layout = buildParkLayout(parks, { cityId: 'test', roads, water, buildings });
+    const trees = layout.parks.flatMap((park) => park.trees);
+    expect(trees.length).toBeGreaterThan(0);
+    const heights = new Set(trees.map((tree) => tree.height.toFixed(3)));
+    expect(heights.size).toBeGreaterThan(trees.length * 0.5);
+    for (const tree of trees) {
+      expect(tree.height).toBeGreaterThanOrEqual(0.85);
+      expect(tree.height).toBeLessThanOrEqual(1.25);
+      expect(tree.crown).toBeGreaterThanOrEqual(0.85);
+      expect(tree.crown).toBeLessThanOrEqual(1.25);
+      expect(tree.tint).toBeGreaterThanOrEqual(0.88);
+      expect(tree.tint).toBeLessThanOrEqual(1.06);
+      expect(Math.abs(tree.hue)).toBeLessThanOrEqual(1);
+    }
   });
 
   it('固定种子：重复构建输出一致', () => {
