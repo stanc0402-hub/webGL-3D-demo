@@ -1,6 +1,7 @@
 import { BUILDING_FLAGS, type BuildingRecord, type FootprintRecord } from '../assets/schema';
 import { assignBuildingMaterials, buildingTint, styleIndexFor } from './buildingStyles';
 import { BUILDING_STYLES, FACADE_TYPES, ROOF_TYPES } from './palette';
+import type { ParapetSpec } from './roofDetail';
 
 /**
  * OSM 真实 footprint → 合并立面几何 + 地形贴合（纯函数，便于单测）。
@@ -12,6 +13,13 @@ import { BUILDING_STYLES, FACADE_TYPES, ROOF_TYPES } from './palette';
 
 /** Copernicus GLO-30 是 DSM：建成区屋顶/树冠会把地面抬高，按 3m 经验值折回 */
 export const DSM_URBAN_OFFSET_M = 3;
+
+/**
+ * 女儿墙顶点的 `aFacadeType` 标记。
+ * shader 里 `aFacadeType > 2.5` 视为女儿墙：不画窗格、不用屋顶色替换顶点色，
+ * 仍保留光照 / 阴影 / 顶点色，因此可以和普通墙体共用同一材质与 draw call。
+ */
+export const PARAPET_FACADE_TYPE = 3;
 
 /** 裙边：max(2m, 3×局部高差)，封顶 12m */
 export const SKIRT_MIN_M = 2;
@@ -32,6 +40,185 @@ export function signedArea2(points: readonly Point2[]): number {
     area += a.x * b.z - b.x * a.z;
   }
   return area;
+}
+
+/** 多边形面积（平方米，取绝对值） */
+export function ringArea(points: readonly Point2[]): number {
+  return Math.abs(signedArea2(points)) / 2;
+}
+
+/** 点是否在环内（射线法，与绕向无关；边界点结果不保证） */
+export function pointInRing(point: Point2, ring: readonly Point2[]): boolean {
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i, i += 1) {
+    const a = ring[i];
+    const b = ring[j];
+    if ((a.z > point.z) !== (b.z > point.z)) {
+      const x = ((b.x - a.x) * (point.z - a.z)) / (b.z - a.z) + a.x;
+      if (point.x < x) inside = !inside;
+    }
+  }
+  return inside;
+}
+
+/**
+ * 俯视顺时针环（signedArea2 < 0）向内偏移 distance 米。
+ *
+ * 逐边求内法线，再与相邻偏移边求交得到斜接点。以下情况返回 null：
+ * 偏移后面积没有变小、绕向翻转、斜接尖刺过长或顶点跑到原环外（凹多边形自交）。
+ * 调用方可以退回 `insetRingOrScale`。
+ */
+export function insetRing(points: readonly Point2[], distance: number): Point2[] | null {
+  if (points.length < 3) return null;
+  if (!(distance > 0)) return points.slice();
+  if (signedArea2(points) >= 0) return null;
+
+  const count = points.length;
+  const normals: Point2[] = [];
+  for (let i = 0; i < count; i += 1) {
+    const a = points[i];
+    const b = points[(i + 1) % count];
+    const dx = b.x - a.x;
+    const dz = b.z - a.z;
+    const length = Math.hypot(dx, dz);
+    if (length < 1e-9) return null;
+    // 顺时针环的内侧 = (dz, -dx)
+    normals.push({ x: dz / length, z: -dx / length });
+  }
+
+  const result: Point2[] = [];
+  for (let i = 0; i < count; i += 1) {
+    const prev = (i + count - 1) % count;
+    const p = points[i];
+    const n1 = normals[prev];
+    const n2 = normals[i];
+    const d1 = { x: points[i].x - points[prev].x, z: points[i].z - points[prev].z };
+    const d2 = { x: points[(i + 1) % count].x - points[i].x, z: points[(i + 1) % count].z - points[i].z };
+    const denom = d1.x * d2.z - d1.z * d2.x;
+    let x: number;
+    let z: number;
+    if (Math.abs(denom) < 1e-9) {
+      x = p.x + n2.x * distance;
+      z = p.z + n2.z * distance;
+    } else {
+      const ax = p.x + n1.x * distance;
+      const az = p.z + n1.z * distance;
+      const t = ((p.x + n2.x * distance - ax) * d2.z - (p.z + n2.z * distance - az) * d2.x) / denom;
+      x = ax + d1.x * t;
+      z = az + d1.z * t;
+    }
+    if (!Number.isFinite(x) || !Number.isFinite(z)) return null;
+    // 斜接过长说明遇到很尖的凹角，偏移不可靠
+    if (Math.hypot(x - p.x, z - p.z) > distance * 6) return null;
+    const candidate = { x, z };
+    if (!pointInRing(candidate, points)) return null;
+    result.push(candidate);
+  }
+
+  const area = Math.abs(signedArea2(result)) / 2;
+  if (!(area > 0) || area >= ringArea(points)) return null;
+  return result;
+}
+
+/**
+ * 内缩兜底：斜接失败时按质心等比缩放。缩放比例由「平均半径」推算，
+ * 保证外轮廓仍向内收进约 distance 米，形状略有变化但不会自交。
+ */
+export function insetRingOrScale(points: readonly Point2[], distance: number): Point2[] | null {
+  const inset = insetRing(points, distance);
+  if (inset) return inset;
+  if (points.length < 3) return null;
+  let cx = 0;
+  let cz = 0;
+  for (const point of points) {
+    cx += point.x;
+    cz += point.z;
+  }
+  cx /= points.length;
+  cz /= points.length;
+  let meanRadius = 0;
+  for (const point of points) meanRadius += Math.hypot(point.x - cx, point.z - cz);
+  meanRadius /= points.length;
+  if (!(meanRadius > 1e-6)) return null;
+  const scale = Math.max(0.12, 1 - distance / meanRadius);
+  if (scale >= 1) return null;
+  return points.map((point) => ({
+    x: cx + (point.x - cx) * scale,
+    z: cz + (point.z - cz) * scale,
+  }));
+}
+
+/** 女儿墙轮廓简化容差：只删接近共线的凸角，误差小于最小内缩量 */
+export const PARAPET_SIMPLIFY_TOLERANCE_M = 0.25;
+
+/**
+ * 简化屋顶轮廓（只用于女儿墙）：
+ * 反复删除「近似共线且是凸角」的顶点。凹角不删，避免连线跨到屋面外；
+ * 容差 0.25m 小于女儿墙最小内缩 0.35m，远看形状不变，却能省下约 8% 的边。
+ */
+export function simplifyRingConvex(points: readonly Point2[], tolerance: number): Point2[] {
+  if (points.length <= 4 || !(tolerance > 0)) return points.slice();
+  if (signedArea2(points) >= 0) return points.slice();
+  const ring = points.slice();
+  let changed = true;
+  while (changed && ring.length > 4) {
+    changed = false;
+    for (let i = 0; i < ring.length; i += 1) {
+      const a = ring[(i + ring.length - 1) % ring.length];
+      const b = ring[i];
+      const c = ring[(i + 1) % ring.length];
+      // 顺时针环的凸角 cross2 < 0；共线（≈0）也允许删
+      if (cross2(a, b, c) > 1e-9) continue;
+      const dx = c.x - a.x;
+      const dz = c.z - a.z;
+      const length = Math.hypot(dx, dz);
+      const distance =
+        length < 1e-9
+          ? Math.hypot(b.x - a.x, b.z - a.z)
+          : Math.abs((b.x - a.x) * dz - (b.z - a.z) * dx) / length;
+      if (distance < tolerance) {
+        ring.splice(i, 1);
+        changed = true;
+        break;
+      }
+    }
+  }
+  return ring;
+}
+
+/** 点到环各边的最短距离（米），用于校验设备离屋顶边缘的净距 */
+export function distanceToRing(point: Point2, ring: readonly Point2[]): number {
+  let best = Number.POSITIVE_INFINITY;
+  for (let i = 0; i < ring.length; i += 1) {
+    const a = ring[i];
+    const b = ring[(i + 1) % ring.length];
+    const dx = b.x - a.x;
+    const dz = b.z - a.z;
+    const lengthSq = dx * dx + dz * dz;
+    let t = lengthSq > 1e-12 ? ((point.x - a.x) * dx + (point.z - a.z) * dz) / lengthSq : 0;
+    t = Math.max(0, Math.min(1, t));
+    const distance = Math.hypot(point.x - (a.x + dx * t), point.z - (a.z + dz * t));
+    if (distance < best) best = distance;
+  }
+  return best;
+}
+
+/** 最长边的方向角（用于屋顶设备按建筑朝向做小幅旋转） */
+export function dominantRingAngle(points: readonly Point2[]): number {
+  let bestLength = -1;
+  let angle = 0;
+  for (let i = 0; i < points.length; i += 1) {
+    const a = points[i];
+    const b = points[(i + 1) % points.length];
+    const dx = b.x - a.x;
+    const dz = b.z - a.z;
+    const length = dx * dx + dz * dz;
+    if (length > bestLength) {
+      bestLength = length;
+      angle = Math.atan2(dz, dx);
+    }
+  }
+  return angle;
 }
 
 /** 去掉连续重复点与闭合重复点；不足 3 点抛错 */
@@ -230,6 +417,10 @@ export interface OsmFootprintStats {
   slopeReliefM: number;
   /** 全部 OSM 建筑里基座高于最低采样点的最大间隙（应 ≤ 0.2m） */
   maxGapM: number;
+  /** 生成女儿墙的建筑数（含程序化盒体；地下 / 地标占位除外） */
+  parapetBuildings: number;
+  /** 女儿墙三角形数（并入近档合并几何，不新增 draw call） */
+  parapetTriangles: number;
 }
 
 export interface OsmBuildingRange {
@@ -294,16 +485,32 @@ function farWallColor(
   ];
 }
 
+export interface OsmGeometryOptions {
+  /**
+   * 全部非地下建筑下标（按 500m 瓦片排序）。提供时，没有 footprint 的程序化盒体
+   * 也会补一圈女儿墙（仍并入同一个近档合并几何）。
+   */
+  orderedIds?: readonly number[];
+  /** 女儿墙尺寸生成器；不传则不生成（保持旧调用行为） */
+  parapetSpec?: (record: BuildingRecord) => ParapetSpec;
+  /** 不生成女儿墙的建筑（地标占位体块等） */
+  excludeParapetIds?: ReadonlySet<number>;
+}
+
 /**
  * 把 OSM footprint 合并成一个 BufferGeometry 的数据：
  * 屋顶（三角化）+ 墙体（含向下裙边），每个面独立顶点以获得硬边法线。
  * 顶点色 = 逐栋色调 × 「底暗顶亮」，与 InstancedMesh 的观感一致。
+ *
+ * 传入 `options.parapetSpec` 时，每栋再补一圈内缩女儿墙（外立面 + 内倾压顶，
+ * 4 个三角形 / 边），与墙体共用同一个合并几何 → 不新增 draw call。
  */
 export function buildOsmGeometry(
   footprints: readonly FootprintRecord[],
   records: readonly BuildingRecord[],
   heightAt: (x: number, z: number) => number,
   dsmOffset = DSM_URBAN_OFFSET_M,
+  options: OsmGeometryOptions = {},
 ): OsmGeometry {
   const positions: number[] = [];
   const normals: number[] = [];
@@ -322,26 +529,59 @@ export function buildOsmGeometry(
   let slopeReliefM = 0;
   let maxGapM = 0;
   let triangleCount = 0;
+  let parapetBuildings = 0;
+  let parapetTriangles = 0;
 
-  for (const footprint of footprints) {
-    const record = records[footprint.buildingId];
+  const footprintById = new Map(footprints.map((item) => [item.buildingId, item] as const));
+  const units: { id: number; footprint: FootprintRecord | null }[] = options.orderedIds
+    ? options.orderedIds.map((id) => ({ id, footprint: footprintById.get(id) ?? null }))
+    : footprints.map((item) => ({ id: item.buildingId, footprint: item }));
+
+  for (const unit of units) {
+    const record = records[unit.id];
     if (!record) continue;
-    const ring = normalizeRingCw(footprint.vertices);
-    const fit = fitFootprint(
-      footprint.vertices,
-      record.x,
-      record.z,
-      record.height,
-      heightAt,
-      dsmOffset,
-    );
-    maxGapM = Math.max(maxGapM, fit.gapM);
-    if (fit.reliefM > maxReliefM) {
-      maxReliefM = fit.reliefM;
-      slopeBuildingId = footprint.buildingId;
-      slopeEast = record.x;
-      slopeNorth = -record.z;
-      slopeReliefM = fit.reliefM;
+    const footprint = unit.footprint;
+
+    let ring: Point2[];
+    let fit: HeightFit;
+    if (footprint) {
+      ring = normalizeRingCw(footprint.vertices).map((point) => ({
+        x: record.x + point.x,
+        z: record.z + point.z,
+      }));
+      fit = fitFootprint(
+        footprint.vertices,
+        record.x,
+        record.z,
+        record.height,
+        heightAt,
+        dsmOffset,
+      );
+      maxGapM = Math.max(maxGapM, fit.gapM);
+      if (fit.reliefM > maxReliefM) {
+        maxReliefM = fit.reliefM;
+        slopeBuildingId = footprint.buildingId;
+        slopeEast = record.x;
+        slopeNorth = -record.z;
+        slopeReliefM = fit.reliefM;
+      }
+    } else {
+      const cos = Math.cos(record.rotation);
+      const sin = Math.sin(record.rotation);
+      const halfW = record.width / 2;
+      const halfD = record.depth / 2;
+      ring = cwRing(
+        [
+          [-halfW, -halfD],
+          [halfW, -halfD],
+          [halfW, halfD],
+          [-halfW, halfD],
+        ].map(([dx, dz]) => ({
+          x: record.x + dx * cos + dz * sin,
+          z: record.z - dx * sin + dz * cos,
+        })),
+      );
+      fit = fitRectangle(record, heightAt, dsmOffset);
     }
 
     const [tr, tg, tb] = buildingTint(record);
@@ -370,66 +610,161 @@ export function buildOsmGeometry(
       nx: number,
       ny: number,
       nz: number,
+      parapet = false,
     ): number => {
       positions.push(x, y, z);
       normals.push(nx, ny, nz);
-      const shade = shadeAt(y);
+      // 女儿墙用略亮的混凝土色，shader 里不参与窗格 / 屋顶换色
+      const shade = parapet ? 0.93 : shadeAt(y);
       colors.push(tr * shade, tg * shade, tb * shade);
       baseYs.push(baseY);
-      facadeTypes.push(material.facadeIndex);
+      facadeTypes.push(parapet ? PARAPET_FACADE_TYPE : material.facadeIndex);
       roofTypes.push(material.roofIndex);
       return positions.length / 3 - 1;
     };
 
-    // 墙体 + 向下裙边：每个环边一个四边形
-    for (let i = 0; i < ring.length; i += 1) {
-      const a = ring[i];
-      const b = ring[(i + 1) % ring.length];
-      const ax = record.x + a.x;
-      const az = record.z + a.z;
-      const bx = record.x + b.x;
-      const bz = record.z + b.z;
-      const dx = bx - ax;
-      const dz = bz - az;
-      const length = Math.hypot(dx, dz);
-      if (length < 1e-6) continue;
-      const nx = -dz / length;
-      const nz = dx / length;
+    if (footprint) {
+      // 墙体 + 向下裙边：每个环边一个四边形
+      for (let i = 0; i < ring.length; i += 1) {
+        const a = ring[i];
+        const b = ring[(i + 1) % ring.length];
+        const dx = b.x - a.x;
+        const dz = b.z - a.z;
+        const length = Math.hypot(dx, dz);
+        if (length < 1e-6) continue;
+        const nx = -dz / length;
+        const nz = dx / length;
 
-      const i0 = pushVertex(ax, wallBottom, az, nx, 0, nz);
-      const i1 = pushVertex(bx, wallBottom, bz, nx, 0, nz);
-      const i2 = pushVertex(ax, topY, az, nx, 0, nz);
-      const i3 = pushVertex(bx, topY, bz, nx, 0, nz);
-      indices.push(i0, i1, i2, i1, i3, i2);
-      triangleBuildingIds.push(footprint.buildingId, footprint.buildingId);
-      triangleCount += 2;
+        const i0 = pushVertex(a.x, wallBottom, a.z, nx, 0, nz);
+        const i1 = pushVertex(b.x, wallBottom, b.z, nx, 0, nz);
+        const i2 = pushVertex(a.x, topY, a.z, nx, 0, nz);
+        const i3 = pushVertex(b.x, topY, b.z, nx, 0, nz);
+        indices.push(i0, i1, i2, i1, i3, i2);
+        triangleBuildingIds.push(unit.id, unit.id);
+        triangleCount += 2;
+      }
+
+      // 屋顶：三角化（顺时针环 → +Y）
+      const roofTriangles = triangulateFootprint(footprint.vertices);
+      for (let i = 0; i < roofTriangles.length; i += 3) {
+        const a = ring[roofTriangles[i]];
+        const b = ring[roofTriangles[i + 1]];
+        const c = ring[roofTriangles[i + 2]];
+        const ia = pushVertex(a.x, topY, a.z, 0, 1, 0);
+        const ib = pushVertex(b.x, topY, b.z, 0, 1, 0);
+        const ic = pushVertex(c.x, topY, c.z, 0, 1, 0);
+        indices.push(ia, ib, ic);
+        triangleBuildingIds.push(unit.id);
+        triangleCount += 1;
+      }
     }
 
-    // 屋顶：三角化（顺时针环 → +Y）
-    const roofTriangles = triangulateFootprint(footprint.vertices);
-    for (let i = 0; i < roofTriangles.length; i += 3) {
-      const a = ring[roofTriangles[i]];
-      const b = ring[roofTriangles[i + 1]];
-      const c = ring[roofTriangles[i + 2]];
-      const ia = pushVertex(record.x + a.x, topY, record.z + a.z, 0, 1, 0);
-      const ib = pushVertex(record.x + b.x, topY, record.z + b.z, 0, 1, 0);
-      const ic = pushVertex(record.x + c.x, topY, record.z + c.z, 0, 1, 0);
-      indices.push(ia, ib, ic);
-      triangleBuildingIds.push(footprint.buildingId);
-      triangleCount += 1;
+    // 女儿墙：外轮廓内缩 setback，墙厚 thickness；断面为「外立面 + 内倾压顶」
+    const spec = options.parapetSpec?.(record);
+    if (spec && !options.excludeParapetIds?.has(unit.id)) {
+      const simplified = simplifyRingConvex(ring, PARAPET_SIMPLIFY_TOLERANCE_M);
+      const baseRing = simplified.length >= 3 ? simplified : ring;
+      const outer = insetRingOrScale(baseRing, spec.setback);
+      const inner = outer ? insetRingOrScale(outer, spec.thickness) : null;
+      if (outer && inner && outer.length === inner.length && ringArea(inner) > 0.5) {
+        const count = outer.length;
+        const height = spec.height;
+        const upShare = spec.thickness / Math.hypot(height, spec.thickness);
+        const outNormals: Point2[] = [];
+        const slopeNormals: Point2[] = [];
+        for (let i = 0; i < count; i += 1) {
+          const prev = (i + count - 1) % count;
+          const next = (i + 1) % count;
+          const edgeOut = (a: Point2, b: Point2): Point2 => {
+            const dx = b.x - a.x;
+            const dz = b.z - a.z;
+            const length = Math.hypot(dx, dz) || 1;
+            return { x: -dz / length, z: dx / length };
+          };
+          const n1 = edgeOut(outer[prev], outer[i]);
+          const n2 = edgeOut(outer[i], outer[next]);
+          const ox = n1.x + n2.x;
+          const oz = n1.z + n2.z;
+          const olen = Math.hypot(ox, oz) || 1;
+          outNormals.push({ x: ox / olen, z: oz / olen });
+          // 压顶朝内上方：水平分量 = -外法线，竖直分量由墙厚 / 墙高决定
+          const sx = -ox / olen;
+          const sz = -oz / olen;
+          slopeNormals.push({ x: sx, z: sz });
+        }
+        const outerBottom: number[] = [];
+        const outerTop: number[] = [];
+        const slopeTop: number[] = [];
+        const innerBottom: number[] = [];
+        for (let i = 0; i < count; i += 1) {
+          const out = outNormals[i];
+          const slope = slopeNormals[i];
+          outerBottom.push(
+            pushVertex(outer[i].x, topY, outer[i].z, out.x, 0, out.z, true),
+          );
+          outerTop.push(
+            pushVertex(outer[i].x, topY + height, outer[i].z, out.x, 0, out.z, true),
+          );
+          slopeTop.push(
+            pushVertex(
+              outer[i].x,
+              topY + height,
+              outer[i].z,
+              slope.x * Math.sqrt(1 - upShare * upShare),
+              upShare,
+              slope.z * Math.sqrt(1 - upShare * upShare),
+              true,
+            ),
+          );
+          innerBottom.push(
+            pushVertex(
+              inner[i].x,
+              topY,
+              inner[i].z,
+              slope.x * Math.sqrt(1 - upShare * upShare),
+              upShare,
+              slope.z * Math.sqrt(1 - upShare * upShare),
+              true,
+            ),
+          );
+        }
+        for (let i = 0; i < count; i += 1) {
+          const j = (i + 1) % count;
+          indices.push(
+            outerBottom[i],
+            outerBottom[j],
+            outerTop[i],
+            outerBottom[j],
+            outerTop[j],
+            outerTop[i],
+            slopeTop[i],
+            slopeTop[j],
+            innerBottom[j],
+            slopeTop[i],
+            innerBottom[j],
+            innerBottom[i],
+          );
+          triangleBuildingIds.push(unit.id, unit.id, unit.id, unit.id);
+          triangleCount += 4;
+          parapetTriangles += 4;
+        }
+        parapetBuildings += 1;
+      }
     }
 
-    vertexRanges.set(footprint.buildingId, {
-      start: vertexStart,
-      count: positions.length / 3 - vertexStart,
-    });
-    entries.push({
-      buildingId: footprint.buildingId,
-      vertexStart,
-      vertexCount: positions.length / 3 - vertexStart,
-      indexStart,
-      indexCount: indices.length - indexStart,
-    });
+    if (positions.length / 3 > vertexStart) {
+      vertexRanges.set(unit.id, {
+        start: vertexStart,
+        count: positions.length / 3 - vertexStart,
+      });
+      entries.push({
+        buildingId: unit.id,
+        vertexStart,
+        vertexCount: positions.length / 3 - vertexStart,
+        indexStart,
+        indexCount: indices.length - indexStart,
+      });
+    }
   }
 
   return {
@@ -454,6 +789,8 @@ export function buildOsmGeometry(
       slopeNorth,
       slopeReliefM,
       maxGapM,
+      parapetBuildings,
+      parapetTriangles,
     },
   };
 }

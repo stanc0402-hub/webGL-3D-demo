@@ -116,7 +116,8 @@ const FRAGMENT_BODY = /* glsl */ `
   // 建筑 LOD：近档瓦片在被远档完全覆盖后整片裁掉（逐顶点 / 逐实例 alpha）
   if ( vFacadeFade < 0.001 ) discard;
 
-  float wallness = vWallness;
+  float parapet = step( 2.5, vFacadeType );
+  float wallness = vWallness * ( 1.0 - parapet );
   int ft = clamp( int( vFacadeType + 0.5 ), 0, 2 );
   int rft = clamp( int( vRoofType + 0.5 ), 0, 2 );
 
@@ -193,7 +194,7 @@ const FRAGMENT_BODY = /* glsl */ `
   float roofPatchWide = fract( sin( dot( floor( vFacadeWorld.xz * 0.11 ), vec2( 269.5, 183.3 ) ) ) * 43758.5453 );
   float roofVar = ( roofPatch - 0.5 ) * 0.6 + ( roofPatchWide - 0.5 ) * 0.4;
   vec3 roofColor = uRoofColors[rft] * ( 1.0 + uRoofParams[rft].y * roofVar );
-  diffuseColor.rgb = mix( diffuseColor.rgb, roofColor, 1.0 - wallness );
+  diffuseColor.rgb = mix( diffuseColor.rgb, roofColor, ( 1.0 - wallness ) * ( 1.0 - parapet ) );
 
   // 裙房基座压暗
   diffuseColor.rgb = mix( diffuseColor.rgb, diffuseColor.rgb * uPodiumDarken, podiumMask * wallness * 0.9 );

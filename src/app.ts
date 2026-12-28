@@ -1222,6 +1222,7 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
         poiCount: pois.length,
       },
       footprints: sceneBundle.getFootprintStats(),
+      roofDetail: sceneBundle.getRoofDetailStats(),
       ao: sceneBundle.getAOStats(),
       labels: labels.getStats(),
       roadNames: sceneBundle.getRoadNameStats(),

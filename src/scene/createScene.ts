@@ -8,6 +8,7 @@ import {
   type BuildingRecord,
   type DemLevel,
   type FootprintChunk,
+  type FootprintRecord,
   type ParkFeature,
   type RoadFeature,
   type WaterLayer,
@@ -96,6 +97,14 @@ import {
   type ParkDetailStats,
 } from './parkDetail';
 import { buildParkLayout, type ParkLayout } from './parkLayout';
+import {
+  ROOF_DETAIL,
+  buildRoofEquipment,
+  parapetSpecFor,
+  type RoofEquipmentBuild,
+  type RoofEquipmentInstance,
+  type RoofEquipmentStats,
+} from './roofDetail';
 import { snapShadowCenter } from './shadowSnap';
 import { createTerrainMaterial, type TerrainMaterial } from './terrainMaterial';
 import { createTerrainLodMesh, type TerrainLodMesh, type TerrainLodStats } from './terrainLodMesh';
@@ -311,6 +320,10 @@ export interface FootprintStats {
   /** 基座高于最低采样点的最大间隙（应 ≈ 0） */
   maxGapM: number;
   dsmOffsetM: number;
+  /** 生成女儿墙的建筑数（含程序化盒体） */
+  parapetBuildings: number;
+  /** 女儿墙三角形数（并入近档合并几何，不新增 draw call） */
+  parapetTriangles: number;
 }
 
 const EMPTY_FOOTPRINT_STATS: FootprintStats = {
@@ -327,7 +340,59 @@ const EMPTY_FOOTPRINT_STATS: FootprintStats = {
   slopeReliefM: 0,
   maxGapM: 0,
   dsmOffsetM: DSM_URBAN_OFFSET_M,
+  parapetBuildings: 0,
+  parapetTriangles: 0,
 };
+
+/** 屋顶细节（女儿墙 + 屋顶设备）实时统计（HUD / 冒烟 / 性能报告用） */
+export interface RoofDetailStats extends RoofEquipmentStats {
+  /** 女儿墙建筑数 / 三角形数（来自近档合并几何） */
+  parapetBuildings: number;
+  parapetTriangles: number;
+  /** 本帧设备整组是否可见 */
+  visible: boolean;
+  /** 相机到目标的距离，米 */
+  distance: number;
+  /** 隐藏 / 显示阈值（1200m / 1080m 回差） */
+  hideDistanceM: number;
+  showDistanceM: number;
+  /** 本帧设备 draw call（隐藏时为 0） */
+  equipmentDrawCalls: number;
+}
+
+const EMPTY_ROOF_DETAIL_STATS: RoofDetailStats = {
+  buildings: 0,
+  eligibleBuildings: 0,
+  greenRoofSkips: 0,
+  items: 0,
+  boxItems: 0,
+  cylinderItems: 0,
+  triangles: 0,
+  batches: ROOF_DETAIL.equipmentBatches,
+  signature: '',
+  parapetBuildings: 0,
+  parapetTriangles: 0,
+  visible: false,
+  distance: 0,
+  hideDistanceM: ROOF_DETAIL.equipmentHideDistanceM,
+  showDistanceM: ROOF_DETAIL.equipmentShowDistanceM,
+  equipmentDrawCalls: 0,
+};
+
+/** 设备统计的初始值（切城 / 清理时复位） */
+function emptyEquipmentStats(): RoofEquipmentStats {
+  return {
+    buildings: EMPTY_ROOF_DETAIL_STATS.buildings,
+    eligibleBuildings: EMPTY_ROOF_DETAIL_STATS.eligibleBuildings,
+    greenRoofSkips: EMPTY_ROOF_DETAIL_STATS.greenRoofSkips,
+    items: EMPTY_ROOF_DETAIL_STATS.items,
+    boxItems: EMPTY_ROOF_DETAIL_STATS.boxItems,
+    cylinderItems: EMPTY_ROOF_DETAIL_STATS.cylinderItems,
+    triangles: EMPTY_ROOF_DETAIL_STATS.triangles,
+    batches: EMPTY_ROOF_DETAIL_STATS.batches,
+    signature: EMPTY_ROOF_DETAIL_STATS.signature,
+  };
+}
 
 /** 建筑 LOD 实时统计（HUD / 冒烟 / 性能报告用） */
 export interface BuildingLodStats {
@@ -491,6 +556,8 @@ export interface SceneBundle {
   isBuildingLodEnabled(): boolean;
   /** 建筑 LOD 实时统计（瓦片 / 三角形 / draw call / 切换耗时） */
   getBuildingLodStats(): BuildingLodStats;
+  /** 屋顶细节实时统计（女儿墙三角形 / 设备件数 / 整组显隐） */
+  getRoofDetailStats(): RoofDetailStats;
 }
 
 function toPoints(flat: number[]): THREE.Vector2[] {
@@ -1415,6 +1482,17 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
   let tileAlphaBytes = new Float64Array(64);
   let lodSwitchedThisFrame = false;
 
+  /* ----------------------- 屋顶设备（M8，2 个实例化批次） ----------------------- */
+
+  let roofEquipmentGroup: THREE.Group | null = null;
+  let roofEquipmentVisible = true;
+  /** 距离回差状态（与画质档位无关，切回 high 时能立刻恢复） */
+  let roofEquipmentDistanceVisible = true;
+  let roofEquipmentDistance = 0;
+  let roofEquipmentStats: RoofEquipmentStats = emptyEquipmentStats();
+  /** 方体 / 圆柱两个批次共用的干净材质（不投影，避免阴影 pass 再加 2 DC） */
+  let roofEquipmentMaterials: THREE.MeshStandardMaterial[] = [];
+
   /* ----------------------- 地标精模（近档） ----------------------- */
 
   interface LandmarkLayerState {
@@ -1515,6 +1593,7 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
     highlightedBuildingId = null;
     hiddenPlaceholders.clear();
     disposeOsm();
+    disposeRoofEquipment();
   }
 
   function disposeLandmarks(): void {
@@ -1779,10 +1858,166 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
     };
   }
 
+  /* ----------------------- 屋顶设备（M8） ----------------------- */
+
+  function disposeRoofEquipment(): void {
+    if (roofEquipmentGroup) {
+      scene.remove(roofEquipmentGroup);
+      for (const child of roofEquipmentGroup.children) {
+        if (child instanceof THREE.InstancedMesh) child.geometry.dispose();
+      }
+      roofEquipmentGroup.clear();
+      roofEquipmentGroup = null;
+    }
+    for (const material of roofEquipmentMaterials) material.dispose();
+    roofEquipmentMaterials = [];
+    roofEquipmentVisible = true;
+    roofEquipmentDistanceVisible = true;
+    roofEquipmentDistance = 0;
+    roofEquipmentStats = emptyEquipmentStats();
+  }
+
+  /** 5 个面的单位方体（去掉埋进屋顶的底面），枢轴在底面中心 */
+  function createEquipmentBoxGeometry(): THREE.BufferGeometry {
+    const geometry = new THREE.BoxGeometry(1, 1, 1);
+    const index = geometry.getIndex();
+    if (index) {
+      const source = index.array;
+      // BoxGeometry 面序：+X / -X / +Y / -Y / +Z / -Z，每面 6 个索引；跳过 -Y
+      const kept = new Uint16Array(source.length - 6);
+      kept.set(source.subarray(0, 18), 0);
+      kept.set(source.subarray(24), 18);
+      geometry.setIndex(new THREE.BufferAttribute(kept, 1));
+    }
+    geometry.translate(0, 0.5, 0);
+    return geometry;
+  }
+
+  /** 6 边圆柱单位模板：侧面 + 顶盖，不含底面（18 个三角形），枢轴在底面中心 */
+  function createEquipmentCylinderGeometry(segments = 6): THREE.BufferGeometry {
+    const source = new THREE.CylinderGeometry(0.5, 0.5, 1, segments, 1, false);
+    const index = source.getIndex();
+    const position = source.getAttribute('position');
+    if (index && position) {
+      const kept: number[] = [];
+      for (let i = 0; i < index.count; i += 3) {
+        const a = index.getX(i);
+        const b = index.getX(i + 1);
+        const c = index.getX(i + 2);
+        const bottom =
+          position.getY(a) < -0.499 && position.getY(b) < -0.499 && position.getY(c) < -0.499;
+        if (!bottom) kept.push(a, b, c);
+      }
+      source.setIndex(kept);
+    }
+    source.translate(0, 0.5, 0);
+    return source;
+  }
+
+  /** 装入屋顶设备：方体类（楼梯间 / 空调）与圆柱类（水箱）各 1 个 InstancedMesh */
+  function setRoofEquipment(build: RoofEquipmentBuild): void {
+    disposeRoofEquipment();
+    roofEquipmentStats = { ...build.stats };
+    if (build.boxes.length === 0 && build.cylinders.length === 0) return;
+
+    const group = new THREE.Group();
+    group.name = 'roof-equipment';
+    const boxMaterial = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.78,
+      metalness: 0.12,
+    });
+    boxMaterial.name = 'roof-equipment-box';
+    const cylinderMaterial = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.68,
+      metalness: 0.2,
+    });
+    cylinderMaterial.name = 'roof-equipment-cylinder';
+    roofEquipmentMaterials = [boxMaterial, cylinderMaterial];
+
+    const dummy = new THREE.Object3D();
+    const color = new THREE.Color();
+    const addBatch = (
+      instances: readonly RoofEquipmentInstance[],
+      geometry: THREE.BufferGeometry,
+      material: THREE.MeshStandardMaterial,
+    ): void => {
+      if (instances.length === 0) {
+        geometry.dispose();
+        return;
+      }
+      const mesh = new THREE.InstancedMesh(geometry, material, instances.length);
+      mesh.instanceMatrix.setUsage(THREE.StaticDrawUsage);
+      // 设备不投影：阴影 pass 会为每个批次再记一次 draw call，而 1–3m 的箱体
+      // 在 500m 外阴影不足 1 像素，性能收益远大于观感损失
+      mesh.castShadow = false;
+      mesh.receiveShadow = true;
+      instances.forEach((item, index) => {
+        dummy.position.set(item.east, item.baseY + item.height / 2, -item.north);
+        dummy.rotation.set(0, item.rotation, 0);
+        dummy.scale.set(item.width, item.height, item.depth);
+        dummy.updateMatrix();
+        mesh.setMatrixAt(index, dummy.matrix);
+        color.setRGB(item.color[0], item.color[1], item.color[2]);
+        mesh.setColorAt(index, color);
+      });
+      mesh.instanceMatrix.needsUpdate = true;
+      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+      group.add(mesh);
+    };
+
+    addBatch(build.boxes, createEquipmentBoxGeometry(), boxMaterial);
+    addBatch(build.cylinders, createEquipmentCylinderGeometry(6), cylinderMaterial);
+
+    roofEquipmentGroup = group;
+    roofEquipmentVisible = true;
+    group.visible = true;
+    scene.add(group);
+    updateRoofEquipmentLod();
+  }
+
+  /** 设备整组显隐：每帧只比较一次距离，>1200m 隐藏、回到 1080m 内才显示 */
+  function updateRoofEquipmentLod(): void {
+    roofEquipmentDistance = camera.position.distanceTo(controls.target);
+    // 距离回差独立记状态，切画质档位不会把 1200m 的迟滞“卡”在隐藏侧
+    roofEquipmentDistanceVisible = roofEquipmentDistanceVisible
+      ? roofEquipmentDistance <= ROOF_DETAIL.equipmentHideDistanceM
+      : roofEquipmentDistance <= ROOF_DETAIL.equipmentShowDistanceM;
+    // 屋顶设备是 high 档细节：mid / low 直接省 2 个批次，女儿墙仍在近档合并几何里
+    const tierAllows = currentProfile?.tier === 'high';
+    const wanted = tierAllows && roofEquipmentDistanceVisible;
+    if (roofEquipmentGroup && wanted !== roofEquipmentVisible) {
+      roofEquipmentVisible = wanted;
+      roofEquipmentGroup.visible = wanted;
+    }
+  }
+
+  function getRoofDetailStats(): RoofDetailStats {
+    const visible = roofEquipmentGroup !== null && roofEquipmentVisible;
+    const drawCalls =
+      visible && roofEquipmentGroup
+        ? roofEquipmentGroup.children.filter((child) => child.visible).length
+        : 0;
+    return {
+      ...roofEquipmentStats,
+      parapetBuildings: footprintStats.parapetBuildings,
+      parapetTriangles: footprintStats.parapetTriangles,
+      visible,
+      distance: roofEquipmentDistance,
+      hideDistanceM: ROOF_DETAIL.equipmentHideDistanceM,
+      showDistanceM: ROOF_DETAIL.equipmentShowDistanceM,
+      equipmentDrawCalls: drawCalls,
+    };
+  }
+
   function setBuildings(chunk: BuildingChunk, footprints?: FootprintChunk): void {
     disposeBuildings();
     buildingRecords = chunk.records;
-    const footprintIds = new Set<number>(footprints?.records.map((item) => item.buildingId) ?? []);
+    const footprintMap = new Map<number, FootprintRecord>(
+      footprints?.records.map((item) => [item.buildingId, item] as const) ?? [],
+    );
+    const footprintIds = new Set<number>(footprintMap.keys());
     osmCount = footprintIds.size;
 
     // 地标：原点附近最高的一栋，单独用 landmark 材质（第 5 个批次）
@@ -1920,9 +2155,6 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
 
     // OSM 锚点 + 程序化盒体：近 / 远两套合并几何，按 500m 瓦片切档
     if (footprints && footprints.records.length > 0) {
-      const footprintMap = new Map(
-        footprints.records.map((item) => [item.buildingId, item] as const),
-      );
       // 按瓦片排序：同瓦片的建筑在顶点 / 索引数组里连续，切档可以整段拷贝
       const orderedIds = sortBuildingRecordIds(chunk.records);
       const orderedFootprints = orderedIds.flatMap((id) => {
@@ -1931,7 +2163,14 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
       });
 
       /* ------------------------- 近档：真实 footprint ------------------------- */
-      const data = buildOsmGeometry(orderedFootprints, chunk.records, heightAt);
+      // 女儿墙并入近档合并几何：OSM 建筑绕真实轮廓，程序化盒体绕矩形；
+      // 地标占位体块跳过（精模会替换它，避免女儿墙浮在精模内部）
+      const data = buildOsmGeometry(orderedFootprints, chunk.records, heightAt, DSM_URBAN_OFFSET_M, {
+        orderedIds,
+        parapetSpec: parapetSpecFor,
+        excludeParapetIds:
+          landmarkIndex >= 0 ? new Set<number>([landmarkIndex]) : undefined,
+      });
       const geometry = new THREE.BufferGeometry();
       geometry.setAttribute('position', new THREE.BufferAttribute(data.positions, 3));
       geometry.setAttribute('normal', new THREE.BufferAttribute(data.normals, 3));
@@ -1997,6 +2236,8 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
         slopeReliefM: data.stats.slopeReliefM,
         maxGapM: data.stats.maxGapM,
         dsmOffsetM: DSM_URBAN_OFFSET_M,
+        parapetBuildings: data.stats.parapetBuildings,
+        parapetTriangles: data.stats.parapetTriangles,
       };
 
       /* --------------------- 远档：AABB 简化体块 --------------------- */
@@ -2111,6 +2352,17 @@ ${FACADE_AO_GLSL}`,
       buildingLod.setEnabled(buildingLodEnabled);
       updateBuildingLod();
     }
+
+    // 屋顶设备：只给屋顶 ≥150m² 且 ≥15m 的建筑，固定种子布局；
+    // 方体类 / 圆柱类各合并成 1 个 InstancedMesh（最多 2 个批次）
+    setRoofEquipment(
+      buildRoofEquipment({
+        records: chunk.records,
+        footprints: footprintMap,
+        heightAt,
+        excludeIds: landmarkIndex >= 0 ? new Set<number>([landmarkIndex]) : undefined,
+      }),
+    );
 
     // 500m 瓦片 AABB 粗筛索引（与地形 LOD 瓦片同尺寸）
     pickTiles = buildPickTiles(
@@ -3316,6 +3568,7 @@ ${FACADE_AO_GLSL}`,
       : applyCameraConstraints(camera.position, controls.target, heightAt);
     updateBuildingLod();
     updateLandmarkLod();
+    updateRoofEquipmentLod();
     updateParkTreeVisibility();
     if (roadNameLayer) {
       const cameraState = getCameraState();
@@ -3487,5 +3740,6 @@ ${FACADE_AO_GLSL}`,
     setBuildingLodEnabled,
     isBuildingLodEnabled: () => buildingLodEnabled,
     getBuildingLodStats: () => buildingLodStats,
+    getRoofDetailStats,
   };
 }

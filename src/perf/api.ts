@@ -8,6 +8,7 @@ import type {
   FootprintStats,
   LandmarkFocusState,
   RoadNameStats,
+  RoofDetailStats,
 } from '../scene/createScene';
 import type { TerrainLodStats } from '../scene/terrainLodMesh';
 import type { LandmarkStats } from '../scene/landmarks';
@@ -96,6 +97,8 @@ export interface PerfSnapshot extends PerfReport {
   roadNames: RoadNameStats;
   /** 公园景观细化：草坪分层 / 园路 / 广场 / 乔木 / 驳岸 */
   parks: ParkDetailStats;
+  /** 屋顶细节：女儿墙三角形 / 屋顶设备件数与整组显隐 */
+  roofDetail: RoofDetailStats;
   /** OSM 真实 footprint 合并网格与地形贴合统计 */
   footprints: FootprintStats;
   /** 烘焙 AO：是否加载 / 强度 / 立面与地面数据量 */
