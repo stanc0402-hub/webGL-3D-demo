@@ -1,0 +1,1905 @@
+diff --git "a/docs/M9-\351\201\223\350\267\257\346\240\207\347\272\277\346\212\245\345\221\212.md" "b/docs/M9-\351\201\223\350\267\257\346\240\207\347\272\277\346\212\245\345\221\212.md"
+new file mode 100644
+index 0000000..fbcf3a0
+--- /dev/null
++++ "b/docs/M9-\351\201\223\350\267\257\346\240\207\347\272\277\346\212\245\345\221\212.md"
+@@ -0,0 +1,81 @@
++# M9 道路标线报告
++
++基线：`260d112`（M8 建筑屋顶细节）。本次为展示模式补充道路标线，解决 500m 近景路面只有纯橙色、没有车道信息的问题。
++
++## 1. 实现范围
++
++- 新增 [roadMarkings.ts](../src/scene/roadMarkings.ts)：纯函数生成两城标线几何与统计。
++- [createScene.ts](../src/scene/createScene.ts)：展示模式道路带之后追加 `display-road-markings`，每城 1 个 `BufferGeometry` / 1 个 `Mesh` / 1 个 draw call。
++- 标线只在展示模式创建；标准模式、退出展示、切城时整组释放。
++- 不新增纹理、图集或二进制资产，全部为顶点色 + 片元裁切。
++
++## 2. 标线规则
++
++| 项目 | 规则 |
++| --- | --- |
++| 车道数 | 主干 `motorway/trunk` 6 车道、`primary` 4 车道；次干 `secondary` 4 车道；支路 `tertiary/residential/...` 2 车道 |
++| 中心线 | 4/6 车道画双黄实线（两条 0.15m 实线，缝 0.15m）；2 车道支路只画中心白虚线 |
++| 同向车道 | 白虚线：4m 划线 + 6m 间隔，线宽 0.15m |
++| 斑马线 | 路口外侧 3m 宽横带，条纹 0.45m + 间隔 0.6m，横向离路缘留 0.6m |
++| 停止线 | 0.4m 宽横线，仅主干 / 次干方向，位于斑马线外侧 |
++| 路口 | 车道线在路口前 0.2~0.6m 断开，不穿过路口 |
++| 地标桥 | `株洲大桥`、`天元大桥`、`橘子洲大桥` 及所有桥名道路不生成标线 |
++
++虚线 / 斑马线不按几何拆段：顶点写入 `(弧长或横向坐标, 模式)`，片元按周期 `discard` 裁切。因此三角形只跟道路段数相关，两城标线分别只有 6,466 / 13,568 个三角形。
++
++## 3. 渲染与预算
++
++- 材质：`MeshBasicMaterial`（弱自发光感）+ 顶点色，米白 `#f7edd8` / 低饱和黄 `#e6b23f`。
++- 贴地：标线高度 = 道路横断面高程 + 道路核心面 2.1m + 0.1m（≥0.06m）；`polygonOffsetFactor/Units = -4` 防闪烁。
++- 距离：≤1000m 全显，1000–1500m 线性淡出，≥1500m 整组隐藏且 draw call = 0。
++- 预算口径（`setDisplayDistance(500)`，1440×900，high）：
++
++| 城市 | 基线 DC | 标线后 DC | 标线三角形 | 标线 DC |
++| --- | --- | --- | --- | --- |
++| 株洲 | 28 | 28 | 6,466 | 1 |
++| 长沙 | 27 | 27 | 13,568 | 1 |
++
++说明：标线本身 +1 DC；同批把展示道路带由 `DoubleSide` 改为 `FrontSide`（顶点绕序统一朝上）省 1 DC，因此 500m 总 DC 与基线持平，满足「最多 +1 DC、绝对值 ≤28/27」。三角形预算 ≤30k 达成。
++
++标线统计：
++
++| 城市 | 道路 | 路口 | 斑马线 | 停止线 | 车道线条带 | 顶点 | 三角形 |
++| --- | --- | --- | --- | --- | --- | --- | --- |
++| 株洲 | 250 | 168 | 419 | 327 | 541 | 12,932 | 6,466 |
++| 长沙 | 788 | 369 | 805 | 570 | 1,859 | 27,136 | 13,568 |
++
++## 4. 截图对比
++
++300m / 130m 使用展示模式 QA 入口 `__PERF_API__.setDisplayView(east, north, distance)`，前后两张机位完全一致；前 = 隐藏标线材质，后 = 标线开启。
++
++| 图 | 机位 | 标线前 | 标线后 |
++| --- | --- | --- | --- |
++| 株洲主干路口 300m | 长江南路 × 泰山路 (505, 419) | [前](m9-road-markings/m9-before-zhuzhou-arterial-300.png) | [后](m9-road-markings/m9-after-zhuzhou-arterial-300.png) |
++| 长沙主干路口 300m | 五一大道 × 黄兴中路 (472, 293) | [前](m9-road-markings/m9-before-changsha-arterial-300.png) | [后](m9-road-markings/m9-after-changsha-arterial-300.png) |
++| 长沙路口 130m 近景 | 人民西路 × 福胜路 (21, -453) | [前](m9-road-markings/m9-before-changsha-junction-130.png) | [后](m9-road-markings/m9-after-changsha-junction-130.png) |
++
++截图指标（同机位，标线开关对比）：
++
++| 图 | DC 前 → 后 | 三角形前 → 后 | 标线三角形 |
++| --- | --- | --- | --- |
++| 株洲 300m | 26 → 27 | 238,037 → 244,503 | 6,466 |
++| 长沙 300m | 25 → 26 | 252,050 → 265,618 | 13,568 |
++| 长沙 130m | 26 → 27 | 248,208 → 261,776 | 13,568 |
++
++## 5. 确定性与验证
++
++- 生成过程只依赖 `roads.json` 数组顺序与固定常量：路口先做空间网格求交，再按 32m 并查集聚类，最后按 `sMin/sMax/clearance` 稳定排序。
++- 单元测试 [roadMarkings.test.ts](../src/scene/roadMarkings.test.ts)：规则、桥排除、重复构建逐字节一致、真实两城 ≤30k 三角形。
++- 冒烟测试新增：500m 每城 1 DC / ≤30k、1500m 隐藏、重载后标线统计完全一致、300m QA 机位可见。
++
++执行结果：
++
++- `npm test`：42 个测试文件 / 375 个用例全部通过（含新增 10 个标线用例）。
++- `npx tsc --noEmit`：通过。
++- `npm run build`：通过（`__M9_SCENE__` 仅 DEV 存在，生产包已摇掉）。
++- `npx playwright test`：22/22 通过（28.5m，含新增 M9 冒烟用例）。
++
++## 6. 已知取舍
++
++- OSM 数据里双幅道路 / 同一条街被拆成多个 way，超宽多岔路口（如株洲长江南路—泰山路）的斑马线会贴在路口外缘的多个方向，属于数据形态导致的近似，不影响「不压路口中心、车道线断开」的规则。
++- 支路（2 车道）按需求只画中心白虚线，不画双黄线。
+diff --git a/scripts/m9-shots.mjs b/scripts/m9-shots.mjs
+new file mode 100644
+index 0000000..ced143f
+--- /dev/null
++++ b/scripts/m9-shots.mjs
+@@ -0,0 +1,160 @@
++#!/usr/bin/env node
++/**
++ * M9 道路标线截图与预算指标。
++ *
++ * 300m / 130m 机位用展示模式的 QA 入口 setDisplayView，保证前后两张图机位完全一致：
++ * 前 = 隐藏标线材质（等价于 M8 基线），后 = 标线开启。
++ *
++ * 用法：
++ *   node scripts/m9-shots.mjs --base http://127.0.0.1:5173 --out docs/m9-road-markings
++ */
++import { chromium } from 'playwright-core';
++import { mkdirSync } from 'node:fs';
++import { resolve } from 'node:path';
++
++const args = process.argv.slice(2);
++function arg(name, fallback) {
++  const index = args.indexOf(`--${name}`);
++  return index >= 0 && index + 1 < args.length ? args[index + 1] : fallback;
++}
++
++const base = arg('base', 'http://127.0.0.1:5173');
++const outDir = resolve(process.cwd(), arg('out', 'docs/m9-road-markings'));
++mkdirSync(outDir, { recursive: true });
++
++const SHOTS = [
++  {
++    city: 'zhuzhou',
++    id: 'zhuzhou-arterial-300',
++    label: '株洲 长江南路 × 泰山路 300m',
++    east: 505,
++    north: 419,
++    distance: 300,
++  },
++  {
++    city: 'changsha',
++    id: 'changsha-arterial-300',
++    label: '长沙 五一大道 × 黄兴中路 300m',
++    east: 472,
++    north: 293,
++    distance: 300,
++  },
++  {
++    city: 'changsha',
++    id: 'changsha-junction-130',
++    label: '长沙 人民西路 × 福胜路 130m',
++    east: 21,
++    north: -453,
++    distance: 130,
++  },
++];
++
++const browser = await chromium.launch({
++  executablePath: '/opt/google/chrome/chrome',
++  args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--no-sandbox'],
++});
++const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
++const errors = [];
++page.on('console', (message) => {
++  if (message.type() === 'error') errors.push(message.text());
++});
++page.on('pageerror', (error) => errors.push(`pageerror: ${error.message}`));
++
++const waitFrames = async (count) => {
++  const start = await page.evaluate(() => window.__PERF_API__.getReport().frames);
++  await page
++    .waitForFunction(
++      ([frames, need]) => window.__PERF_API__.getReport().frames >= frames + need,
++      [start, count],
++      { timeout: 120_000 },
++    )
++    .catch(() => undefined);
++};
++
++const hideUi = async () => {
++  await page.addStyleTag({
++    content:
++      '#hud,#label-layer,#detail-card,#display-ui,#bench-panel,#boot-mask{display:none!important}',
++  });
++};
++
++const setMarkingsVisible = (visible) =>
++  page.evaluate((show) => {
++    const found = window.__M9_SCENE__?.scene?.getObjectByName('display-road-markings');
++    if (found?.material) found.material.visible = show;
++    return Boolean(found);
++  }, visible);
++
++for (const shot of SHOTS) {
++  await page.goto(`${base}/?view=display&city=${shot.city}&quality=high`, {
++    waitUntil: 'load',
++  });
++  await page.waitForFunction(() => window.__PERF_API__?.ready === true, undefined, {
++    timeout: 180_000,
++  });
++  await page.waitForTimeout(900);
++  await hideUi();
++  const actual = await page.evaluate(
++    ({ east, north, distance }) => window.__PERF_API__.setDisplayView(east, north, distance),
++    shot,
++  );
++  await page.waitForTimeout(500);
++  await waitFrames(5);
++
++  await setMarkingsVisible(true);
++  await waitFrames(2);
++  await page.screenshot({ path: resolve(outDir, `m9-after-${shot.id}.png`) });
++  const after = await page.evaluate(() => window.__PERF_API__.getReport());
++
++  await setMarkingsVisible(false);
++  await waitFrames(2);
++  await page.screenshot({ path: resolve(outDir, `m9-before-${shot.id}.png`) });
++  const before = await page.evaluate(() => window.__PERF_API__.getReport());
++  await setMarkingsVisible(true);
++
++  console.log(
++    JSON.stringify({
++      shot: shot.id,
++      label: shot.label,
++      actualDistance: Math.round(actual),
++      before: { drawCalls: before.drawCalls, triangles: before.triangles },
++      after: { drawCalls: after.drawCalls, triangles: after.triangles },
++      markings: after.display.markings,
++    }),
++  );
++}
++
++// 500m 预算口径 + 距离淡出验证（两城）
++const budget = [];
++for (const city of ['zhuzhou', 'changsha']) {
++  await page.goto(`${base}/?view=display&city=${city}&quality=high`, { waitUntil: 'load' });
++  await page.waitForFunction(() => window.__PERF_API__?.ready === true, undefined, {
++    timeout: 180_000,
++  });
++  await page.waitForTimeout(700);
++  const samples = [];
++  for (const distance of [500, 1250, 1600]) {
++    await page.evaluate((value) => window.__PERF_API__.setDisplayDistance(value), distance);
++    await waitFrames(5);
++    const report = await page.evaluate(() => window.__PERF_API__.getReport());
++    samples.push({
++      distance: Math.round(report.camera.distance),
++      drawCalls: report.drawCalls,
++      triangles: report.triangles,
++      markings: {
++        visible: report.display.markings.visible,
++        opacity: Number(report.display.markings.opacity.toFixed(3)),
++        drawCalls: report.display.markings.drawCalls,
++        triangles: report.display.markings.triangles,
++      },
++    });
++  }
++  budget.push({ city, samples });
++}
++console.log(JSON.stringify({ budget }, null, 2));
++
++await browser.close();
++if (errors.length > 0) {
++  console.error('控制台报错：', errors);
++  process.exitCode = 1;
++}
+diff --git a/src/app.ts b/src/app.ts
+index e9476b3..c15113f 100644
+--- a/src/app.ts
++++ b/src/app.ts
+@@ -1510,6 +1510,9 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
+     setDisplayDistance(distance: number): number {
+       return sceneBundle.setDisplayDistance(distance);
+     },
++    setDisplayView(east: number, north: number, distance: number): number {
++      return sceneBundle.setDisplayView(east, north, distance);
++    },
+     isDisplayMode(): boolean {
+       return displayActive;
+     },
+diff --git a/src/perf/api.ts b/src/perf/api.ts
+index 4f6da70..7bdaf41 100644
+--- a/src/perf/api.ts
++++ b/src/perf/api.ts
+@@ -185,6 +185,8 @@ export interface PerfApi {
+   setDisplayMode(active: boolean): boolean;
+   /** 展示模式沿当前视线推拉到指定距离（夹在 500m–默认机位×1.24），返回实际距离 */
+   setDisplayDistance(distance: number): number;
++  /** QA / 截图专用：展示模式下对准任意 ENU 坐标，可近到 130m */
++  setDisplayView(east: number, north: number, distance: number): number;
+   isDisplayMode(): boolean;
+   /** 展示模式标签清单（图标类别 + 名称 + ENU），供冒烟断言 */
+   getDisplayLabels(): {
+diff --git a/src/scene/createScene.ts b/src/scene/createScene.ts
+index b5c4aa0..acf3661 100644
+--- a/src/scene/createScene.ts
++++ b/src/scene/createScene.ts
+@@ -88,6 +88,16 @@ import {
+ import { loadOrBuildRoadNameAtlas } from './roadNameAtlas';
+ import { RoadNameLayer, type RoadNameLayerStats } from './roadNameLayer';
+ import { buildRoadRibbonGeometry } from './roadRibbon';
++import {
++  DISPLAY_ROAD_BASE_WIDTH,
++  DISPLAY_ROAD_CORE_WIDTH,
++  EMPTY_ROAD_MARKING_STATS,
++  buildRoadMarkingGeometry,
++  markingFadeForDistance,
++  markingMetricsForClass,
++  markingPatternGlsl,
++  type RoadMarkingStats,
++} from './roadMarkings';
+ import { roadWidthForClass } from './roadWidth';
+ import { selectRoadNameLabels } from './roadNames';
+ import {
+@@ -169,6 +179,23 @@ export interface LandmarkPick {
+   kind: LandmarkKind;
+ }
+ 
++/** 展示模式道路标线实时统计（1 个合并网格 / 1 个 draw call） */
++export interface DisplayMarkingStats extends RoadMarkingStats {
++  /** 本帧网格是否可见（>1500m 或未进入展示模式时为 false） */
++  visible: boolean;
++  /** 距离淡出后的不透明度 0–1 */
++  opacity: number;
++  /** 本帧 draw call（隐藏时为 0） */
++  drawCalls: number;
++}
++
++const EMPTY_DISPLAY_MARKING_STATS: DisplayMarkingStats = {
++  ...EMPTY_ROAD_MARKING_STATS,
++  visible: false,
++  opacity: 0,
++  drawCalls: 0,
++};
++
+ /** 展示模式场景状态（HUD 隐藏时给脚本 / 冒烟读取） */
+ export interface DisplaySceneState {
+   active: boolean;
+@@ -190,6 +217,8 @@ export interface DisplaySceneState {
+   shadows: boolean;
+   /** 展示模式道路带三角形数（描边 + 核心合并 1 个 draw call） */
+   roadTriangles: number;
++  /** 展示模式道路标线：每城 1 个合并网格，1500m 外淡出隐藏 */
++  markings: DisplayMarkingStats;
+   /** 地标聚焦状态（点击塔 / 桥后推近到 600m） */
+   focus: LandmarkFocusState;
+   /** 当前悬停的地标 id（仅展示模式） */
+@@ -526,6 +555,8 @@ export interface SceneBundle {
+   setDisplayMode(active: boolean): DisplaySceneState;
+   /** 展示模式沿当前视线推拉到指定距离（QA / 录屏用），返回夹紧后的距离 */
+   setDisplayDistance(distance: number): number;
++  /** QA / 截图专用：展示模式下对准任意 ENU 坐标，可近到 130m */
++  setDisplayView(east: number, north: number, distance: number): number;
+   getDisplayState(): DisplaySceneState;
+   /** 屏幕坐标拾取地标（复用现有 landmark mesh + faceIndex → 地标映射） */
+   pickLandmark(clientX: number, clientY: number): LandmarkPick | null;
+@@ -601,6 +632,10 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
+     9000,
+   );
+   camera.position.set(620, SCENE_BASE_HEIGHT + 460, 760);
++  if (import.meta.env.DEV) {
++    // QA / 截图脚本（scripts/m9-shots.mjs）用它切换标线材质做前后对比；生产构建会被摇掉
++    (window as unknown as { __M9_SCENE__?: unknown }).__M9_SCENE__ = { scene, renderer, camera };
++  }
+ 
+   const controls = new OrbitControls(camera, canvas);
+   controls.enableDamping = true;
+@@ -657,6 +692,8 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
+ 
+   let displayActive = false;
+   let displayDistance = 0;
++  /** QA / 截图：允许临时把展示机位推到 500m 以内（仅脚本调用，不改变交互缩放区间） */
++  let displayQaView = false;
+   /** 近景细节相位（0 全景 → 1 近景），由相机距离驱动 */
+   let displayDetailValue = 0;
+   /** 展示模式默认机位 / 构图目标 / 地表目标，用于缩放时抬升目标点 */
+@@ -668,6 +705,10 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
+   let displayRoadMesh: THREE.Mesh | null = null;
+   let displayRoadMaterial: THREE.MeshBasicMaterial | null = null;
+   let displayRoadTriangles = 0;
++  /** 道路标线：每城 1 个合并网格 + 1 个材质，随相机距离淡出 */
++  let displayMarkingMesh: THREE.Mesh | null = null;
++  let displayMarkingMaterial: THREE.MeshBasicMaterial | null = null;
++  let displayMarkingStats: DisplayMarkingStats = EMPTY_DISPLAY_MARKING_STATS;
+   /** 进入展示模式前的标准机位 / 控制参数，退出时逐项还原 */
+   let displaySaved: {
+     position: THREE.Vector3;
+@@ -1127,6 +1168,98 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
+     scene.add(staticLines);
+   }
+ 
++  /**
++   * 展示模式道路标线：车道线 / 双黄线 / 斑马线 / 停止线全部合并成 1 个网格。
++   * 虚线不按几何拆段，顶点只写 (弧长, 模式)，片元按 4m/6m、0.45m/0.6m 裁切，
++   * 因此两城都能稳定落在 30k 三角形预算内，也不新增纹理。
++   */
++  function rebuildDisplayMarkings(markingRoads: readonly RoadFeature[]): void {
++    if (displayMarkingMesh) {
++      scene.remove(displayMarkingMesh);
++      displayMarkingMesh.geometry.dispose();
++      displayMarkingMesh = null;
++    }
++    displayMarkingStats = EMPTY_DISPLAY_MARKING_STATS;
++    if (!displayActive || markingRoads.length === 0) return;
++
++    const white = new THREE.Color(DISPLAY.roadMarkingWhite);
++    const yellow = new THREE.Color(DISPLAY.roadMarkingYellow);
++    const data = buildRoadMarkingGeometry(markingRoads, {
++      heightAt: (east, north) => heightAt(east, -north),
++      metricsForClass: markingMetricsForClass,
++      white: [white.r, white.g, white.b],
++      yellow: [yellow.r, yellow.g, yellow.b],
++    });
++    if (data.triangles === 0) return;
++
++    const geometry = new THREE.BufferGeometry();
++    geometry.setAttribute('position', new THREE.BufferAttribute(data.positions, 3));
++    geometry.setAttribute('color', new THREE.BufferAttribute(data.colors, 3));
++    geometry.setAttribute('aMarking', new THREE.BufferAttribute(data.markings, 2));
++    geometry.setIndex(new THREE.BufferAttribute(data.indices, 1));
++    geometry.computeBoundingSphere();
++
++    if (!displayMarkingMaterial) {
++      displayMarkingMaterial = new THREE.MeshBasicMaterial({
++        vertexColors: true,
++        // 顶点绕序已保证朝上：单面渲染让整城标线只占 1 个 draw call
++        side: THREE.FrontSide,
++        transparent: true,
++        depthWrite: false,
++        polygonOffset: true,
++        polygonOffsetFactor: -4,
++        polygonOffsetUnits: -4,
++      });
++      displayMarkingMaterial.onBeforeCompile = (shader) => {
++        shader.vertexShader = shader.vertexShader
++          .replace(
++            '#include <common>',
++            '#include <common>\nattribute vec2 aMarking;\nvarying vec2 vMarking;',
++          )
++          .replace('#include <begin_vertex>', '#include <begin_vertex>\nvMarking = aMarking;');
++        shader.fragmentShader = shader.fragmentShader
++          .replace('#include <common>', '#include <common>\nvarying vec2 vMarking;')
++          .replace(
++            '#include <clipping_planes_fragment>',
++            `#include <clipping_planes_fragment>\n${markingPatternGlsl()}`,
++          );
++      };
++      displayMarkingMaterial.customProgramCacheKey = () => 'display-road-marking-v1';
++    }
++
++    displayMarkingMesh = new THREE.Mesh(geometry, displayMarkingMaterial);
++    displayMarkingMesh.name = 'display-road-markings';
++    displayMarkingMesh.matrixAutoUpdate = false;
++    // 道路带 renderOrder 1；标线在其上，仍然不写深度，建筑遮挡关系不变
++    displayMarkingMesh.renderOrder = 2;
++    scene.add(displayMarkingMesh);
++    displayMarkingStats = {
++      ...data.stats,
++      visible: false,
++      opacity: 0,
++      drawCalls: 0,
++    };
++    updateMarkingFade(displayDistance);
++  }
++
++  /** 按相机距离更新标线不透明度；>1500m 整组隐藏，draw call 回到 0 */
++  function updateMarkingFade(distance: number): void {
++    if (!displayMarkingMesh) {
++      displayMarkingStats = EMPTY_DISPLAY_MARKING_STATS;
++      return;
++    }
++    const opacity = markingFadeForDistance(distance);
++    const visible = opacity > 0.001;
++    if (displayMarkingMaterial) displayMarkingMaterial.opacity = opacity;
++    displayMarkingMesh.visible = visible;
++    displayMarkingStats = {
++      ...displayMarkingStats,
++      visible,
++      opacity,
++      drawCalls: visible ? 1 : 0,
++    };
++  }
++
+   /**
+    * 展示模式道路带：奶油描边 + 暖橙核心合并在 1 个几何 / 1 个 draw call。
+    * 标准模式不创建，退出时直接释放。
+@@ -1138,7 +1271,10 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
+       displayRoadMesh = null;
+     }
+     displayRoadTriangles = 0;
+-    if (!displayActive || roadsData.length === 0) return;
++    if (!displayActive || roadsData.length === 0) {
++      rebuildDisplayMarkings([]);
++      return;
++    }
+ 
+     const casing = new THREE.Color(DISPLAY.roadCasing);
+     const core = new THREE.Color(DISPLAY.roadCore);
+@@ -1149,9 +1285,9 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
+       heightAt,
+       [
+         // 奶油描边做成空心轮廓：核心下方不再压着整条描边，坡地 / 路口不会被奶油色穿透
+-        { width: 26, innerWidth: 14.2, yOffset: 1.5, color: [casing.r, casing.g, casing.b] },
++        { width: DISPLAY_ROAD_BASE_WIDTH, innerWidth: 14.2, yOffset: 1.5, color: [casing.r, casing.g, casing.b] },
+         // 核心比内空宽 0.4m，盖住描边内缘；道路网格不写深度，核心最后绘制必定盖住描边
+-        { width: 14.6, yOffset: 2.1, color: [core.r, core.g, core.b] },
++        { width: DISPLAY_ROAD_CORE_WIDTH, yOffset: 2.1, color: [core.r, core.g, core.b] },
+       ],
+       // 起伏路段自适应细分，贴合地形三角面；平路保持整段，控制三角形预算
+       {
+@@ -1160,54 +1296,57 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
+         widths: ribbonRoads.map((road) => roadWidthForClass(road.class)),
+       },
+     );
+-    if (data.triangles === 0) return;
+-
+-    const geometry = new THREE.BufferGeometry();
+-    geometry.setAttribute('position', new THREE.BufferAttribute(data.positions, 3));
+-    geometry.setAttribute('color', new THREE.BufferAttribute(data.colors, 3));
+-    geometry.setIndex(new THREE.BufferAttribute(data.indices, 1));
+-    geometry.computeBoundingSphere();
++    if (data.triangles > 0) {
++      const geometry = new THREE.BufferGeometry();
++      geometry.setAttribute('position', new THREE.BufferAttribute(data.positions, 3));
++      geometry.setAttribute('color', new THREE.BufferAttribute(data.colors, 3));
++      geometry.setIndex(new THREE.BufferAttribute(data.indices, 1));
++      geometry.computeBoundingSphere();
+ 
+-    if (!displayRoadMaterial) {
+-      displayRoadMaterial = new THREE.MeshBasicMaterial({
+-        vertexColors: true,
+-        side: THREE.DoubleSide,
+-        polygonOffset: true,
+-        polygonOffsetFactor: -2,
+-        polygonOffsetUnits: -2,
+-        // 与地形一样进透明队列（renderOrder 1 在地形 / 公园之后）：
+-        // 先画所有描边、再画所有核心，路口处核心稳定盖住描边；
+-        // 不写深度，建筑仍能正常遮挡道路（建筑先绘制并写入深度）
+-        transparent: true,
+-        depthWrite: false,
+-      });
+-      // 道路带同样吃地面 AO：楼脚 / 树荫下的路面轻微压暗，避免路比地面更亮
+-      displayRoadMaterial.onBeforeCompile = (shader) => {
+-        Object.assign(shader.uniforms, displayRoadAO);
+-        shader.vertexShader = shader.vertexShader
+-          .replace('#include <common>', '#include <common>\nvarying vec3 vRoadAOWorld;')
+-          .replace(
+-            '#include <begin_vertex>',
+-            '#include <begin_vertex>\nvRoadAOWorld = ( modelMatrix * vec4( transformed, 1.0 ) ).xyz;',
+-          );
+-        shader.fragmentShader = shader.fragmentShader
+-          .replace(
+-            '#include <common>',
+-            `#include <common>\nvarying vec3 vRoadAOWorld;\n${GROUND_AO_GLSL}`,
+-          )
+-          .replace(
+-            '#include <color_fragment>',
+-            '#include <color_fragment>\ndiffuseColor.rgb *= bakedGroundAO( vRoadAOWorld.xz );',
+-          );
+-      };
+-      displayRoadMaterial.customProgramCacheKey = () => 'display-road-ao-v1';
++      if (!displayRoadMaterial) {
++        displayRoadMaterial = new THREE.MeshBasicMaterial({
++          vertexColors: true,
++          // 道路带顶点绕序统一朝上：单面渲染省掉一次背面 pass，给标线腾出 +1 DC 预算
++          side: THREE.FrontSide,
++          polygonOffset: true,
++          polygonOffsetFactor: -2,
++          polygonOffsetUnits: -2,
++          // 与地形一样进透明队列（renderOrder 1 在地形 / 公园之后）：
++          // 先画所有描边、再画所有核心，路口处核心稳定盖住描边；
++          // 不写深度，建筑仍能正常遮挡道路（建筑先绘制并写入深度）
++          transparent: true,
++          depthWrite: false,
++        });
++        // 道路带同样吃地面 AO：楼脚 / 树荫下的路面轻微压暗，避免路比地面更亮
++        displayRoadMaterial.onBeforeCompile = (shader) => {
++          Object.assign(shader.uniforms, displayRoadAO);
++          shader.vertexShader = shader.vertexShader
++            .replace('#include <common>', '#include <common>\nvarying vec3 vRoadAOWorld;')
++            .replace(
++              '#include <begin_vertex>',
++              '#include <begin_vertex>\nvRoadAOWorld = ( modelMatrix * vec4( transformed, 1.0 ) ).xyz;',
++            );
++          shader.fragmentShader = shader.fragmentShader
++            .replace(
++              '#include <common>',
++              `#include <common>\nvarying vec3 vRoadAOWorld;\n${GROUND_AO_GLSL}`,
++            )
++            .replace(
++              '#include <color_fragment>',
++              '#include <color_fragment>\ndiffuseColor.rgb *= bakedGroundAO( vRoadAOWorld.xz );',
++            );
++        };
++        displayRoadMaterial.customProgramCacheKey = () => 'display-road-ao-v1';
++      }
++      displayRoadMesh = new THREE.Mesh(geometry, displayRoadMaterial);
++      displayRoadMesh.name = 'display-road-ribbons';
++      displayRoadMesh.matrixAutoUpdate = false;
++      displayRoadMesh.renderOrder = 1;
++      scene.add(displayRoadMesh);
++      displayRoadTriangles = data.triangles;
+     }
+-    displayRoadMesh = new THREE.Mesh(geometry, displayRoadMaterial);
+-    displayRoadMesh.name = 'display-road-ribbons';
+-    displayRoadMesh.matrixAutoUpdate = false;
+-    displayRoadMesh.renderOrder = 1;
+-    scene.add(displayRoadMesh);
+-    displayRoadTriangles = data.triangles;
++
++    rebuildDisplayMarkings(ribbonRoads);
+   }
+ 
+   function rebuildAllLayers(): void {
+@@ -3209,9 +3348,11 @@ ${FACADE_AO_GLSL}`,
+     const distance = camera.position.distanceTo(controls.target);
+     displayDistance = distance;
+     // 聚焦时目标点由地标决定，不能再按缩放相位抬升 / 平移
+-    if (!landmarkFocus) syncDisplayTarget(distance);
++    if (!landmarkFocus && !displayQaView) syncDisplayTarget(distance);
+     const detail = displayDetail(distance);
+     displayDetailValue = detail;
++    // 标线只在 500m 近景有意义：1000m 后开始淡出，1500m 外整组隐藏
++    updateMarkingFade(distance);
+ 
+     // 近景微调光照：方向光增强、环境光降低，阴影 / 体块在特写下可读；全景 detail=0 完全不变
+     sun.intensity =
+@@ -3296,6 +3437,7 @@ ${FACADE_AO_GLSL}`,
+    */
+   function setDisplayDistance(distance: number): number {
+     if (!displayActive) return camera.position.distanceTo(controls.target);
++    displayQaView = false;
+     // QA / 基准的「全景 ↔ 近景」推拉以沙盘中心为目标，先退出地标聚焦
+     cancelLandmarkFocus();
+     const limits = displayDistanceLimits(displayBase?.distance ?? displayDistance);
+@@ -3318,6 +3460,38 @@ ${FACADE_AO_GLSL}`,
+     return camera.position.distanceTo(controls.target);
+   }
+ 
++  /**
++   * QA / 截图专用：展示模式下把机位对准任意 ENU 坐标，并允许近到 130m。
++   * 交互缩放区间保持 500m 起，只有这个入口短暂放宽，截图脚本结束后页面即销毁。
++   */
++  function setDisplayView(east: number, north: number, distance: number): number {
++    if (!displayActive) {
++      setView(east, north, distance);
++      return camera.position.distanceTo(controls.target);
++    }
++    cancelLandmarkFocus();
++    focusPoint = null;
++    displayQaView = true;
++    const direction = camera.position.clone().sub(controls.target);
++    if (direction.lengthSq() < 1e-6) direction.set(0.6, 0.8, 0.8);
++    direction.normalize();
++    const targetDistance = Math.max(60, Number.isFinite(distance) ? distance : 300);
++    const targetY = heightAt(east, -north) + 8;
++    controls.target.set(east, targetY, -north);
++    camera.position.copy(controls.target).addScaledVector(direction, targetDistance);
++    controls.minDistance = Math.min(500, targetDistance);
++    controls.maxDistance = Math.max(controls.maxDistance, targetDistance);
++    clearOrbitDamping();
++    lastClamp = applyCameraConstraints(camera.position, controls.target, heightAt, {
++      skipHorizontal: true,
++      minDistance: controls.minDistance,
++      maxDistance: controls.maxDistance,
++      clearance: 20,
++    });
++    updateDisplayZoom();
++    return camera.position.distanceTo(controls.target);
++  }
++
+   function disposeDisplayExtras(): void {
+     if (displayClouds) {
+       scene.remove(displayClouds.mesh);
+@@ -3349,6 +3523,7 @@ ${FACADE_AO_GLSL}`,
+         enablePan: controls.enablePan,
+       };
+       displayActive = true;
++      displayQaView = false;
+       controls.enablePan = false;
+       // 每次进入都从全景相位开始，避免沿用上次近景的云 / 阴影状态
+       displayDetailValue = 0;
+@@ -3376,6 +3551,7 @@ ${FACADE_AO_GLSL}`,
+       markShadowDirty();
+     } else {
+       displayActive = false;
++      displayQaView = false;
+       displayDetailValue = 0;
+       displayShadowOn = false;
+       displayBase = null;
+@@ -3424,6 +3600,7 @@ ${FACADE_AO_GLSL}`,
+       windows: displayWindowsOn,
+       shadows: sun.castShadow,
+       roadTriangles: displayRoadTriangles,
++      markings: displayMarkingStats,
+       focus: getLandmarkFocus(),
+       hover: hoveredLandmarkId,
+     };
+@@ -3614,6 +3791,14 @@ ${FACADE_AO_GLSL}`,
+     }
+     displayRoadMaterial?.dispose();
+     displayRoadMaterial = null;
++    if (displayMarkingMesh) {
++      scene.remove(displayMarkingMesh);
++      displayMarkingMesh.geometry.dispose();
++      displayMarkingMesh = null;
++    }
++    displayMarkingMaterial?.dispose();
++    displayMarkingMaterial = null;
++    displayMarkingStats = EMPTY_DISPLAY_MARKING_STATS;
+     if (roadNameLayer) {
+       scene.remove(roadNameLayer.mesh);
+       roadNameLayer.dispose();
+@@ -3720,6 +3905,7 @@ ${FACADE_AO_GLSL}`,
+     setView,
+     setDisplayMode,
+     setDisplayDistance,
++    setDisplayView,
+     getDisplayState,
+     pickLandmark,
+     setLandmarkHover,
+diff --git a/src/scene/palette.ts b/src/scene/palette.ts
+index db1920c..4c9a1d6 100644
+--- a/src/scene/palette.ts
++++ b/src/scene/palette.ts
+@@ -70,6 +70,9 @@ export const DISPLAY = {
+   /** 道路：暖橙核心 + 奶油描边（两层合并成 1 个 draw call） */
+   roadCasing: 0xfff4de,
+   roadCore: 0xe59a59,
++  /** 道路标线：偏暖的米白 / 低饱和黄，避免纯白在插画里发亮 */
++  roadMarkingWhite: 0xf7edd8,
++  roadMarkingYellow: 0xe6b23f,
+   roadBridge: 0xc75f47,
+   waterLine: 0x3c7f9e,
+   /** 光照：压低方向光、抬高环境光，避免硬投影破坏插画感 */
+diff --git a/src/scene/roadMarkings.test.ts b/src/scene/roadMarkings.test.ts
+new file mode 100644
+index 0000000..90b1d77
+--- /dev/null
++++ b/src/scene/roadMarkings.test.ts
+@@ -0,0 +1,162 @@
++import { readFileSync } from 'node:fs';
++import { describe, expect, it } from 'vitest';
++import {
++  EMPTY_ROAD_MARKING_STATS,
++  LANDMARK_BRIDGE_NAMES,
++  ROAD_MARKING,
++  buildRoadMarkingGeometry,
++  isExcludedBridgeRoad,
++  laneCountForClass,
++  markingFadeForDistance,
++  markingMetricsForClass,
++  type MarkingRoad,
++  type RoadMarkingGeometry,
++} from './roadMarkings';
++
++const flat = (): number => 50;
++const metric = (): { width: number; sampleHalf: number } => ({ width: 14.6, sampleHalf: 13 });
++
++function build(roads: MarkingRoad[], heightAt = flat): RoadMarkingGeometry {
++  return buildRoadMarkingGeometry(roads, {
++    heightAt,
++    metricsForClass: metric,
++  });
++}
++
++/** 统计某种模式（0 实线 / 1 虚线 / 2 斑马线）的三角形数 */
++function trianglesByMode(data: RoadMarkingGeometry): Record<number, number> {
++  const counts: Record<number, number> = { 0: 0, 1: 0, 2: 0 };
++  for (let i = 0; i < data.indices.length; i += 3) {
++    const mode = Math.round(data.markings[data.indices[i] * 2 + 1]);
++    counts[mode] = (counts[mode] ?? 0) + 1;
++  }
++  return counts;
++}
++
++describe('道路标线生成', () => {
++  it('按道路等级给车道数：主干 4–6、次干 4、支路 2，不可画标线的等级为 0', () => {
++    expect(laneCountForClass('motorway')).toBe(6);
++    expect(laneCountForClass('trunk')).toBe(6);
++    expect(laneCountForClass('primary')).toBe(4);
++    expect(laneCountForClass('secondary')).toBe(4);
++    expect(laneCountForClass('tertiary')).toBe(2);
++    expect(laneCountForClass('residential')).toBe(2);
++    expect(laneCountForClass('footway')).toBe(0);
++    expect(laneCountForClass('service')).toBe(0);
++    expect(laneCountForClass('primary_link')).toBe(0);
++  });
++
++  it('单车道支路只画一条中心白虚线，不产生双黄线', () => {
++    const data = build([
++      { name: '小街', class: 'tertiary', path: [0, 0, 400, 0] },
++    ]);
++    expect(data.stats.laneLines).toBe(1);
++    const modes = trianglesByMode(data);
++    expect(modes[0]).toBe(0);
++    expect(modes[1]).toBeGreaterThan(0);
++    expect(data.stats.crosswalks).toBe(0);
++    expect(data.stats.stopLines).toBe(0);
++  });
++
++  it('主干 × 次干路口：双黄 + 白虚线、4 条斑马线、4 条停止线，路口内不断线穿行', () => {
++    const data = build([
++      { name: '主干路', class: 'primary', path: [0, 0, 400, 0] },
++      { name: '次干路', class: 'secondary', path: [200, -200, 200, 200] },
++    ]);
++    expect(data.stats.intersections).toBe(1);
++    expect(data.stats.crosswalks).toBe(4);
++    expect(data.stats.stopLines).toBe(4);
++    const modes = trianglesByMode(data);
++    expect(modes[0]).toBeGreaterThan(0);
++    expect(modes[1]).toBeGreaterThan(0);
++    expect(modes[2]).toBeGreaterThan(0);
++
++    // 虚线 / 实线顶点都必须落在斑马线 + 停止线之外（路面 y 为 50 + 2.1 + 0.1）
++    const clear = 5.615 + ROAD_MARKING.crosswalkInset + ROAD_MARKING.crosswalkDepth +
++      ROAD_MARKING.stopLineGap + ROAD_MARKING.stopLineWidth + 0.2;
++    for (let i = 0; i < data.markings.length; i += 2) {
++      const mode = Math.round(data.markings[i + 1]);
++      if (mode === 2) continue;
++      const east = data.positions[(i / 2) * 3];
++      const north = -data.positions[(i / 2) * 3 + 2];
++      const onPrimary = Math.abs(north) < 1e-6;
++      if (onPrimary) expect(Math.abs(east - 200)).toBeGreaterThan(clear - 1e-6);
++    }
++  });
++
++  it('地标桥所在道路不生成标线', () => {
++    for (const name of LANDMARK_BRIDGE_NAMES) {
++      expect(isExcludedBridgeRoad(name)).toBe(true);
++      const data = build([{ name, class: 'primary', path: [0, 0, 400, 0] }]);
++      expect(data.triangles).toBe(0);
++    }
++    expect(isExcludedBridgeRoad('普通桥')).toBe(false);
++  });
++
++  it('同一输入重复构建结果完全一致（确定性）', () => {
++    const roads: MarkingRoad[] = [
++      { name: 'A', class: 'primary', path: [0, 0, 300, 0, 300, 300] },
++      { name: 'B', class: 'secondary', path: [150, -100, 150, 400] },
++      { name: 'C', class: 'tertiary', path: [-80, 120, 500, 120] },
++    ];
++    const a = build(roads);
++    const b = build(roads);
++    expect(Array.from(a.positions)).toEqual(Array.from(b.positions));
++    expect(Array.from(a.colors)).toEqual(Array.from(b.colors));
++    expect(Array.from(a.markings)).toEqual(Array.from(b.markings));
++    expect(Array.from(a.indices)).toEqual(Array.from(b.indices));
++    expect(a.stats).toEqual(b.stats);
++  });
++
++  it('标线随距离淡出：500m 全显，1500m 起隐藏', () => {
++    expect(markingFadeForDistance(500)).toBe(1);
++    expect(markingFadeForDistance(1000)).toBe(1);
++    expect(markingFadeForDistance(1250)).toBeGreaterThan(0);
++    expect(markingFadeForDistance(1250)).toBeLessThan(1);
++    expect(markingFadeForDistance(1500)).toBe(0);
++    expect(markingFadeForDistance(12000)).toBe(0);
++    expect(markingFadeForDistance(Number.NaN)).toBe(0);
++  });
++
++  it('展示路面宽与地形采样半宽跟随道路等级', () => {
++    const primary = markingMetricsForClass('primary');
++    const residential = markingMetricsForClass('residential');
++    expect(primary.width).toBeCloseTo(14.6, 5);
++    expect(primary.sampleHalf).toBeCloseTo(13, 5);
++    expect(residential.width).toBeLessThan(primary.width);
++    expect(residential.sampleHalf).toBeCloseTo(4.5, 5);
++  });
++
++  it('空统计是稳定的零值', () => {
++    expect(EMPTY_ROAD_MARKING_STATS.triangles).toBe(0);
++  });
++});
++
++describe('真实两城路网标线预算', () => {
++  const load = (city: string): MarkingRoad[] => {
++    const url = new URL(`../../public/assets/${city}/roads.json`, import.meta.url);
++    const parsed = JSON.parse(readFileSync(url, 'utf8')) as { items: MarkingRoad[] };
++    return parsed.items;
++  };
++
++  it.each(['zhuzhou', 'changsha'])('%s：标线三角形 ≤30k、斑马线 / 停止线存在且构建确定', (city) => {
++    const roads = load(city);
++    const options = { heightAt: flat, metricsForClass: markingMetricsForClass };
++    const started = Date.now();
++    const first = buildRoadMarkingGeometry(roads, options);
++    const elapsed = Date.now() - started;
++    const second = buildRoadMarkingGeometry(roads, options);
++
++    expect(first.triangles).toBeLessThanOrEqual(30_000);
++    expect(first.triangles).toBeGreaterThan(0);
++    expect(first.stats.crosswalks).toBeGreaterThan(0);
++    expect(first.stats.stopLines).toBeGreaterThan(0);
++    expect(first.stats.intersections).toBeGreaterThan(0);
++    expect(first.stats.intersections).toBeLessThan(3000);
++    expect(Array.from(first.positions)).toEqual(Array.from(second.positions));
++    expect(Array.from(first.indices)).toEqual(Array.from(second.indices));
++    expect(first.stats).toEqual(second.stats);
++    // 构建耗时只做上限保护，避免路口网格退化成 O(n²)
++    expect(elapsed).toBeLessThan(5000);
++  });
++});
+diff --git a/src/scene/roadMarkings.ts b/src/scene/roadMarkings.ts
+new file mode 100644
+index 0000000..a55e745
+--- /dev/null
++++ b/src/scene/roadMarkings.ts
+@@ -0,0 +1,884 @@
++/**
++ * 展示模式道路标线（M9）。
++ *
++ * 目标：近景路面不再是一片纯色。所有标线合并成 **每城 1 个网格 / 1 个 draw call**：
++ * - 车道线：按道路等级确定车道数，中心双黄实线（对向分隔），同向车道白虚线（4m 划线 + 6m 间隔），线宽 0.15m；
++ *   单车道支路只画中心白虚线。
++ * - 斑马线：路口外侧 3m 宽带，条纹 0.45m / 间隔 0.6m（用片元着色器按横向坐标裁切，不按条纹拆三角形）。
++ * - 停止线：进入路口前 0.4m 横线，只画在主干 / 次干方向。
++ * - 路口范围内车道线断开，不穿过路口；地标桥（株洲大桥 / 天元大桥 / 橘子洲大桥）所在道路不生成标线。
++ *
++ * 虚线 / 斑马线不按几何拆段，而是给顶点写 (弧长, 模式)，在片元里 `discard`
++ * 裁出 4m/6m 虚线与 0.45m/0.6m 斑马纹。这样三角形只跟道路段数相关，
++ * 两城标线总量稳定落在 30k 预算内，也不需要新增任何纹理。
++ *
++ * 所有输入顺序、排序、四舍五入都只依赖 roads 数组本身，重复构建结果完全一致。
++ */
++
++import { roadWidthForClass } from './roadWidth';
++
++/** 标线几何与视觉常量（单位：米） */
++export const ROAD_MARKING = {
++  /** 车道线 / 中心线线宽 */
++  lineWidth: 0.15,
++  /** 白虚线划线长度 */
++  dashLength: 4,
++  /** 白虚线周期（划线 + 间隔） */
++  dashCycle: 10,
++  /** 双黄线两条实线之间的缝隙 */
++  centerGap: 0.15,
++  /** 斑马线带宽（沿道路方向） */
++  crosswalkDepth: 3,
++  /** 斑马线条纹宽 */
++  crosswalkStripe: 0.45,
++  /** 斑马线条纹间隔 */
++  crosswalkGap: 0.6,
++  /** 停止线宽 */
++  stopLineWidth: 0.4,
++  /** 斑马线内缘离路口边缘的余量 */
++  crosswalkInset: 0.25,
++  /** 停止线与斑马线之间的余量 */
++  stopLineGap: 0.15,
++  /** 斑马线两侧离路缘的余量 */
++  edgeInset: 0.6,
++  /** 无斑马线的普通路口，车道线断开余量 */
++  plainIntersectionMargin: 0.4,
++  /** 道路带剔除地形的基准半宽（与 roadRibbon 的 baseHalf 一致） */
++  baseHalfWidth: 13,
++  /** 展示道路核心面相对地形的高差（与 roadRibbon 核心 pass 的 yOffset 一致） */
++  surfaceOffset: 2.1,
++  /** 标线相对道路核心面的贴地偏移（要求 ≥0.06） */
++  lift: 0.1,
++} as const;
++
++/** 展示道路带宽（与 createScene 的道路带 pass 宽度一致） */
++export const DISPLAY_ROAD_BASE_WIDTH = 26;
++export const DISPLAY_ROAD_CORE_WIDTH = 14.6;
++
++/** 地标精模桥：桥面范围内不生成标线，避免与桥面精模冲突 */
++export const LANDMARK_BRIDGE_NAMES = ['株洲大桥', '天元大桥', '橘子洲大桥'] as const;
++
++/** 标线随相机距离淡出：≤1000m 全显，≥1500m 完全隐藏 */
++export const MARKING_FADE = {
++  fullMeters: 1000,
++  hiddenMeters: 1500,
++} as const;
++
++export interface MarkingRoad {
++  name: string | null;
++  class: string;
++  /** ENU 折线：x 东、y 北，扁平数组 */
++  path: number[];
++}
++
++export interface RoadMarkingMetrics {
++  /** 展示模式实际画出的路面宽（米），车道线按它排布 */
++  width: number;
++  /** 地形横向采样半宽（米），与 roadRibbon 的 sampleHalf 一致 */
++  sampleHalf: number;
++}
++
++/** 道路等级 → 展示模式路面宽与地形采样半宽 */
++export function markingMetricsForClass(roadClass: string): RoadMarkingMetrics {
++  const real = roadWidthForClass(roadClass);
++  return {
++    width: DISPLAY_ROAD_CORE_WIDTH * Math.min(1, real / DISPLAY_ROAD_BASE_WIDTH),
++    sampleHalf: Math.min(real / 2, ROAD_MARKING.baseHalfWidth),
++  };
++}
++
++/**
++ * 车道数（双向合计）。
++ * 主干 4（motorway / trunk 6）、次干 4、支路 2；不可画标线的等级返回 0。
++ */
++export function laneCountForClass(roadClass: string): number {
++  switch (roadClass) {
++    case 'motorway':
++    case 'trunk':
++      return 6;
++    case 'primary':
++    case 'secondary':
++      return 4;
++    case 'tertiary':
++    case 'residential':
++    case 'living_street':
++    case 'unclassified':
++    case 'road':
++      return 2;
++    default:
++      // 匝道 / 人行道 / 自行车道 / 台阶 / 服务道等不画标线
++      return 0;
++  }
++}
++
++/** 主干 / 次干：有信号含义，可画停止线 */
++export function isSignalRoadClass(roadClass: string): boolean {
++  return (
++    roadClass === 'motorway' ||
++    roadClass === 'trunk' ||
++    roadClass === 'primary' ||
++    roadClass === 'secondary'
++  );
++}
++
++export function isExcludedBridgeRoad(name: string | null): boolean {
++  if (!name) return false;
++  return LANDMARK_BRIDGE_NAMES.some((bridge) => name.includes(bridge));
++}
++
++/** 标线淡出系数：1 = 全显，0 = 隐藏 */
++export function markingFadeForDistance(distance: number): number {
++  if (!Number.isFinite(distance)) return 0;
++  if (distance <= MARKING_FADE.fullMeters) return 1;
++  if (distance >= MARKING_FADE.hiddenMeters) return 0;
++  const t =
++    (distance - MARKING_FADE.fullMeters) /
++    (MARKING_FADE.hiddenMeters - MARKING_FADE.fullMeters);
++  return 1 - t * t * (3 - 2 * t);
++}
++
++/**
++ * 片元裁切 GLSL：模式 1 = 白虚线（4m + 6m），模式 2 = 斑马线（0.45m + 0.6m），
++ * 其余模式（0）为实线，不裁切。
++ */
++export function markingPatternGlsl(): string {
++  const cycle = ROAD_MARKING.dashCycle;
++  const on = ROAD_MARKING.dashLength;
++  const stripeCycle = ROAD_MARKING.crosswalkStripe + ROAD_MARKING.crosswalkGap;
++  const stripeRatio = ROAD_MARKING.crosswalkStripe / stripeCycle;
++  return [
++    'float markingPhase = vMarking.x;',
++    'if ( vMarking.y > 1.5 ) {',
++    `  if ( fract( markingPhase / ${stripeCycle.toFixed(4)} ) > ${stripeRatio.toFixed(6)} ) discard;`,
++    '} else if ( vMarking.y > 0.5 ) {',
++    `  if ( fract( markingPhase / ${cycle.toFixed(4)} ) > ${(on / cycle).toFixed(6)} ) discard;`,
++    '}',
++  ].join('\n');
++}
++
++export interface RoadMarkingStats {
++  /** 实际生成标线的道路数 */
++  roads: number;
++  /** 去重后的路网交点数 */
++  intersections: number;
++  /** 斑马线条数（每条路口外侧一条） */
++  crosswalks: number;
++  /** 停止线条数 */
++  stopLines: number;
++  /** 车道线条带数（双黄 / 白虚线 / 支路中心虚线） */
++  laneLines: number;
++  vertices: number;
++  triangles: number;
++}
++
++export interface RoadMarkingGeometry {
++  positions: Float32Array;
++  colors: Float32Array;
++  /** 每顶点 (沿线条带的弧长 / 横向坐标, 模式 0/1/2) */
++  markings: Float32Array;
++  indices: Uint32Array;
++  triangles: number;
++  stats: RoadMarkingStats;
++}
++
++export interface RoadMarkingOptions {
++  /** 道路等级 → 展示路面宽与地形采样半宽 */
++  metricsForClass?: (roadClass: string) => RoadMarkingMetrics;
++  /** 地形高程采样（ENU：东 / 北） */
++  heightAt: (east: number, north: number) => number;
++  /** 配色（线性空间 RGB 0..1） */
++  white?: readonly [number, number, number];
++  yellow?: readonly [number, number, number];
++  /** 与路面的贴地偏移（米），缺省 ROAD_MARKING.lift */
++  lift?: number;
++}
++
++interface PathSegment {
++  ax: number;
++  az: number;
++  bx: number;
++  bz: number;
++  dx: number;
++  dz: number;
++  length: number;
++  nx: number;
++  nz: number;
++  s0: number;
++  center0: number;
++  slope0: number;
++  center1: number;
++  slope1: number;
++}
++
++interface Crossing {
++  /** 本道路在路口范围内的弧长区间（双幅 / 多路段路口会展开成一段） */
++  sMin: number;
++  sMax: number;
++  /** 沿本道路从交点中心到相交道路铺装边缘的距离（斜交时按 1/sinθ 放大） */
++  clearance: number;
++  signal: boolean;
++  hasCrosswalk: boolean;
++}
++
++interface RoadBuild {
++  road: MarkingRoad;
++  class: string;
++  lanes: number;
++  width: number;
++  half: number;
++  sampleHalf: number;
++  segments: PathSegment[];
++  length: number;
++  crossings: Crossing[];
++}
++
++const WHITE_DEFAULT: readonly [number, number, number] = [0.93, 0.9, 0.82];
++const YELLOW_DEFAULT: readonly [number, number, number] = [0.86, 0.62, 0.16];
++
++/** 与线段求交（ENU 平面），返回两条线段上的参数 */
++function intersectSegments(
++  ax: number,
++  az: number,
++  bx: number,
++  bz: number,
++  cx: number,
++  cz: number,
++  dx: number,
++  dz: number,
++): { t: number; u: number; x: number; z: number; angleSin: number } | null {
++  const rx = bx - ax;
++  const rz = bz - az;
++  const sx = dx - cx;
++  const sz = dz - cz;
++  const denom = rx * sz - rz * sx;
++  const lenR = Math.hypot(rx, rz);
++  const lenS = Math.hypot(sx, sz);
++  if (lenR < 1e-6 || lenS < 1e-6) return null;
++  const angleSin = Math.abs(denom) / (lenR * lenS);
++  // 近平行的重叠道路不当作路口，避免重复断线 / 斑马线
++  if (angleSin < 0.12) return null;
++  const qx = cx - ax;
++  const qz = cz - az;
++  if (Math.abs(denom) < 1e-9) return null;
++  const t = (qx * sz - qz * sx) / denom;
++  const u = (qx * rz - qz * rx) / denom;
++  const eps = 1e-6;
++  if (t < -eps || t > 1 + eps || u < -eps || u > 1 + eps) return null;
++  return {
++    t,
++    u,
++    x: ax + rx * t,
++    z: az + rz * t,
++    angleSin,
++  };
++}
++
++function buildRoad(
++  road: MarkingRoad,
++  metricsForClass: (roadClass: string) => RoadMarkingMetrics,
++  heightAt: (east: number, north: number) => number,
++): RoadBuild | null {
++  const lanes = laneCountForClass(road.class);
++  if (lanes === 0) return null;
++  if (road.path.length < 4) return null;
++  const metrics = metricsForClass(road.class);
++  if (!(metrics.width > 0)) return null;
++  const sampleHalf = Math.max(0.5, metrics.sampleHalf);
++  const segments: PathSegment[] = [];
++  let s = 0;
++  for (let i = 0; i + 3 < road.path.length; i += 2) {
++    const ax = road.path[i];
++    const az = road.path[i + 1];
++    const bx = road.path[i + 2];
++    const bz = road.path[i + 3];
++    const dx = bx - ax;
++    const dz = bz - az;
++    const length = Math.hypot(dx, dz);
++    if (length < 1e-3) continue;
++    const nx = -dz / length;
++    const nz = dx / length;
++    const hL0 = heightAt(ax + nx * sampleHalf, az + nz * sampleHalf);
++    const hR0 = heightAt(ax - nx * sampleHalf, az - nz * sampleHalf);
++    const hL1 = heightAt(bx + nx * sampleHalf, bz + nz * sampleHalf);
++    const hR1 = heightAt(bx - nx * sampleHalf, bz - nz * sampleHalf);
++    segments.push({
++      ax,
++      az,
++      bx,
++      bz,
++      dx,
++      dz,
++      length,
++      nx,
++      nz,
++      s0: s,
++      center0: (hL0 + hR0) / 2,
++      slope0: (hL0 - hR0) / 2,
++      center1: (hL1 + hR1) / 2,
++      slope1: (hL1 - hR1) / 2,
++    });
++    s += length;
++  }
++  if (segments.length === 0 || s < 1) return null;
++  return {
++    road,
++    class: road.class,
++    lanes,
++    width: metrics.width,
++    half: metrics.width / 2,
++    sampleHalf,
++    segments,
++    length: s,
++    crossings: [],
++  };
++}
++
++/**
++ * 空间网格：只对相邻格子里的线段做求交，两城 5k 段也在毫秒级。
++ * 交点先按 18m 半径聚类成「一个路口」，再逐路生成断线区间与斑马线，
++ * 多路交汇 / 双幅道路不会重复堆出 10 多条互相穿插的斑马线。
++ */
++function findCrossings(roads: RoadBuild[]): number {
++  const CELL = 64;
++  const buckets = new Map<string, number[]>();
++  const segmentRoad: number[] = [];
++  const segmentIndex: number[] = [];
++
++  roads.forEach((road, roadIndex) => {
++    road.segments.forEach((segment, index) => {
++      const id = segmentRoad.length;
++      segmentRoad.push(roadIndex);
++      segmentIndex.push(index);
++      const minX = Math.min(segment.ax, segment.bx);
++      const maxX = Math.max(segment.ax, segment.bx);
++      const minZ = Math.min(segment.az, segment.bz);
++      const maxZ = Math.max(segment.az, segment.bz);
++      const c0x = Math.floor(minX / CELL);
++      const c1x = Math.floor(maxX / CELL);
++      const c0z = Math.floor(minZ / CELL);
++      const c1z = Math.floor(maxZ / CELL);
++      for (let cx = c0x; cx <= c1x; cx += 1) {
++        for (let cz = c0z; cz <= c1z; cz += 1) {
++          const key = `${cx},${cz}`;
++          const bucket = buckets.get(key);
++          if (bucket) bucket.push(id);
++          else buckets.set(key, [id]);
++        }
++      }
++    });
++  });
++
++  interface RawHit {
++    roadA: number;
++    roadB: number;
++    sA: number;
++    sB: number;
++    x: number;
++    z: number;
++    angleSin: number;
++  }
++
++  const hits: RawHit[] = [];
++  /** 同一条路 / 已处理过的道路对只保留一个交点 */
++  const seenPairs = new Map<string, { x: number; z: number }[]>();
++
++  const consider = (idA: number, idB: number): void => {
++    if (idA >= idB) return;
++    const roadAIndex = segmentRoad[idA];
++    const roadBIndex = segmentRoad[idB];
++    if (roadAIndex === roadBIndex) return;
++    const roadA = roads[roadAIndex];
++    const roadB = roads[roadBIndex];
++    // 同名道路通常是同一条街被切成多段，共端点不算路口
++    if (roadA.road.name && roadA.road.name === roadB.road.name) return;
++    const segA = roadA.segments[segmentIndex[idA]];
++    const segB = roadB.segments[segmentIndex[idB]];
++    const hit = intersectSegments(
++      segA.ax,
++      segA.az,
++      segA.bx,
++      segA.bz,
++      segB.ax,
++      segB.az,
++      segB.bx,
++      segB.bz,
++    );
++    if (!hit) return;
++    const pairKey = `${roadAIndex}:${roadBIndex}`;
++    const points = seenPairs.get(pairKey) ?? [];
++    if (points.some((point) => Math.hypot(point.x - hit.x, point.z - hit.z) < 2.5)) return;
++    points.push({ x: hit.x, z: hit.z });
++    seenPairs.set(pairKey, points);
++    hits.push({
++      roadA: roadAIndex,
++      roadB: roadBIndex,
++      sA: segA.s0 + segA.length * hit.t,
++      sB: segB.s0 + segB.length * hit.u,
++      x: hit.x,
++      z: hit.z,
++      angleSin: hit.angleSin,
++    });
++  };
++
++  const checked = new Set<string>();
++  for (const [, bucket] of buckets) {
++    for (let i = 0; i < bucket.length; i += 1) {
++      for (let j = i + 1; j < bucket.length; j += 1) {
++        const idA = Math.min(bucket[i], bucket[j]);
++        const idB = Math.max(bucket[i], bucket[j]);
++        const key = `${idA}:${idB}`;
++        if (checked.has(key)) continue;
++        checked.add(key);
++        consider(idA, idB);
++      }
++    }
++  }
++
++  // 交点聚类：并查集 + 40m 网格，避免 O(n²)。
++  // 32m 半径把双幅道路 / 同一路口拆成多条路段的交点并成一个。
++  const CLUSTER = 32;
++  const CLUSTER_CELL = 40;
++  const parent = hits.map((_, index) => index);
++  const findRoot = (index: number): number => {
++    let root = index;
++    while (parent[root] !== root) root = parent[root];
++    while (parent[index] !== index) {
++      const next = parent[index];
++      parent[index] = root;
++      index = next;
++    }
++    return root;
++  };
++  const union = (a: number, b: number): void => {
++    const ra = findRoot(a);
++    const rb = findRoot(b);
++    if (ra !== rb) parent[rb] = ra;
++  };
++  const hitGrid = new Map<string, number[]>();
++  hits.forEach((hit, index) => {
++    const cx = Math.floor(hit.x / CLUSTER_CELL);
++    const cz = Math.floor(hit.z / CLUSTER_CELL);
++    for (let ox = -1; ox <= 1; ox += 1) {
++      for (let oz = -1; oz <= 1; oz += 1) {
++        const key = `${cx + ox},${cz + oz}`;
++        const list = hitGrid.get(key);
++        if (list) {
++          for (const other of list) {
++            if (Math.hypot(hits[other].x - hit.x, hits[other].z - hit.z) <= CLUSTER) {
++              union(index, other);
++            }
++          }
++        }
++      }
++    }
++    const own = `${cx},${cz}`;
++    const list = hitGrid.get(own);
++    if (list) list.push(index);
++    else hitGrid.set(own, [index]);
++  });
++
++  const groups = new Map<number, RawHit[]>();
++  hits.forEach((hit, index) => {
++    const root = findRoot(index);
++    const group = groups.get(root);
++    if (group) group.push(hit);
++    else groups.set(root, [hit]);
++  });
++
++  interface InvolvedRoad {
++    roadIndex: number;
++    sMin: number;
++    sMax: number;
++    clearance: number;
++    signal: boolean;
++  }
++
++  for (const group of groups.values()) {
++    let maxAngle = 0;
++    let anySignal = false;
++    for (const hit of group) {
++      maxAngle = Math.max(maxAngle, hit.angleSin);
++      anySignal =
++        anySignal ||
++        isSignalRoadClass(roads[hit.roadA].class) ||
++        isSignalRoadClass(roads[hit.roadB].class);
++    }
++
++    // 按道路条目统计路口沿本道路展开的弧长区间；双幅道路各自保留自己的横断面
++    const involved = new Map<number, InvolvedRoad>();
++    const register = (roadIndex: number, s: number, clearance: number): void => {
++      const road = roads[roadIndex];
++      const current = involved.get(roadIndex);
++      if (current) {
++        current.sMin = Math.min(current.sMin, s);
++        current.sMax = Math.max(current.sMax, s);
++        current.clearance = Math.max(current.clearance, clearance);
++        return;
++      }
++      involved.set(roadIndex, {
++        roadIndex,
++        sMin: s,
++        sMax: s,
++        clearance,
++        signal: isSignalRoadClass(road.class),
++      });
++    };
++    for (const hit of group) {
++      const sin = Math.max(0.3, hit.angleSin);
++      register(hit.roadA, hit.sA, roads[hit.roadB].half / sin);
++      register(hit.roadB, hit.sB, roads[hit.roadA].half / sin);
++    }
++    if (involved.size < 2) continue;
++    const entries = Array.from(involved.values());
++    const hasCrosswalk = maxAngle >= 0.5 && anySignal;
++    for (const entry of entries) {
++      roads[entry.roadIndex].crossings.push({
++        sMin: entry.sMin,
++        sMax: entry.sMax,
++        clearance: entry.clearance,
++        signal: entry.signal,
++        hasCrosswalk,
++      });
++    }
++  }
++
++  for (const road of roads) {
++    road.crossings.sort((a, b) => a.sMin - b.sMin || a.sMax - b.sMax || a.clearance - b.clearance);
++  }
++  return groups.size;
++}
++
++/** 合并后的断线区间（已排序、无重叠） */
++function mergeIntervals(
++  intervals: readonly { from: number; to: number }[],
++  length: number,
++): { from: number; to: number }[] {
++  const sorted = intervals
++    .map((item) => ({
++      from: Math.max(0, Math.min(length, item.from)),
++      to: Math.max(0, Math.min(length, item.to)),
++    }))
++    .filter((item) => item.to > item.from)
++    .sort((a, b) => a.from - b.from || a.to - b.to);
++  const merged: { from: number; to: number }[] = [];
++  for (const interval of sorted) {
++    const last = merged[merged.length - 1];
++    if (last && interval.from <= last.to + 1e-6) {
++      last.to = Math.max(last.to, interval.to);
++    } else {
++      merged.push({ ...interval });
++    }
++  }
++  return merged;
++}
++
++function subtractIntervals(
++  length: number,
++  blocked: readonly { from: number; to: number }[],
++): { from: number; to: number }[] {
++  const spans: { from: number; to: number }[] = [];
++  let cursor = 0;
++  for (const interval of blocked) {
++    if (interval.from > cursor + 1e-6) spans.push({ from: cursor, to: interval.from });
++    cursor = Math.max(cursor, interval.to);
++  }
++  if (cursor < length - 1e-6) spans.push({ from: cursor, to: length });
++  return spans;
++}
++
++function segmentAt(road: RoadBuild, s: number): { segment: PathSegment; t: number } {
++  const clamped = Math.max(0, Math.min(road.length, s));
++  let lo = 0;
++  let hi = road.segments.length - 1;
++  while (lo < hi) {
++    const mid = (lo + hi + 1) >> 1;
++    if (road.segments[mid].s0 <= clamped) lo = mid;
++    else hi = mid - 1;
++  }
++  const segment = road.segments[lo];
++  const t = Math.max(0, Math.min(1, (clamped - segment.s0) / segment.length));
++  return { segment, t };
++}
++
++export function buildRoadMarkingGeometry(
++  roads: readonly MarkingRoad[],
++  options: RoadMarkingOptions,
++): RoadMarkingGeometry {
++  const metricsForClass =
++    options.metricsForClass ?? ((roadClass: string) => markingMetricsForClass(roadClass));
++  const heightAt = options.heightAt;
++  const white = options.white ?? WHITE_DEFAULT;
++  const yellow = options.yellow ?? YELLOW_DEFAULT;
++  const lift = options.lift !== undefined && options.lift >= 0 ? options.lift : ROAD_MARKING.lift;
++  const surfaceOffset = ROAD_MARKING.surfaceOffset + lift;
++
++  const builds: RoadBuild[] = [];
++  for (const road of roads) {
++    if (isExcludedBridgeRoad(road.name)) continue;
++    const build = buildRoad(road, metricsForClass, heightAt);
++    if (build) builds.push(build);
++  }
++
++  const positions: number[] = [];
++  const colors: number[] = [];
++  const markings: number[] = [];
++  const indices: number[] = [];
++  let crosswalkCount = 0;
++  let stopLineCount = 0;
++  let laneLineCount = 0;
++
++  const pushVertex = (
++    east: number,
++    north: number,
++    y: number,
++    color: readonly [number, number, number],
++    u: number,
++    mode: number,
++  ): number => {
++    const index = positions.length / 3;
++    positions.push(east, y, -north);
++    colors.push(color[0], color[1], color[2]);
++    markings.push(u, mode);
++    return index;
++  };
++
++  const pushQuad = (
++    a0: { east: number; north: number; y: number; u: number },
++    a1: { east: number; north: number; y: number; u: number },
++    b0: { east: number; north: number; y: number; u: number },
++    b1: { east: number; north: number; y: number; u: number },
++    color: readonly [number, number, number],
++    mode: number,
++  ): void => {
++    const i0 = pushVertex(a0.east, a0.north, a0.y, color, a0.u, mode);
++    const i1 = pushVertex(a1.east, a1.north, a1.y, color, a1.u, mode);
++    const i2 = pushVertex(b0.east, b0.north, b0.y, color, b0.u, mode);
++    const i3 = pushVertex(b1.east, b1.north, b1.y, color, b1.u, mode);
++    indices.push(i0, i2, i1, i2, i3, i1);
++  };
++
++  /** 路段内 (s, 横向偏移) 的三维点；高程与 roadRibbon 的横断面模型一致 */
++  const surfaceAt = (
++    segment: PathSegment,
++    t: number,
++    lateral: number,
++    baseHalf: number,
++  ): { east: number; north: number; y: number } => {
++    const east = segment.ax + segment.dx * t + segment.nx * lateral;
++    const north = segment.az + segment.dz * t + segment.nz * lateral;
++    const center = segment.center0 + (segment.center1 - segment.center0) * t;
++    const slope = segment.slope0 + (segment.slope1 - segment.slope0) * t;
++    return {
++      east,
++      north,
++      y: center + slope * (lateral / baseHalf) + surfaceOffset,
++    };
++  };
++
++  /** 沿线生成一条等宽条带（实线 / 虚线共用；虚线由片元裁切） */
++  const pushStrip = (
++    road: RoadBuild,
++    span: { from: number; to: number },
++    lateral: number,
++    width: number,
++    color: readonly [number, number, number],
++    mode: number,
++  ): void => {
++    const lo = lateral - width / 2;
++    const hi = lateral + width / 2;
++    const baseHalf = ROAD_MARKING.baseHalfWidth;
++    for (const segment of road.segments) {
++      const from = Math.max(span.from, segment.s0);
++      const to = Math.min(span.to, segment.s0 + segment.length);
++      if (to - from < 1e-4) continue;
++      const t0 = (from - segment.s0) / segment.length;
++      const t1 = (to - segment.s0) / segment.length;
++      const p0lo = surfaceAt(segment, t0, lo, baseHalf);
++      const p0hi = surfaceAt(segment, t0, hi, baseHalf);
++      const p1lo = surfaceAt(segment, t1, lo, baseHalf);
++      const p1hi = surfaceAt(segment, t1, hi, baseHalf);
++      pushQuad(
++        { ...p0lo, u: from },
++        { ...p0hi, u: from },
++        { ...p1lo, u: to },
++        { ...p1hi, u: to },
++        color,
++        mode,
++      );
++    }
++  };
++
++  /** 沿 s 区间生成一条横向带（斑马线 / 停止线） */
++  const pushBand = (
++    road: RoadBuild,
++    from: number,
++    to: number,
++    lateralFrom: number,
++    lateralTo: number,
++    color: readonly [number, number, number],
++    mode: number,
++    striped: boolean,
++  ): void => {
++    if (to - from < 1e-4 || lateralTo - lateralFrom < 1e-4) return;
++    const baseHalf = ROAD_MARKING.baseHalfWidth;
++    const a = segmentAt(road, from);
++    const b = segmentAt(road, to);
++    const pa0 = surfaceAt(a.segment, a.t, lateralFrom, baseHalf);
++    const pa1 = surfaceAt(a.segment, a.t, lateralTo, baseHalf);
++    const pb0 = surfaceAt(b.segment, b.t, lateralFrom, baseHalf);
++    const pb1 = surfaceAt(b.segment, b.t, lateralTo, baseHalf);
++    const bandWidth = lateralTo - lateralFrom;
++    pushQuad(
++      { ...pa0, u: 0 },
++      { ...pa1, u: striped ? bandWidth : 0 },
++      { ...pb0, u: 0 },
++      { ...pb1, u: striped ? bandWidth : 0 },
++      color,
++      mode,
++    );
++  };
++
++  const intersectionCount = findCrossings(builds);
++
++  for (const road of builds) {
++    // 每条路的断线区间：斑马线 + 停止线 + 路口余量
++    const blocked = mergeIntervals(
++      road.crossings.map((crossing) => {
++        const tail = crossing.hasCrosswalk
++          ? ROAD_MARKING.crosswalkInset +
++            ROAD_MARKING.crosswalkDepth +
++            ROAD_MARKING.stopLineGap +
++            ROAD_MARKING.stopLineWidth +
++            0.2
++          : ROAD_MARKING.plainIntersectionMargin;
++        return {
++          from: crossing.sMin - crossing.clearance - tail,
++          to: crossing.sMax + crossing.clearance + tail,
++        };
++      }),
++      road.length,
++    );
++    const spans = subtractIntervals(road.length, blocked);
++
++    // 车道线：4/6 车道 → 中心双黄 + 同向白虚线；2 车道 → 中心白虚线
++    const laneLines: { offset: number; color: readonly [number, number, number]; mode: number }[] = [];
++    if (road.lanes <= 2) {
++      laneLines.push({ offset: 0, color: white, mode: 1 });
++    } else {
++      const lineGapCenter = ROAD_MARKING.lineWidth / 2 + ROAD_MARKING.centerGap / 2;
++      laneLines.push({ offset: -lineGapCenter, color: yellow, mode: 0 });
++      laneLines.push({ offset: lineGapCenter, color: yellow, mode: 0 });
++      const laneWidth = road.width / road.lanes;
++      const halfLanes = road.lanes / 2;
++      for (let lane = 1; lane < halfLanes; lane += 1) {
++        laneLines.push({ offset: -lane * laneWidth, color: white, mode: 1 });
++        laneLines.push({ offset: lane * laneWidth, color: white, mode: 1 });
++      }
++    }
++    laneLineCount += laneLines.length;
++    for (const span of spans) {
++      for (const line of laneLines) {
++        pushStrip(road, span, line.offset, ROAD_MARKING.lineWidth, line.color, line.mode);
++      }
++    }
++
++    // 斑马线与停止线只画在路口外侧
++    for (const crossing of road.crossings) {
++      if (!crossing.hasCrosswalk) continue;
++      const bandHalf = Math.max(1, road.half - ROAD_MARKING.edgeInset);
++      const inner = crossing.clearance + ROAD_MARKING.crosswalkInset;
++      const depth = ROAD_MARKING.crosswalkDepth;
++      // 负向（s 更小）外侧
++      if (crossing.sMin - inner - depth >= 0) {
++        pushBand(
++          road,
++          crossing.sMin - inner - depth,
++          crossing.sMin - inner,
++          -bandHalf,
++          bandHalf,
++          white,
++          2,
++          true,
++        );
++        crosswalkCount += 1;
++        if (crossing.signal) {
++          const stopOuter = crossing.sMin - inner - depth;
++          const stopFrom = stopOuter - ROAD_MARKING.stopLineGap - ROAD_MARKING.stopLineWidth;
++          if (stopFrom >= 0) {
++            pushBand(
++              road,
++              stopFrom,
++              stopOuter - ROAD_MARKING.stopLineGap,
++              -bandHalf,
++              0,
++              white,
++              0,
++              false,
++            );
++            stopLineCount += 1;
++          }
++        }
++      }
++      // 正向（s 更大）外侧
++      if (crossing.sMax + inner + depth <= road.length) {
++        pushBand(
++          road,
++          crossing.sMax + inner,
++          crossing.sMax + inner + depth,
++          -bandHalf,
++          bandHalf,
++          white,
++          2,
++          true,
++        );
++        crosswalkCount += 1;
++        if (crossing.signal) {
++          const stopInner = crossing.sMax + inner + depth;
++          const stopTo = stopInner + ROAD_MARKING.stopLineGap + ROAD_MARKING.stopLineWidth;
++          if (stopTo <= road.length) {
++            pushBand(
++              road,
++              stopInner + ROAD_MARKING.stopLineGap,
++              stopTo,
++              0,
++              bandHalf,
++              white,
++              0,
++              false,
++            );
++            stopLineCount += 1;
++          }
++        }
++      }
++    }
++  }
++
++  const triangles = indices.length / 3;
++  return {
++    positions: new Float32Array(positions),
++    colors: new Float32Array(colors),
++    markings: new Float32Array(markings),
++    indices: new Uint32Array(indices),
++    triangles,
++    stats: {
++      roads: builds.length,
++      intersections: intersectionCount,
++      crosswalks: crosswalkCount,
++      stopLines: stopLineCount,
++      laneLines: laneLineCount,
++      vertices: positions.length / 3,
++      triangles,
++    },
++  };
++}
++
++/** 空统计，便于 HUD / 切城复位 */
++export const EMPTY_ROAD_MARKING_STATS: RoadMarkingStats = {
++  roads: 0,
++  intersections: 0,
++  crosswalks: 0,
++  stopLines: 0,
++  laneLines: 0,
++  vertices: 0,
++  triangles: 0,
++};
+diff --git a/tests/smoke.spec.ts b/tests/smoke.spec.ts
+index a8e68a9..5717028 100644
+--- a/tests/smoke.spec.ts
++++ b/tests/smoke.spec.ts
+@@ -2186,8 +2186,9 @@ test('M7 公园景观：草坪分层 / 园路 / 乔木 / 广场 / 驳岸，预
+     expect(close.parks.visible).toBe(true);
+     expect(close.display.detail).toBeGreaterThan(0.99);
+     // M8 起 500m 还会出现屋顶设备 2 个批次（女儿墙并入近档几何，不增 DC）
+-    // 全景隐藏 → 500m：+4 乔木 +1 灌木 +2 设备 = +7
+-    expect(close.drawCalls - panorama.drawCalls).toBeLessThanOrEqual(7);
++    // M9 起 500m 多 1 个道路标线批次（1000m 内可见）
++    // 全景隐藏 → 500m：+4 乔木 +1 灌木 +2 设备 +1 标线 = +8
++    expect(close.drawCalls - panorama.drawCalls).toBeLessThanOrEqual(8);
+     expect(close.triangles).toBeLessThanOrEqual(500_000);
+     expect(close.parks.triangles).toBeLessThanOrEqual(130_000);
+     expect(close.roofDetail.visible).toBe(true);
+@@ -2218,9 +2219,10 @@ test('M7 公园景观：草坪分层 / 园路 / 乔木 / 广场 / 驳岸，预
+       revetments: close.parks.revetments,
+     });
+   }
+-  expect(displayStats.zhuzhou.close - displayStats.zhuzhou.panorama).toBeLessThanOrEqual(7);
+-  expect(displayStats.changsha.close - displayStats.changsha.panorama).toBeLessThanOrEqual(7);
+-  // 相对上一轮（26 / 25）最多 +3：M8 屋顶设备 +2 个实例化批次
++  // M9 起 500m 多 1 个道路标线批次：相对全景 +8
++  expect(displayStats.zhuzhou.close - displayStats.zhuzhou.panorama).toBeLessThanOrEqual(8);
++  expect(displayStats.changsha.close - displayStats.changsha.panorama).toBeLessThanOrEqual(8);
++  // 绝对值仍不超过 28 / 27（M8 屋顶设备 +2、M9 标线 +1，道路带单面省 1）
+   expect(displayStats.zhuzhou.close).toBeLessThanOrEqual(28);
+   expect(displayStats.changsha.close).toBeLessThanOrEqual(27);
+ 
+@@ -2332,9 +2334,9 @@ test('M8 屋顶细节：女儿墙 / 设备 / 1200m 显隐 / 预算与确定性',
+     expect(close.lod.building.nearTriangles).toBeGreaterThan(0);
+     expect(close.lod.building.nearTriangles).toBeLessThan(close.footprints.triangles);
+     expect(close.lod.building.nearTriangles).toBeGreaterThan(close.footprints.triangles * 0.1);
+-    // 预算：500m 处 +2 DC（≤ +3），新增三角形 ≤40k，整体 ≤500k
++    // 预算：500m 处 +2 设备 +1 标线（≤ +8），新增三角形 ≤40k，整体 ≤500k
+     expect(close.drawCalls).toBeLessThanOrEqual(MAX_DRAW_CALLS[city]);
+-    expect(close.drawCalls - panorama.drawCalls).toBeLessThanOrEqual(7);
++    expect(close.drawCalls - panorama.drawCalls).toBeLessThanOrEqual(8);
+     expect(close.triangles - BASELINE_TRIANGLES[city]).toBeLessThanOrEqual(40_000);
+     expect(close.triangles).toBeLessThanOrEqual(500_000);
+     await page.screenshot({ path: resolve(OUT_DIR, `m8-display-500m-${city}.png`) });
+@@ -2375,3 +2377,82 @@ test('M8 屋顶细节：女儿墙 / 设备 / 1200m 显隐 / 预算与确定性',
+ 
+   expect(consoleErrors).toEqual([]);
+ });
++
++test('M9 道路标线：每城 1 个合并网格 / 1 DC、≤30k 三角形、1500m 后隐藏、重载确定', async ({
++  page,
++}) => {
++  const consoleErrors: string[] = [];
++  page.on('console', (message) => {
++    if (message.type() === 'error') consoleErrors.push(message.text());
++  });
++  page.on('pageerror', (error) => consoleErrors.push(`pageerror: ${error.message}`));
++
++  const waitFrames = async (count: number): Promise<void> => {
++    const start = await page.evaluate(() => window.__PERF_API__!.getReport().frames);
++    await page
++      .waitForFunction(
++        ([frames, need]) => window.__PERF_API__!.getReport().frames >= frames + need,
++        [start, count],
++        { timeout: 120_000 },
++      )
++      .catch(() => undefined);
++  };
++
++  const signatures: Record<string, string> = {};
++  for (const [city, limit] of [
++    ['zhuzhou', 28],
++    ['changsha', 27],
++  ] as const) {
++    await page.goto(`/?view=display&city=${city}&quality=high`);
++    await page.waitForFunction(() => window.__PERF_API__?.ready === true, undefined, {
++      timeout: 120_000,
++    });
++    await page.waitForTimeout(600);
++    await page.evaluate(() => window.__PERF_API__!.setDisplayDistance(500));
++    await waitFrames(6);
++    const closeup = await page.evaluate(() => window.__PERF_API__!.getReport());
++    const markings = closeup.display.markings;
++
++    // 500m 预算口径：相对 M8 基线 +1 DC，绝对值不超过 28 / 27
++    expect(closeup.drawCalls).toBeLessThanOrEqual(limit);
++    expect(markings.drawCalls).toBe(1);
++    expect(markings.visible).toBe(true);
++    expect(markings.opacity).toBe(1);
++    expect(markings.triangles).toBeGreaterThan(0);
++    expect(markings.triangles).toBeLessThanOrEqual(30_000);
++    expect(markings.crosswalks).toBeGreaterThan(0);
++    expect(markings.stopLines).toBeGreaterThan(0);
++    expect(markings.laneLines).toBeGreaterThan(0);
++    signatures[city] = JSON.stringify(markings);
++
++    // 1500m 后淡出隐藏，标线 draw call 归零
++    await page.evaluate(() => window.__PERF_API__!.setDisplayDistance(1500));
++    await waitFrames(6);
++    const far = await page.evaluate(() => window.__PERF_API__!.getReport());
++    expect(far.display.markings.visible).toBe(false);
++    expect(far.display.markings.opacity).toBe(0);
++    expect(far.display.markings.drawCalls).toBe(0);
++
++    // 重载后标线统计完全一致（确定性）
++    await page.goto(`/?view=display&city=${city}&quality=high`);
++    await page.waitForFunction(() => window.__PERF_API__?.ready === true, undefined, {
++      timeout: 120_000,
++    });
++    await page.waitForTimeout(600);
++    await page.evaluate(() => window.__PERF_API__!.setDisplayDistance(500));
++    await waitFrames(4);
++    const reloaded = await page.evaluate(
++      () => window.__PERF_API__!.getReport().display.markings,
++    );
++    expect(JSON.stringify(reloaded)).toBe(signatures[city]);
++  }
++
++  // 300m QA 机位：展示模式可低于 500m 取景，标线仍可见
++  await page.evaluate(() => window.__PERF_API__!.setDisplayView(505, 419, 300));
++  await waitFrames(4);
++  const near = await page.evaluate(() => window.__PERF_API__!.getReport());
++  expect(near.camera.distance).toBeLessThan(360);
++  expect(near.display.markings.visible).toBe(true);
++
++  expect(consoleErrors).toEqual([]);
++});
