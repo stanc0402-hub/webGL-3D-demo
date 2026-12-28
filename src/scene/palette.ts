@@ -70,6 +70,9 @@ export const DISPLAY = {
   /** 道路：暖橙核心 + 奶油描边（两层合并成 1 个 draw call） */
   roadCasing: 0xfff4de,
   roadCore: 0xe59a59,
+  /** 道路标线：偏暖的米白 / 低饱和黄，避免纯白在插画里发亮 */
+  roadMarkingWhite: 0xf7edd8,
+  roadMarkingYellow: 0xe6b23f,
   roadBridge: 0xc75f47,
   waterLine: 0x3c7f9e,
   /** 光照：压低方向光、抬高环境光，避免硬投影破坏插画感 */

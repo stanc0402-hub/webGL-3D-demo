@@ -185,6 +185,8 @@ export interface PerfApi {
   setDisplayMode(active: boolean): boolean;
   /** 展示模式沿当前视线推拉到指定距离（夹在 500m–默认机位×1.24），返回实际距离 */
   setDisplayDistance(distance: number): number;
+  /** QA / 截图专用：展示模式下对准任意 ENU 坐标，可近到 130m */
+  setDisplayView(east: number, north: number, distance: number): number;
   isDisplayMode(): boolean;
   /** 展示模式标签清单（图标类别 + 名称 + ENU），供冒烟断言 */
   getDisplayLabels(): {
