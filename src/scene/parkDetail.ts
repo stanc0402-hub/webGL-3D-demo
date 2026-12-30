@@ -15,13 +15,18 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { buildRoadRibbonGeometry } from './roadRibbon';
 import { PARK_DETAIL, WATER_LEVEL_M } from './palette';
-import type {
-  ParkLayout,
-  ParkPathPlan,
-  ParkPoint,
-  ReedPlan,
-  WaterRevetmentPlan,
-  WaterfrontPlan,
+import {
+  BRIDGE_HEAD_OFFSET_M,
+  PLATFORM_DECK_OFFSET_M,
+  WALKWAY_OFFSET_M,
+  type BridgeHeadPlan,
+  type ParkLayout,
+  type ParkPathPlan,
+  type ParkPoint,
+  type ReedPlan,
+  type WaterRailingPlan,
+  type WaterRevetmentPlan,
+  type WaterfrontPlan,
 } from './parkLayout';
 
 export interface ParkDetailStats {
@@ -55,6 +60,10 @@ export interface ParkDetailStats {
   reeds: number;
   platforms: number;
   connectors: number;
+  /** 水岸栏杆：折线条数 / 总长（米）/ 桥头铺装数 */
+  railings: number;
+  railingMeters: number;
+  bridgeHeads: number;
   /** 公园布局签名（确定性校验） */
   signature: string;
   /** 当前帧乔木组是否可见（远距整体隐藏） */
@@ -110,7 +119,14 @@ const LAWN_OFFSET = 0.45;
 const PATCH_OFFSET = 0.55;
 const PLAZA_OFFSET = 0.85;
 const PLAZA_BORDER_OFFSET = 0.88;
-const REVETMENT_LIP_RATIO = 0.28;
+/** 驳岸石缝宽度（米） */
+const SEAM_WIDTH_M = 0.18;
+/** 亲水平台铺装高出轮廓内最高地形点的余量（米）：防止草地从平台里穿出来 */
+const PLATFORM_DECK_CLEARANCE_M = 0.3;
+/** 栏杆立柱间距（米） */
+const RAILING_POST_SPACING_M = 4.2;
+/** 栏杆扶手两道的高度（米，相对步道面） */
+const RAILING_RAIL_HEIGHTS_M = [1.05, 0.56] as const;
 
 function colorOf(hex: number): [number, number, number] {
   const color = new THREE.Color(hex);
@@ -296,6 +312,10 @@ function buildFlatGeometry(
   const plazaEdge = colorOf(palette.plazaEdge);
   const revetmentColor = colorOf(palette.revetment);
   const revetmentWet = colorOf(palette.revetmentWet);
+  const revetmentCoping = colorOf(palette.revetmentCoping);
+  const revetmentJoint = colorOf(palette.revetmentJoint);
+  const railingColor = colorOf(palette.railing);
+  const railingPost = colorOf(palette.railingPost);
   const walkwayColor = colorOf(palette.walkway);
   const walkwayEdge = colorOf(palette.walkwayEdge);
   const platformColor = colorOf(palette.platform);
@@ -366,16 +386,41 @@ function buildFlatGeometry(
   }
 
   for (const revetment of layout.revetments) {
-    pushRevetment(accumulator, revetment, heightAt, revetmentColor, revetmentWet);
+    pushRevetment(
+      accumulator,
+      revetment,
+      heightAt,
+      revetmentWet,
+      revetmentColor,
+      revetmentCoping,
+      revetmentJoint,
+    );
   }
 
-  // 水岸层：步道环 + 亲水平台 + 芦苇（全部合进同一个公园地面网格）
+  // 水岸层：步道环 + 亲水平台（含平台栏杆）+ 芦苇 + 江岸栏杆，全部合进同一个公园地面网格
   for (const waterfront of layout.waterfronts) {
     pushWalkway(accumulator, waterfront, heightAt, walkwayColor, walkwayEdge);
     for (const platform of waterfront.platforms) {
-      pushPlatform(accumulator, platform, heightAt, platformColor, platformEdge);
+      pushPlatform(
+        accumulator,
+        platform,
+        heightAt,
+        platformColor,
+        platformEdge,
+        railingColor,
+        railingPost,
+      );
     }
     pushReeds(accumulator, waterfront.reeds, reedColor, reedDark);
+    pushRailings(accumulator, waterfront.railings, heightAt, railingColor, railingPost);
+  }
+
+  // 桥头：铺装 + 栏杆，把桥面接到滨江步道
+  for (const head of layout.bridgeHeads) {
+    pushBridgeHead(accumulator, head, heightAt, platformColor, platformEdge);
+    if (head.railing && head.railing.points.length > 1) {
+      pushRailings(accumulator, [head.railing], heightAt, railingColor, railingPost);
+    }
   }
 
   // 步道接驳段：接园路 / 外部道路
@@ -394,38 +439,99 @@ function pushRevetment(
   accumulator: FlatAccumulator,
   revetment: WaterRevetmentPlan,
   heightAt: (east: number, north: number) => number,
-  bankColor: readonly [number, number, number],
   wetColor: readonly [number, number, number],
+  bankColor: readonly [number, number, number],
+  copingColor: readonly [number, number, number],
+  jointColor: readonly [number, number, number],
 ): void {
   const inner = revetment.inner;
   const outer = revetment.outer;
-  if (inner.length < 3 || outer.length !== inner.length) return;
-  const mid = inner.map((point, index) => {
+  const count = Math.min(inner.length, outer.length);
+  if (count < 3) return;
+
+  // 断面分三条带：湿石（贴水）→ 干石（主体）→ 压顶（收边）
+  const bands: {
+    from: number;
+    to: number;
+    color: readonly [number, number, number];
+    top: boolean;
+  }[] = [
+    { from: 0, to: 0.3, color: wetColor, top: false },
+    { from: 0.3, to: 0.74, color: bankColor, top: false },
+    { from: 0.74, to: 1, color: copingColor, top: true },
+  ];
+
+  const at = (index: number, ratio: number): ParkPoint => {
+    const point = inner[index];
     const target = outer[index];
     return {
-      east: point.east + (target.east - point.east) * REVETMENT_LIP_RATIO,
-      north: point.north + (target.north - point.north) * REVETMENT_LIP_RATIO,
+      east: point.east + (target.east - point.east) * ratio,
+      north: point.north + (target.north - point.north) * ratio,
     };
-  });
+  };
+  const surfaceY = (point: ParkPoint): number => {
+    const terrain = heightAt(point.east, point.north);
+    // 驳岸永远略高于水面：岸线在水位以下时按水位抬起来，避免被水面吞掉
+    return Math.max(terrain, WATER_LEVEL_M + 0.04);
+  };
+  const nodeY = (index: number, ratio: number, top: boolean): number => {
+    const point = at(index, ratio);
+    const terrain = surfaceY(point);
+    if (ratio <= 0) return WATER_LEVEL_M + 0.06;
+    const lift = top ? 0.34 : ratio < 0.5 ? 0.12 : 0.24;
+    return Math.max(WATER_LEVEL_M + 0.06 + lift, terrain + lift * 0.6);
+  };
 
-  // 湿石压边：水面 → 中间线，外缘略高于水面，岸线跟随真实多边形
-  pushRingBand(
-    accumulator,
-    inner,
-    mid,
-    () => WATER_LEVEL_M + 0.06,
-    (point) => Math.max(WATER_LEVEL_M + 0.24, heightAt(point.east, point.north) + 0.08),
-    wetColor,
-  );
-  // 干石驳岸：中间线 → 陆地，外缘贴地形
-  pushRingBand(
-    accumulator,
-    mid,
-    outer,
-    (point) => Math.max(WATER_LEVEL_M + 0.24, heightAt(point.east, point.north) + 0.08),
-    (point) => Math.max(WATER_LEVEL_M + 0.42, heightAt(point.east, point.north) + 0.16),
-    bankColor,
-  );
+  // 石色分段微差：每段按确定性哈希取三档明度，近景能看出砌块而不是一整条
+  const shade = (index: number, color: readonly [number, number, number]): [number, number, number] => {
+    const code = (index * 2654435761) >>> 0;
+    const factor = [0.94, 1, 1.06][code % 3];
+    return [color[0] * factor, color[1] * factor, color[2] * factor];
+  };
+
+  for (let index = 0; index < count; index += 1) {
+    const next = (index + 1) % count;
+    // 沙盘边界裁剪段不立墙：驳岸在假岸线处断开
+    if (revetment.clipped[index] || revetment.clipped[next]) continue;
+    for (const band of bands) {
+      const quad = [
+        { point: at(index, band.from), y: nodeY(index, band.from, false) },
+        { point: at(index, band.to), y: nodeY(index, band.to, band.top) },
+        { point: at(next, band.from), y: nodeY(next, band.from, false) },
+        { point: at(next, band.to), y: nodeY(next, band.to, band.top) },
+      ];
+      const color = shade(index, band.color);
+      const base = accumulator.positions.length / 3;
+      for (const vertex of quad) {
+        accumulator.positions.push(vertex.point.east, vertex.y, -vertex.point.north);
+        accumulator.colors.push(color[0], color[1], color[2]);
+      }
+      accumulator.indices.push(base, base + 2, base + 1, base + 1, base + 2, base + 3);
+    }
+    // 每 4 段压一道石缝暗线（0.18m 宽），只在近景可辨
+    if (index % 4 === 0) {
+      const seamInner = at(index, 0.3);
+      const seamOuter = at(index, 0.74);
+      const nextInner = at(next, 0.3);
+      const along = { east: nextInner.east - seamInner.east, north: nextInner.north - seamInner.north };
+      const length = Math.hypot(along.east, along.north) || 1;
+      const shift = { east: (along.east / length) * SEAM_WIDTH_M, north: (along.north / length) * SEAM_WIDTH_M };
+      const yInner = nodeY(index, 0.3, false) + 0.006;
+      const yOuter = nodeY(index, 0.74, false) + 0.006;
+      const base = accumulator.positions.length / 3;
+      const seamQuad = [
+        { point: seamInner, y: yInner },
+        { point: seamOuter, y: yOuter },
+        { point: { east: seamInner.east + shift.east, north: seamInner.north + shift.north }, y: yInner },
+        { point: { east: seamOuter.east + shift.east, north: seamOuter.north + shift.north }, y: yOuter },
+      ];
+      for (const vertex of seamQuad) {
+        accumulator.positions.push(vertex.point.east, vertex.y, -vertex.point.north);
+        accumulator.colors.push(jointColor[0], jointColor[1], jointColor[2]);
+      }
+      accumulator.indices.push(base, base + 2, base + 1, base + 1, base + 2, base + 3);
+    }
+  }
 }
 
 /* ----------------------------- 水岸步道 ----------------------------- */
@@ -481,17 +587,19 @@ function pushWalkway(
     }
   };
 
-  pushRun(inner, insetOuter, color, 0.9);
-  pushRun(insetOuter, outer, edgeColor, 0.905);
+  pushRun(inner, insetOuter, color, WALKWAY_OFFSET_M);
+  pushRun(insetOuter, outer, edgeColor, WALKWAY_OFFSET_M + 0.005);
 }
 
-/** 亲水平台：铺装面 + 深色压边，平台外挑到水面上 */
+/** 亲水平台：铺装面 + 深色压边 + 临水三边栏杆，平台外挑到水面上 */
 function pushPlatform(
   accumulator: FlatAccumulator,
-  platform: { center: ParkPoint; points: readonly ParkPoint[] },
+  platform: { center: ParkPoint; points: readonly ParkPoint[]; rail: readonly ParkPoint[] },
   heightAt: (east: number, north: number) => number,
   color: readonly [number, number, number],
   edgeColor: readonly [number, number, number],
+  railColor: readonly [number, number, number],
+  postColor: readonly [number, number, number],
 ): void {
   const points = platform.points;
   if (points.length < 3) return;
@@ -499,7 +607,16 @@ function pushPlatform(
     heightAt(platform.center.east, platform.center.north),
     WATER_LEVEL_M,
   );
-  const deckY = Math.max(WATER_LEVEL_M + 0.6, landHeight + 0.55);
+  // 平台铺装必须高过轮廓下的所有地形点，否则靠岸一侧会被草地穿出来
+  const highestCorner = points.reduce(
+    (highest, point) => Math.max(highest, heightAt(point.east, point.north)),
+    landHeight,
+  );
+  const deckY = Math.max(
+    WATER_LEVEL_M + 0.6,
+    landHeight + PLATFORM_DECK_OFFSET_M,
+    highestCorner + PLATFORM_DECK_CLEARANCE_M,
+  );
   pushPolygon(accumulator, points, () => deckY, color);
   const inner = points.map((point) => ({
     east: platform.center.east + (point.east - platform.center.east) * 0.86,
@@ -513,6 +630,10 @@ function pushPlatform(
     () => deckY,
     edgeColor,
   );
+  // 栏杆立在平台铺装上（不是地形上），否则会被抬高的平台吞掉
+  if (platform.rail.length > 1) {
+    pushRailingRun(accumulator, platform.rail, () => deckY, railColor, postColor);
+  }
 }
 
 /** 芦苇丛：每丛 4 片交叉叶片（8 个三角形），成组落在浅水区 */
@@ -549,6 +670,146 @@ function pushReeds(
 }
 
 
+
+/* ----------------------------- 栏杆 / 桥头 ----------------------------- */
+
+/**
+ * 栏杆：沿折线每 4.2m 一根立柱（两片交叉薄板），扶手两道（顶面 + 立面）。
+ * 全部写进公园地面合并网格，draw call 不变。
+ * `offset` 是铺装面的抬高量：步道 / 平台 / 桥头各自不同，栏杆从铺装面起算才不会埋进去。
+ */
+function pushRailingRun(
+  accumulator: FlatAccumulator,
+  points: readonly ParkPoint[],
+  baseOf: (point: ParkPoint, index: number) => number,
+  railColor: readonly [number, number, number],
+  postColor: readonly [number, number, number],
+): void {
+  const pushQuad = (
+    points: readonly ParkPoint[],
+    heights: readonly number[],
+    color: readonly [number, number, number],
+  ): void => {
+    const base = accumulator.positions.length / 3;
+    for (let index = 0; index < points.length; index += 1) {
+      accumulator.positions.push(points[index].east, heights[index], -points[index].north);
+      accumulator.colors.push(color[0], color[1], color[2]);
+    }
+    accumulator.indices.push(base, base + 2, base + 1, base + 1, base + 2, base + 3);
+  };
+
+  if (points.length < 2) return;
+  const ground = points.map((point, index) => baseOf(point, index));
+  {
+    for (let index = 0; index + 1 < points.length; index += 1) {
+      const a = points[index];
+      const b = points[index + 1];
+      const length = Math.hypot(b.east - a.east, b.north - a.north);
+      if (length < 1e-6) continue;
+      const dx = (b.east - a.east) / length;
+      const dz = (b.north - a.north) / length;
+
+      // 扶手：立面 + 顶面（顶面让俯视角度也能看到一条连续的深色线）
+      RAILING_RAIL_HEIGHTS_M.forEach((height, railIndex) => {
+        const top = railIndex === 0 ? 0.07 : 0.05;
+        const thickness = railIndex === 0 ? 0.09 : 0.05;
+        const ya = ground[index] + height;
+        const yb = ground[index + 1] + height;
+        // 立面
+        pushQuad(
+          [a, b, { east: a.east, north: a.north }, { east: b.east, north: b.north }],
+          [ya, yb, ya + top, yb + top],
+          railColor,
+        );
+        if (railIndex === 0) {
+          // 顶面：沿走向、朝水面一侧各 0.09m
+          const nx = -dz * thickness;
+          const nz = dx * thickness;
+          pushQuad(
+            [
+              { east: a.east, north: a.north },
+              { east: b.east, north: b.north },
+              { east: a.east + nx, north: a.north + nz },
+              { east: b.east + nx, north: b.north + nz },
+            ],
+            [ya + top, yb + top, ya + top, yb + top],
+            railColor,
+          );
+        }
+      });
+
+      // 立柱：两片交叉薄板（俯视也能看到），按走向每 4.2m 一根
+      const posts = Math.max(1, Math.round(length / RAILING_POST_SPACING_M));
+      for (let post = 0; post < posts; post += 1) {
+        const t = (post + 0.5) / posts;
+        const point = { east: a.east + (b.east - a.east) * t, north: a.north + (b.north - a.north) * t };
+        const baseY = ground[index] + (ground[index + 1] - ground[index]) * t;
+        const topY = baseY + RAILING_RAIL_HEIGHTS_M[0] + 0.07;
+        const half = 0.06;
+        for (const [nx, nz] of [
+          [-dz * half, dx * half],
+          [dx * half, dz * half],
+        ]) {
+          pushQuad(
+            [
+              { east: point.east - nx, north: point.north - nz },
+              { east: point.east + nx, north: point.north + nz },
+              { east: point.east - nx, north: point.north - nz },
+              { east: point.east + nx, north: point.north + nz },
+            ],
+            [baseY, baseY, topY, topY],
+            postColor,
+          );
+        }
+      }
+    }
+  }
+}
+
+/** 水岸步道 / 桥头栏杆：基线 = 地形 + 铺装抬高 */
+function pushRailings(
+  accumulator: FlatAccumulator,
+  runs: readonly WaterRailingPlan[],
+  heightAt: (east: number, north: number) => number,
+  railColor: readonly [number, number, number],
+  postColor: readonly [number, number, number],
+): void {
+  for (const run of runs) {
+    pushRailingRun(
+      accumulator,
+      run.points,
+      (point) => heightAt(point.east, point.north) + run.offset,
+      railColor,
+      postColor,
+    );
+  }
+}
+
+/** 桥头铺装：8 边小广场 + 一圈压边，标高与步道同层 */
+function pushBridgeHead(
+  accumulator: FlatAccumulator,
+  head: BridgeHeadPlan,
+  heightAt: (east: number, north: number) => number,
+  color: readonly [number, number, number],
+  edgeColor: readonly [number, number, number],
+): void {
+  const points = head.points;
+  if (points.length < 3) return;
+  const deckY = heightAt(head.center.east, head.center.north) + BRIDGE_HEAD_OFFSET_M;
+  pushPolygon(accumulator, points, () => deckY, color);
+  const inner = points.map((point) => ({
+    east: head.center.east + (point.east - head.center.east) * 0.84,
+    north: head.center.north + (point.north - head.center.north) * 0.84,
+  }));
+  pushRingBand(
+    accumulator,
+    inner,
+    points,
+    () => deckY + 0.02,
+    () => deckY,
+    edgeColor,
+  );
+}
 
 /* ----------------------------- 树木模板 ----------------------------- */
 
@@ -797,6 +1058,9 @@ export function buildParkDetail(input: ParkDetailBuildInput): ParkDetailBuild {
       reeds: layout.reedCount,
       platforms: layout.platformCount,
       connectors: layout.connectors.length,
+      railings: layout.railingCount,
+      railingMeters: Math.round(layout.railingMeters),
+      bridgeHeads: layout.bridgeHeads.length,
       signature: layout.signature,
       visible: true,
     },
