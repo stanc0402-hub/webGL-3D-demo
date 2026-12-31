@@ -24,12 +24,13 @@ function loadCity(city: string) {
     items: { name: string; ring: number[]; rings?: number[][] }[];
   };
   const roadFile = JSON.parse(readFileSync(join(ROOT, `public/assets/${city}/roads.json`), 'utf8')) as {
-    items: { class: string; path: number[] }[];
+    items: { name: string | null; class: string; path: number[] }[];
   };
   const roads: RoadObstacle[] = roadFile.items.map((road) => ({
     path: road.path,
     width: ROAD_WIDTH[road.class] ?? 9,
     roadClass: road.class,
+    name: road.name,
   }));
   const waterFile = JSON.parse(readFileSync(join(ROOT, `public/assets/${city}/water.json`), 'utf8')) as {
     areas: { name: string | null; type: string; ring?: number[] }[];
@@ -54,7 +55,7 @@ function loadCity(city: string) {
 
 describe('parkDetail：两城公园几何', () => {
   for (const city of ['zhuzhou', 'changsha'] as const) {
-    it(`${city}：≤130k 三角形、4 个乔木 + 1 个灌木 draw call、公园地面复用一个 draw call`, () => {
+    it(`${city}：≤165k 三角形、4 个乔木 + 1 个灌木 draw call、公园地面复用一个 draw call`, () => {
       const assets = loadCity(city);
       const layout = buildParkLayout(assets.parks, {
         cityId: city,
@@ -74,7 +75,7 @@ describe('parkDetail：两城公园几何', () => {
       expect(detail.stats.shrubDrawCalls).toBe(1);
       expect(detail.stats.shrubs).toBeGreaterThan(100);
       expect(detail.stats.flatDrawCalls).toBe(0);
-      expect(detail.stats.triangles).toBeLessThanOrEqual(130_000);
+      expect(detail.stats.triangles).toBeLessThanOrEqual(165_000);
       expect(detail.stats.triangles).toBeGreaterThan(20_000);
       expect(detail.stats.walkways).toBeGreaterThan(0);
       expect(detail.stats.walkwayMeters).toBeGreaterThan(80);

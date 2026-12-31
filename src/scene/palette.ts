@@ -113,6 +113,12 @@ export const PARK_DETAIL = {
     plazaEdge: 0xc4b698,
     revetment: 0xc5bda9,
     revetmentWet: 0x8f8a7e,
+    /** M10 驳岸压顶（顶部收边）与石缝暗色 */
+    revetmentCoping: 0xdcd4c0,
+    revetmentJoint: 0xa79e8c,
+    /** 栏杆：扶手 / 立柱 */
+    railing: 0x7d6a58,
+    railingPost: 0x64523f,
     walkway: 0xe8cd97,
     walkwayEdge: 0xa9865a,
     platform: 0xcbb894,
@@ -134,6 +140,10 @@ export const PARK_DETAIL = {
     plazaEdge: 0xe0cdac,
     revetment: 0xd7cfb8,
     revetmentWet: 0x9d9688,
+    revetmentCoping: 0xefe7d2,
+    revetmentJoint: 0xb4ab97,
+    railing: 0x8a7059,
+    railingPost: 0x705741,
     walkway: 0xf6d79b,
     walkwayEdge: 0xb08a55,
     platform: 0xe4d0a6,

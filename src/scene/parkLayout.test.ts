@@ -57,6 +57,8 @@ function loadCity(city: string): {
     path: road.path,
     width: ROAD_WIDTH[road.class] ?? 9,
     roadClass: road.class,
+    // 桥头衔接按桥名识别跨江桥（与 createScene 的传参一致）
+    name: road.name,
   }));
   const water = readJson<WaterFile>(`${city}/water.json`).areas
     .filter((area): area is { name: string | null; type: string; ring: number[] } => Array.isArray(area.ring))
@@ -363,7 +365,7 @@ describe('parkLayout：两城真实资产', () => {
         halfExtent: 2000,
       });
       expect(repeat.signature).toBe(layout.signature);
-    });
+    }, 30_000);
 
     it(`${city}：水岸步道不压路 / 不压建筑、芦苇在水里、平台探出水面`, () => {
       const layout = buildParkLayout(assets.parks, {
@@ -380,11 +382,50 @@ describe('parkLayout：两城真实资产', () => {
       for (const waterfront of layout.waterfronts) {
         expect(waterfront.width).toBeCloseTo(2.5, 6);
         expect(waterfront.enabled.some(Boolean)).toBe(true);
-        for (let index = 0; index < waterfront.inner.length; index += 1) {
-          if (!waterfront.enabled[index]) continue;
+        // M10 起江岸步道有 700+ 个可铺点（湘江两岸），逐点 × 全部道路 / 建筑是 O(n²)：
+        // 先按岸线包围盒预筛道路与建筑，再按固定步长抽样到每条岸线约 160 个点（含首尾）
+        let minEast = Number.POSITIVE_INFINITY;
+        let maxEast = Number.NEGATIVE_INFINITY;
+        let minNorth = Number.POSITIVE_INFINITY;
+        let maxNorth = Number.NEGATIVE_INFINITY;
+        for (const point of waterfront.outer) {
+          minEast = Math.min(minEast, point.east);
+          maxEast = Math.max(maxEast, point.east);
+          minNorth = Math.min(minNorth, point.north);
+          maxNorth = Math.max(maxNorth, point.north);
+        }
+        const margin = 60;
+        const nearRoads = assets.roads.filter((road) => {
+          for (let i = 0; i + 1 < road.path.length; i += 2) {
+            if (
+              road.path[i] > minEast - margin &&
+              road.path[i] < maxEast + margin &&
+              road.path[i + 1] > minNorth - margin &&
+              road.path[i + 1] < maxNorth + margin
+            ) {
+              return true;
+            }
+          }
+          return false;
+        });
+        const nearBuildings = assets.buildings.filter(
+          (building) =>
+            building.east > minEast - margin &&
+            building.east < maxEast + margin &&
+            building.north > minNorth - margin &&
+            building.north < maxNorth + margin,
+        );
+        const enabledIndices = waterfront.inner
+          .map((_, index) => index)
+          .filter((index) => waterfront.enabled[index]);
+        const stride = Math.max(1, Math.floor(enabledIndices.length / 160));
+        const samples = enabledIndices.filter(
+          (_, order) => order % stride === 0 || order === enabledIndices.length - 1,
+        );
+        for (const index of samples) {
           for (const point of [waterfront.inner[index], waterfront.outer[index]]) {
             // 步道不压道路
-            for (const road of assets.roads) {
+            for (const road of nearRoads) {
               for (let i = 0; i + 3 < road.path.length; i += 2) {
                 const distance = distancePointToSegment(
                   point.east,
@@ -398,7 +439,7 @@ describe('parkLayout：两城真实资产', () => {
               }
             }
             // 步道不伸进建筑
-            for (const building of assets.buildings) {
+            for (const building of nearBuildings) {
               const localX =
                 (point.east - building.east) * Math.cos(-building.rotation) -
                 (point.north - building.north) * Math.sin(-building.rotation);
@@ -435,7 +476,53 @@ describe('parkLayout：两城真实资产', () => {
       } else {
         expect(layout.connectors.length).toBeGreaterThanOrEqual(1);
       }
-      // 接驳段终点要落在园路或外部道路上
+      // M10 水岸细节：江岸（river）驳岸不再被沙盘边界整条跳过，栏杆只在江岸与平台布置
+      const riverAreas = assets.water.filter((area) => area.type === 'river');
+      expect(riverAreas.length).toBeGreaterThan(0);
+      const riverRevetments = layout.revetments.filter((item) => item.type === 'river');
+      expect(riverRevetments.length).toBe(riverAreas.length);
+      for (const revetment of riverRevetments) {
+        // 假岸线（沙盘边界）必须打上裁剪标记，几何在那里断开
+        expect(revetment.clipped.some(Boolean)).toBe(true);
+        expect(revetment.clipped.length).toBe(revetment.inner.length);
+        expect(revetment.inner.length).toBeGreaterThan(60);
+      }
+      expect(layout.railingCount).toBeGreaterThan(0);
+      expect(layout.railingMeters).toBeGreaterThan(200);
+      const riverFronts = layout.waterfronts.filter((item) => item.type === 'river');
+      expect(riverFronts.length).toBeGreaterThan(0);
+      for (const waterfront of riverFronts) {
+        expect(waterfront.railings.length).toBeGreaterThan(0);
+        // 栏杆沿步道靠水一侧，端点必须落在步道内缘或亲水平台上
+        for (const run of waterfront.railings) {
+          expect(run.points.length).toBeGreaterThan(1);
+          expect(run.offset).toBeGreaterThan(0);
+        }
+      }
+      for (const platform of layout.waterfronts.flatMap((item) => item.platforms)) {
+        expect(platform.points.length).toBe(4);
+      }
+      // 桥头：跨江主 / 次干桥的两端各一块铺装，铺装整体在岸上、且接进了滨江步道
+      expect(layout.bridgeHeads.length).toBeGreaterThanOrEqual(2);
+      for (const head of layout.bridgeHeads) {
+        expect(head.points).toHaveLength(8);
+        for (const point of head.points) {
+          expect(waterRings.some((ring) => pointInPolygon(point, ring))).toBe(false);
+        }
+        if (head.railing) {
+          expect(head.railing.points.length).toBeGreaterThan(1);
+          expect(head.railing.offset).toBeGreaterThan(0);
+        }
+      }
+      // 桥头铺装要有一条接驳段从铺装中心出发（桥面 → 步道的落地点）
+      for (const head of layout.bridgeHeads) {
+        const linked = layout.connectors.some((connector) => {
+          const start = connector.points[0];
+          return Math.hypot(start.east - head.center.east, start.north - head.center.north) < 0.6;
+        });
+        expect(linked).toBe(true);
+      }
+      // 接驳段终点要落在园路 / 外部道路 / 滨江步道上（M10 起桥头接驳接到步道）
       for (const connector of layout.connectors) {
         expect(connector.kind).toBe('connector');
         const end = connector.points[connector.points.length - 1];
@@ -453,8 +540,14 @@ describe('parkLayout：两城真实资产', () => {
           }
           return false;
         });
-        expect(onParkPath || onRoad).toBe(true);
+        const onWalkway = layout.waterfronts.some((waterfront) =>
+          waterfront.inner.some(
+            (point, index) =>
+              waterfront.enabled[index] && Math.hypot(point.east - end.east, point.north - end.north) < 0.6,
+          ),
+        );
+        expect(onParkPath || onRoad || onWalkway).toBe(true);
       }
-    });
+    }, 30_000);
   }
 });

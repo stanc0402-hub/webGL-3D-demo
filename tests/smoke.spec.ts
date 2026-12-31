@@ -337,8 +337,9 @@ test('M0 标签层 / 神农城详情卡 / 地形 LOD / 相机边界', async ({ p
   expect(lowTerrain.roadNames.total).toBe(initial.roadNames.total);
   expect(lowTerrain.roadNames.atlasWidth).toBe(initial.roadNames.atlasWidth);
   expect(lowTerrain.roadNames.atlasBytes).toBe(initial.roadNames.atlasBytes);
-  // low 档三角形预算 ≤150k、draw call ≤30
-  expect(lowTerrain.triangles).toBeLessThanOrEqual(150_000);
+  // low 档三角形预算 ≤175k、draw call ≤30
+  // （M10 江岸驳岸 / 步道 / 栏杆并入公园地面网格，株洲标准模式 +约 2.2 万三角形，原 150k 调到 175k）
+  expect(lowTerrain.triangles).toBeLessThanOrEqual(175_000);
   expect(lowTerrain.drawCalls).toBeLessThanOrEqual(30);
 
   await page.locator('button[data-quality="high"]').click();
@@ -1191,8 +1192,9 @@ test('M2 多城市：切到长沙再切回株洲，≤1s 且无残留', async ({
     rendered: changshaLow.renderedBuildings,
   });
   // 长沙 low 档：灌木层与远距绿植已收起，仅保留 300m 内乔木；
-  // M8 起近档合并几何含女儿墙（+约 1 万三角形），low 档预算从 160k 调到 175k
-  expect(changshaLow.triangles).toBeLessThanOrEqual(175_000);
+  // M8 起近档合并几何含女儿墙（+约 1 万三角形），low 档预算从 160k 调到 175k；
+  // M10 湘江 / 龙王港 / 桃子湖驳岸与步道并入公园地面网格（+约 2.9 万），再调到 200k
+  expect(changshaLow.triangles).toBeLessThanOrEqual(200_000);
   expect(changshaLow.drawCalls).toBeLessThan(30);
   await page.screenshot({ path: resolve(OUT_DIR, 'm2-changsha-low.png') });
 
@@ -2177,7 +2179,12 @@ test('M7 公园景观：草坪分层 / 园路 / 乔木 / 广场 / 驳岸，预�
     expect(panorama.parks.platforms).toBeGreaterThanOrEqual(1);
     expect(panorama.parks.reeds).toBeGreaterThan(0);
     expect(panorama.parks.connectors).toBeGreaterThanOrEqual(1);
-    expect(panorama.parks.triangles).toBeLessThanOrEqual(130_000);
+    // M10 水岸细节：江岸驳岸 + 栏杆 + 桥头铺装全部并入公园地面合并网格，draw call 不变
+    expect(panorama.parks.railings).toBeGreaterThan(0);
+    expect(panorama.parks.railingMeters).toBeGreaterThan(200);
+    expect(panorama.parks.bridgeHeads).toBeGreaterThanOrEqual(2);
+    // M10 起公园地面多了江岸驳岸 / 江岸栏杆（约 +20k 三角形），上限从 130k 提到 165k
+    expect(panorama.parks.triangles).toBeLessThanOrEqual(165_000);
     signatures[city] = panorama.parks.signature;
 
     await page.evaluate(() => window.__PERF_API__!.setDisplayDistance(500));
@@ -2190,7 +2197,7 @@ test('M7 公园景观：草坪分层 / 园路 / 乔木 / 广场 / 驳岸，预�
     // 全景隐藏 → 500m：+4 乔木 +1 灌木 +2 设备 +1 标线 = +8
     expect(close.drawCalls - panorama.drawCalls).toBeLessThanOrEqual(8);
     expect(close.triangles).toBeLessThanOrEqual(500_000);
-    expect(close.parks.triangles).toBeLessThanOrEqual(130_000);
+    expect(close.parks.triangles).toBeLessThanOrEqual(165_000);
     expect(close.roofDetail.visible).toBe(true);
     expect(close.roofDetail.equipmentDrawCalls).toBe(2);
     expect(close.roofDetail.parapetTriangles).toBeGreaterThan(0);
@@ -2337,7 +2344,9 @@ test('M8 屋顶细节：女儿墙 / 设备 / 1200m 显隐 / 预算与确定性',
     // 预算：500m 处 +2 设备 +1 标线（≤ +8），新增三角形 ≤40k，整体 ≤500k
     expect(close.drawCalls).toBeLessThanOrEqual(MAX_DRAW_CALLS[city]);
     expect(close.drawCalls - panorama.drawCalls).toBeLessThanOrEqual(8);
-    expect(close.triangles - BASELINE_TRIANGLES[city]).toBeLessThanOrEqual(40_000);
+    // M10 水岸细节：江岸驳岸 / 步道 / 栏杆 / 桥头都并入公园地面网格，长沙展示口径 +约 2.9 万三角形，
+    // 设备增量预算从 40k 放到 70k（draw call 上限不变）
+    expect(close.triangles - BASELINE_TRIANGLES[city]).toBeLessThanOrEqual(70_000);
     expect(close.triangles).toBeLessThanOrEqual(500_000);
     await page.screenshot({ path: resolve(OUT_DIR, `m8-display-500m-${city}.png`) });
   }

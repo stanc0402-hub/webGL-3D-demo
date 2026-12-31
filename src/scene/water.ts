@@ -103,17 +103,18 @@ uniform vec3 uFoamColor;
 
 varying vec3 vWaterWorld;
 
-vec3 waveNormal( vec2 p, float t ) {
-  // 第一层：宏观长波
-  float a1 = sin( dot( p, vec2( 0.048, 0.032 ) ) + t * 0.9 );
-  float a2 = sin( dot( p, vec2( -0.021, 0.061 ) ) * 1.3 - t * 0.7 );
-  // 第二层：细节短波
-  float a3 = sin( dot( p, vec2( 0.17, -0.13 ) ) * 2.1 + t * 1.6 );
-  vec2 grad =
-    vec2( 0.048, 0.032 ) * cos( dot( p, vec2( 0.048, 0.032 ) ) + t * 0.9 ) * 0.55 +
-    vec2( -0.021, 0.061 ) * cos( dot( p, vec2( -0.021, 0.061 ) ) * 1.3 - t * 0.7 ) * 0.52 +
-    vec2( 0.17, -0.13 ) * cos( dot( p, vec2( 0.17, -0.13 ) ) * 2.1 + t * 1.6 ) * 0.16;
-  return normalize( vec3( -grad.x, 1.0, -grad.y ) );
+vec3 waveNormal( vec2 p, float t, float amplitude ) {
+  // 三层：长涌浪（λ≈60m）/ 中波（λ≈18m）/ 细波纹（λ≈6m）。
+  // 上一轮只有长波，近景是一条条几十米长的亮带；M10 加入更短的两层，
+  // 水面读起来才是「轻微波纹」而不是斜条纹。
+  vec2 k1 = vec2( 0.105, 0.072 );
+  vec2 k2 = vec2( -0.23, 0.34 );
+  vec2 k3 = vec2( 0.71, -0.55 );
+  float p1 = dot( p, k1 ) + t * 0.8;
+  float p2 = dot( p, k2 ) - t * 1.15;
+  float p3 = dot( p, k3 ) + t * 1.9;
+  vec2 grad = k1 * cos( p1 ) * 0.18 + k2 * cos( p2 ) * 0.2 + k3 * cos( p3 ) * 0.11;
+  return normalize( vec3( -grad.x * amplitude, 1.0, -grad.y * amplitude ) );
 }
 
 void main() {
@@ -133,18 +134,28 @@ void main() {
   if ( depth <= 0.02 ) discard;
 
   vec3 viewDir = normalize( cameraPosition - vWaterWorld );
-  vec3 normal = waveNormal( vWaterWorld.xz, uTime );
-  // uSimplify 是连续系数（全景 1 / 近景 0），避免缩放时水面高光突然跳变
+  // uSimplify 是连续系数（全景 1 / 近景 0）：波纹只是变平，不归零，
+  // 全景里保留 35% 的起伏，避免水面变成一面死平的镜子
   float simplify = clamp( uSimplify, 0.0, 1.0 );
-  normal = normalize( mix( normal, vec3( 0.0, 1.0, 0.0 ), simplify ) );
+  vec3 normal = waveNormal( vWaterWorld.xz, uTime, mix( 1.0, 0.35, simplify ) );
+  normal = normalize( mix( normal, vec3( 0.0, 1.0, 0.0 ), simplify * 0.75 ) );
 
+  // 颜色分层：近岸（<3.6m）浅、江心（>5m）深，与菲涅尔叠加
+  float shallowBand = 1.0 - smoothstep( 0.3, 3.6, depth );
+  vec3 depthColor = mix( uDeepColor, uShallowColor, shallowBand * 0.85 );
+  vec3 shoreTint = mix( uShallowColor, uFoamColor, 0.26 );
   float fresnel = pow( 1.0 - max( dot( normal, viewDir ), 0.0 ), 3.0 );
-  vec3 color = mix( uDeepColor, uShallowColor, clamp( fresnel * 0.8 + 0.12, 0.0, 1.0 ) );
+  vec3 color = mix( depthColor, shoreTint, clamp( fresnel, 0.0, 1.0 ) * ( 0.3 + shallowBand * 0.45 ) );
 
   vec3 halfDir = normalize( uSunDir + viewDir );
   float specular = pow( max( dot( normal, halfDir ), 0.0 ), 96.0 );
-  float specularStrength = mix( 0.85, 0.25, simplify );
+  float specularStrength = mix( 0.42, 0.1, simplify );
   color += vec3( 1.0, 0.97, 0.9 ) * specular * specularStrength;
+
+  // 细波纹的明暗呼吸：只在水面内部，近景可见，全景几乎看不见
+  float sheen = sin( dot( vWaterWorld.xz, vec2( 0.62, 0.41 ) ) + uTime * 1.4 ) *
+    sin( dot( vWaterWorld.xz, vec2( -0.37, 0.73 ) ) - uTime * 1.05 );
+  color += vec3( 0.022 ) * sheen * ( 1.0 - simplify * 0.8 );
 
   float foam = ( 1.0 - smoothstep( 0.0, 1.2, depth ) ) * mix( 0.85, 0.45, simplify );
   color = mix( color, uFoamColor, foam );

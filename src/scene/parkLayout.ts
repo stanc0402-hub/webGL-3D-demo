@@ -28,6 +28,8 @@ export interface RoadObstacle {
   /** 路面总宽（米） */
   width: number;
   roadClass: string;
+  /** 道路名（桥名用于桥头衔接） */
+  name?: string | null;
 }
 
 export interface WaterPolygon {
@@ -137,6 +139,8 @@ export interface WaterRevetmentPlan {
   width: number;
   /** 逐顶点朝陆地的单位法线（步道 / 平台继续外扩用） */
   normals: ParkPoint[];
+  /** 沙盘边界裁剪点：该处不生成驳岸，避免沿方框边缘立一堵墙 */
+  clipped: boolean[];
 }
 
 /** 水岸芦苇丛（单丛：位置 + 高度 + 朝向 + 尺度） */
@@ -153,9 +157,11 @@ export interface WaterPlatformPlan {
   center: ParkPoint;
   /** 平台铺装多边形（首尾不重复） */
   points: ParkPoint[];
+  /** 临水三边的栏杆折线（p0→p1→p2→p3，靠岸一侧留出入口） */
+  rail: ParkPoint[];
 }
 
-/** 水岸步道：沿水面多边形的 2.5m 步道环 + 芦苇 + 亲水平台 */
+/** 水岸步道：沿水面多边形的 2.5m 步道环 + 芦苇 + 亲水平台 + 栏杆 */
 export interface WaterfrontPlan {
   name: string | null;
   type: string | null;
@@ -168,6 +174,39 @@ export interface WaterfrontPlan {
   enabled: boolean[];
   reeds: ReedPlan[];
   platforms: WaterPlatformPlan[];
+  /** 栏杆折线：江岸步道靠水一侧 + 亲水平台临水三边 */
+  railings: WaterRailingPlan[];
+}
+
+/** 栏杆高度（米）：扶手顶到地面 */
+export const RAILING_HEIGHT_M = 1.06;
+/** 水岸步道铺装相对地面的抬高（米）：栏杆基线同步抬高，否则会埋进步道下面 */
+export const WALKWAY_OFFSET_M = 0.9;
+/** 亲水平台铺装相对地面的抬高（米） */
+export const PLATFORM_DECK_OFFSET_M = 0.55;
+
+/** 一段栏杆：走向折线 + 相对地面的基线抬高（步道 / 平台 / 桥头铺装各不相同） */
+export interface WaterRailingPlan {
+  points: ParkPoint[];
+  offset: number;
+}
+
+/** 桥头铺装相对地面的抬高（米） */
+export const BRIDGE_HEAD_OFFSET_M = 0.62;
+
+/**
+ * 桥头与江岸步道的衔接点。
+ * 桥面是精模，这里只补桥头铺装 + 到滨江步道的接驳，避免桥头「悬在空中」。
+ */
+export interface BridgeHeadPlan {
+  /** 桥名（与 roads.json 同名） */
+  name: string;
+  /** 桥头铺装中心（岸上） */
+  center: ParkPoint;
+  /** 8 边铺装轮廓 */
+  points: ParkPoint[];
+  /** 铺装临水一侧的栏杆折线（可为空） */
+  railing: WaterRailingPlan | null;
 }
 
 export interface ParkLayout {
@@ -175,8 +214,10 @@ export interface ParkLayout {
   parks: ParkPlan[];
   revetments: WaterRevetmentPlan[];
   waterfronts: WaterfrontPlan[];
-  /** 水岸步道接驳段（步道 ↔ 园路 / 外部道路） */
+  /** 水岸步道接驳段（步道 ↔ 园路 / 外部道路 / 桥头） */
   connectors: ParkPathPlan[];
+  /** 桥头铺装与滨江步道的衔接点（跨江桥两端各一个） */
+  bridgeHeads: BridgeHeadPlan[];
   /** 灌木层（沿园路 / 水岸成带 + 第 5 类矮灌木） */
   shrubs: ParkShrubPlan[];
   treeCount: number;
@@ -192,6 +233,9 @@ export interface ParkLayout {
   walkwayMeters: number;
   reedCount: number;
   platformCount: number;
+  /** 栏杆折线条数 / 总长（米） */
+  railingCount: number;
+  railingMeters: number;
   /** 布局签名：树坐标 + 物种 + 尺寸的 FNV-1a 哈希 */
   signature: string;
 }
@@ -303,8 +347,28 @@ export function pointInPolygon(point: ParkPoint, ring: readonly ParkPoint[]): bo
   return inside;
 }
 
+/** 多边形包围盒缓存：江面环有 700+ 个顶点，逐点做奇偶判定前先用包围盒挡掉绝大多数环 */
+const ringBoxCache = new WeakMap<readonly ParkPoint[], Box>();
+
+function ringBox(ring: readonly ParkPoint[]): Box {
+  const cached = ringBoxCache.get(ring);
+  if (cached) return cached;
+  const box = bboxOf(ring);
+  ringBoxCache.set(ring, box);
+  return box;
+}
+
 export function pointInAnyPolygon(point: ParkPoint, rings: readonly (readonly ParkPoint[])[]): boolean {
   for (const ring of rings) {
+    const box = ringBox(ring);
+    if (
+      point.east < box.minEast ||
+      point.east > box.maxEast ||
+      point.north < box.minNorth ||
+      point.north > box.maxNorth
+    ) {
+      continue;
+    }
     if (pointInPolygon(point, ring)) return true;
   }
   return false;
@@ -860,7 +924,7 @@ function buildPatches(
     if (water.some((ring) => pointInPolygon(candidate, ring) || distanceToRing(candidate, ring) < 8)) {
       continue;
     }
-    if (buildings.length > 0 && distanceToBuildings(candidate, buildings) < 4) continue;
+    if (buildings.length > 0 && distanceToBuildings(candidate, buildings, 4) < 4) continue;
     let radius = Math.min(30, Math.max(7, scale * (0.06 + rng() * 0.1)));
     let polygon = makeCircle(candidate, radius, 9 + Math.floor(rng() * 4), rng, 0.28);
     for (let shrink = 0; shrink < 4; shrink += 1) {
@@ -907,9 +971,153 @@ function roadsNearRing(
   });
 }
 
-function distanceToBuildings(point: ParkPoint, buildings: readonly BuildingObstacle[]): number {
-  let best = Number.POSITIVE_INFINITY;
-  for (const building of buildings) {
+/* ----------------------------- 空间索引 ----------------------------- */
+
+/**
+ * 岸线逐点避让要反复问「附近有没有道路 / 建筑」。
+ * M10 之后江面岸线有 1000+ 个点，逐点全量遍历 8000 条道路线段会让切城同步耗时翻倍，
+ * 因此按 64m 均匀网格给道路线段与建筑分桶，查询只看 3×3 个格子。
+ */
+const GRID_CELL_M = 64;
+/** 道路线段进网格前的最大切块长度（米）：长直路否则会把包围盒覆盖的上百个格子都塞一遍 */
+const GRID_ROAD_CHUNK_M = 32;
+
+interface GridIndex<T> {
+  cell: number;
+  buckets: Map<string, T[]>;
+}
+
+interface Box {
+  minEast: number;
+  minNorth: number;
+  maxEast: number;
+  maxNorth: number;
+}
+
+function gridKey(ix: number, iy: number): string {
+  return `${ix}:${iy}`;
+}
+
+function buildGrid<T>(items: readonly T[], bounds: (item: T) => Box, cell = GRID_CELL_M): GridIndex<T> {
+  const buckets = new Map<string, T[]>();
+  for (const item of items) {
+    const box = bounds(item);
+    const startX = Math.floor(box.minEast / cell);
+    const endX = Math.floor(box.maxEast / cell);
+    const startY = Math.floor(box.minNorth / cell);
+    const endY = Math.floor(box.maxNorth / cell);
+    for (let ix = startX; ix <= endX; ix += 1) {
+      for (let iy = startY; iy <= endY; iy += 1) {
+        const key = gridKey(ix, iy);
+        const bucket = buckets.get(key);
+        if (bucket) bucket.push(item);
+        else buckets.set(key, [item]);
+      }
+    }
+  }
+  return { cell, buckets };
+}
+
+/** 半径内的候选（可能重复，调用方只做「有没有 / 最小距离」，重复不影响结果） */
+function queryGrid<T>(index: GridIndex<T>, point: ParkPoint, radius: number): T[] {
+  const found: T[] = [];
+  const startX = Math.floor((point.east - radius) / index.cell);
+  const endX = Math.floor((point.east + radius) / index.cell);
+  const startY = Math.floor((point.north - radius) / index.cell);
+  const endY = Math.floor((point.north + radius) / index.cell);
+  for (let ix = startX; ix <= endX; ix += 1) {
+    for (let iy = startY; iy <= endY; iy += 1) {
+      const bucket = index.buckets.get(gridKey(ix, iy));
+      if (bucket) for (const item of bucket) found.push(item);
+    }
+  }
+  return found;
+}
+
+interface RoadGrid {
+  index: GridIndex<RoadSegment>;
+  maxHalfWidth: number;
+}
+
+const roadGridCache = new WeakMap<readonly RoadSegment[], RoadGrid>();
+const buildingGridCache = new WeakMap<readonly BuildingObstacle[], GridIndex<BuildingObstacle>>();
+
+/** 道路线段按 32m 切块后入网格；`maxHalfWidth` 决定查询半径的下限 */
+function roadGridFor(roads: readonly RoadSegment[]): RoadGrid {
+  const cached = roadGridCache.get(roads);
+  if (cached) return cached;
+  const chunks: RoadSegment[] = [];
+  let maxHalfWidth = 0;
+  for (const road of roads) {
+    maxHalfWidth = Math.max(maxHalfWidth, road.width / 2);
+    const length = Math.hypot(road.b.east - road.a.east, road.b.north - road.a.north);
+    const steps = Math.max(1, Math.ceil(length / GRID_ROAD_CHUNK_M));
+    for (let step = 0; step < steps; step += 1) {
+      const from = step / steps;
+      const to = (step + 1) / steps;
+      chunks.push({
+        a: {
+          east: road.a.east + (road.b.east - road.a.east) * from,
+          north: road.a.north + (road.b.north - road.a.north) * from,
+        },
+        b: {
+          east: road.a.east + (road.b.east - road.a.east) * to,
+          north: road.a.north + (road.b.north - road.a.north) * to,
+        },
+        width: road.width,
+        roadClass: road.roadClass,
+      });
+    }
+  }
+  const grid: RoadGrid = {
+    index: buildGrid(chunks, (chunk) => ({
+      minEast: Math.min(chunk.a.east, chunk.b.east),
+      maxEast: Math.max(chunk.a.east, chunk.b.east),
+      minNorth: Math.min(chunk.a.north, chunk.b.north),
+      maxNorth: Math.max(chunk.a.north, chunk.b.north),
+    })),
+    maxHalfWidth,
+  };
+  roadGridCache.set(roads, grid);
+  return grid;
+}
+
+function buildingGridFor(buildings: readonly BuildingObstacle[]): GridIndex<BuildingObstacle> {
+  const cached = buildingGridCache.get(buildings);
+  if (cached) return cached;
+  const grid = buildGrid(buildings, (building) => {
+    const radius = Math.hypot(building.width, building.depth) / 2;
+    return {
+      minEast: building.east - radius,
+      maxEast: building.east + radius,
+      minNorth: building.north - radius,
+      maxNorth: building.north + radius,
+    };
+  });
+  buildingGridCache.set(buildings, grid);
+  return grid;
+}
+
+/** 点周围 32m 内的道路线段（连接段找最近道路用；返回值与全量遍历等价） */
+function nearbyRoadSegments(
+  roads: readonly RoadSegment[],
+  point: ParkPoint,
+  radius: number,
+): readonly RoadSegment[] {
+  if (roads.length < 64) return roads;
+  const grid = roadGridFor(roads);
+  return queryGrid(grid.index, point, radius + grid.maxHalfWidth);
+}
+
+function distanceToBuildings(
+  point: ParkPoint,
+  buildings: readonly BuildingObstacle[],
+  limit = 8,
+): number {
+  let best = limit;
+  const candidates =
+    buildings.length >= 32 ? queryGrid(buildingGridFor(buildings), point, limit) : buildings;
+  for (const building of candidates) {
     const dx = point.east - building.east;
     const dy = point.north - building.north;
     const cos = Math.cos(-building.rotation);
@@ -934,12 +1142,23 @@ function isTreePositionValid(point: ParkPoint, context: TreeContext): boolean {
       return false;
     }
   }
-  if (context.buildings.length > 0 && distanceToBuildings(point, context.buildings) < TREE_BUILDING_MARGIN) {
+  if (context.buildings.length > 0 && distanceToBuildings(point, context.buildings, TREE_BUILDING_MARGIN) < TREE_BUILDING_MARGIN) {
     return false;
   }
+  const treeWaterReach = context.waterReach + TREE_WATER_CLEARANCE;
   for (const water of context.water) {
+    // 包围盒 + 避让半径先挡掉远处的湖面，江面环有上千个顶点，逐个算距离太贵
+    const box = ringBox(water);
+    if (
+      point.east < box.minEast - treeWaterReach ||
+      point.east > box.maxEast + treeWaterReach ||
+      point.north < box.minNorth - treeWaterReach ||
+      point.north > box.maxNorth + treeWaterReach
+    ) {
+      continue;
+    }
     if (pointInPolygon(point, water)) return false;
-    if (distanceToRing(point, water) < context.waterReach + TREE_WATER_CLEARANCE) return false;
+    if (distanceToRing(point, water) < treeWaterReach) return false;
   }
   for (const road of context.roads) {
     if (
@@ -1081,10 +1300,20 @@ function isShrubPositionValid(point: ParkPoint, context: ShrubContext): boolean 
       return false;
     }
   }
-  if (context.buildings.length > 0 && distanceToBuildings(point, context.buildings) < 1.8) return false;
+  if (context.buildings.length > 0 && distanceToBuildings(point, context.buildings, 1.8) < 1.8) return false;
+  const shrubWaterReach = context.waterReach + 0.4;
   for (const water of context.water) {
+    const box = ringBox(water);
+    if (
+      point.east < box.minEast - shrubWaterReach ||
+      point.east > box.maxEast + shrubWaterReach ||
+      point.north < box.minNorth - shrubWaterReach ||
+      point.north > box.maxNorth + shrubWaterReach
+    ) {
+      continue;
+    }
     if (pointInPolygon(point, water)) return false;
-    if (distanceToRing(point, water) < context.waterReach + 0.4) return false;
+    if (distanceToRing(point, water) < shrubWaterReach) return false;
   }
   for (const road of context.roads) {
     if (
@@ -1196,6 +1425,119 @@ function buildWaterfrontShrubs(
   }
 }
 
+/* ----------------------------- 岸线裁剪 ----------------------------- */
+
+/** 顶点落在沙盘边界上的判定容限（米） */
+const BOUNDARY_EPSILON = 1e-3;
+/** 江面多边形重采样间距（米）：粗粒度岸线按此细分后驳岸 / 步道才能贴住地形 */
+const RIVER_RESAMPLE_M = 12;
+
+/**
+ * Sutherland–Hodgman：把闭合环裁到 ±half 方框内。
+ * 输出 `clipped` 标记落在方框边界上的顶点——这些点来自「假岸线」（江面被沙盘切断），
+ * 驳岸与步道在这些点处断开，避免沿方框边缘立一堵墙。
+ */
+export function clipRingToBox(
+  ring: readonly ParkPoint[],
+  half: number,
+): { points: ParkPoint[]; clipped: boolean[] } {
+  const planes = [
+    { key: 'east' as const, boundary: -half, sign: 1 },
+    { key: 'east' as const, boundary: half, sign: -1 },
+    { key: 'north' as const, boundary: -half, sign: 1 },
+    { key: 'north' as const, boundary: half, sign: -1 },
+  ];
+  let points = ring.map((point) => ({ east: point.east, north: point.north }));
+  let clipped = points.map(() => false);
+  for (const plane of planes) {
+    if (points.length === 0) break;
+    const inside = (point: ParkPoint): boolean => (point[plane.key] - plane.boundary) * plane.sign >= 0;
+    const nextPoints: ParkPoint[] = [];
+    const nextClipped: boolean[] = [];
+    for (let index = 0; index < points.length; index += 1) {
+      const current = points[index];
+      const previous = points[(index - 1 + points.length) % points.length];
+      const currentInside = inside(current);
+      const previousInside = inside(previous);
+      if (currentInside !== previousInside) {
+        const from = previous[plane.key];
+        const to = current[plane.key];
+        const t = Math.abs(to - from) < 1e-9 ? 0 : (plane.boundary - from) / (to - from);
+        nextPoints.push({
+          east: previous.east + (current.east - previous.east) * t,
+          north: previous.north + (current.north - previous.north) * t,
+        });
+        nextClipped.push(true);
+      }
+      if (currentInside) {
+        nextPoints.push(current);
+        nextClipped.push(clipped[index]);
+      }
+    }
+    points = nextPoints;
+    clipped = nextClipped;
+  }
+  // 原始顶点也可能正好压在方框边上（湘江沿 y=±2000 进出场），统一标记为裁剪点
+  for (let index = 0; index < points.length; index += 1) {
+    if (
+      Math.abs(points[index].east) >= half - BOUNDARY_EPSILON ||
+      Math.abs(points[index].north) >= half - BOUNDARY_EPSILON
+    ) {
+      clipped[index] = true;
+    }
+  }
+  // 去掉连续重复点（裁剪后相邻边会产生重合顶点）
+  const uniquePoints: ParkPoint[] = [];
+  const uniqueClipped: boolean[] = [];
+  for (let index = 0; index < points.length; index += 1) {
+    const point = points[index];
+    const previous = uniquePoints[uniquePoints.length - 1];
+    if (previous && Math.hypot(previous.east - point.east, previous.north - point.north) < 1e-6) {
+      uniqueClipped[uniqueClipped.length - 1] = uniqueClipped[uniqueClipped.length - 1] || clipped[index];
+      continue;
+    }
+    uniquePoints.push(point);
+    uniqueClipped.push(clipped[index]);
+  }
+  while (uniquePoints.length > 1) {
+    const first = uniquePoints[0];
+    const last = uniquePoints[uniquePoints.length - 1];
+    if (Math.hypot(first.east - last.east, first.north - last.north) >= 1e-6) break;
+    uniquePoints.pop();
+    uniqueClipped.pop();
+  }
+  return { points: uniquePoints, clipped: uniqueClipped };
+}
+
+/** 边长超过 maxSegment 的岸段等分加密；落在方框边界上的加密点继承裁剪标记 */
+export function densifyRing(
+  points: readonly ParkPoint[],
+  clipped: readonly boolean[],
+  maxSegment: number,
+): { points: ParkPoint[]; clipped: boolean[] } {
+  if (points.length < 3) return { points: [...points], clipped: [...clipped] };
+  const outPoints: ParkPoint[] = [];
+  const outClipped: boolean[] = [];
+  for (let index = 0; index < points.length; index += 1) {
+    const current = points[index];
+    const next = points[(index + 1) % points.length];
+    outPoints.push({ east: current.east, north: current.north });
+    outClipped.push(clipped[index]);
+    const length = Math.hypot(next.east - current.east, next.north - current.north);
+    if (length <= maxSegment) continue;
+    const steps = Math.ceil(length / maxSegment);
+    for (let step = 1; step < steps; step += 1) {
+      const t = step / steps;
+      outPoints.push({
+        east: current.east + (next.east - current.east) * t,
+        north: current.north + (next.north - current.north) * t,
+      });
+      outClipped.push(clipped[index] && clipped[(index + 1) % points.length]);
+    }
+  }
+  return { points: outPoints, clipped: outClipped };
+}
+
 /* ----------------------------- 驳岸 ----------------------------- */
 
 function buildRevetment(
@@ -1203,16 +1545,27 @@ function buildRevetment(
   width: number,
   halfExtent: number,
 ): WaterRevetmentPlan | null {
-  const ring = flatToPoints(water.ring);
-  if (ring.length < 3) return null;
-  // 跨越沙盘边界的水面（长沙湘江）直接跳过：裁一条直边会把弯曲岸线切成直角
-  if (ring.some((point) => Math.abs(point.east) > halfExtent - 8 || Math.abs(point.north) > halfExtent - 8)) {
-    return null;
+  const raw = flatToPoints(water.ring);
+  if (raw.length < 3) return null;
+  // 跨越沙盘边界的水面（湘江 / 咸嘉湖）先裁到方框内：假岸线标记为 clipped，
+  // 渲染时在那一段断开，既不立墙也不把弯曲岸线切成直角
+  const crossesBoundary = raw.some(
+    (point) => Math.abs(point.east) > halfExtent - 8 || Math.abs(point.north) > halfExtent - 8,
+  );
+  let ring = raw;
+  let clipped = raw.map(() => false);
+  if (crossesBoundary) {
+    const clippedRing = clipRingToBox(raw, halfExtent - 6);
+    if (clippedRing.points.length < 4) return null;
+    const densified = densifyRing(clippedRing.points, clippedRing.clipped, RIVER_RESAMPLE_M);
+    ring = densified.points;
+    clipped = densified.clipped;
   }
   const counterClockwise = signedArea(ring) > 0;
   const inner: ParkPoint[] = [];
   const outer: ParkPoint[] = [];
   const normals: ParkPoint[] = [];
+  const keptClipped: boolean[] = [];
   for (let index = 0; index < ring.length; index += 1) {
     const previous = ring[(index - 1 + ring.length) % ring.length];
     const current = ring[index];
@@ -1238,6 +1591,7 @@ function buildRevetment(
     inner.push(current);
     outer.push({ east: current.east + nx * width, north: current.north + ny * width });
     normals.push({ east: nx, north: ny });
+    keptClipped.push(clipped[index]);
   }
   if (inner.length < 3) return null;
   return {
@@ -1247,6 +1601,7 @@ function buildRevetment(
     outer,
     width,
     normals,
+    clipped: keptClipped,
   };
 }
 
@@ -1260,7 +1615,9 @@ interface WaterfrontContext {
 }
 
 function isRoadClear(point: ParkPoint, roads: readonly RoadSegment[], clearance: number): boolean {
-  for (const road of roads) {
+  // 道路多时走网格索引：查询半径盖住最宽道路的半宽 + 避让距离
+  const candidates = nearbyRoadSegments(roads, point, clearance);
+  for (const road of candidates) {
     if (
       distancePointToSegment(point.east, point.north, road.a.east, road.a.north, road.b.east, road.b.north) <
       road.width / 2 + clearance
@@ -1284,13 +1641,11 @@ function isWaterfrontPointClear(
     return false;
   }
   if (!options.skipRoads && !isRoadClear(point, context.roads, WALKWAY_CLEARANCE)) return false;
-  if (distanceToBuildings(point, context.buildings) < (options.buildingMargin ?? WALKWAY_CLEARANCE)) {
+  if (distanceToBuildings(point, context.buildings, options.buildingMargin ?? WALKWAY_CLEARANCE) < (options.buildingMargin ?? WALKWAY_CLEARANCE)) {
     return false;
   }
   if (!options.allowWater) {
-    for (const ring of context.waterRings) {
-      if (pointInPolygon(point, ring)) return false;
-    }
+    if (pointInAnyPolygon(point, context.waterRings)) return false;
   }
   return true;
 }
@@ -1312,8 +1667,9 @@ function buildWaterfront(
     north: point.north + normals[index].north * WALKWAY_WIDTH,
   }));
 
-  // 逐顶点判定可铺：道路 / 建筑 / 边界 / 水面遮挡处跳过，形成自然断口
+  // 逐顶点判定可铺：道路 / 建筑 / 沙盘边界 / 水面遮挡处跳过，形成自然断口
   const enabled = outer.map((point, index) => {
+    if (revetment.clipped[index]) return false;
     const mid = {
       east: point.east - normals[index].east * (WALKWAY_WIDTH / 2),
       north: point.north - normals[index].north * (WALKWAY_WIDTH / 2),
@@ -1328,6 +1684,10 @@ function buildWaterfront(
   });
 
   if (!enabled.some(Boolean)) return null;
+  // 栏杆只在江岸（river）布置：湖岸公园用石质压边，加栏杆会挡住亲水视线
+  const railings: WaterRailingPlan[] = collectRailingRuns(inner, enabled, water.type === 'river').map(
+    (points) => ({ points, offset: WALKWAY_OFFSET_M }),
+  );
   const platforms: WaterPlatformPlan[] = [];
   const runs: { start: number; length: number }[] = [];
   const count = enabled.length;
@@ -1388,6 +1748,8 @@ function buildWaterfront(
     platforms.push({
       center: { east: shore.east, north: shore.north },
       points,
+      // 临水三边（p0→p1→p2→p3）拉栏杆，p3→p0 是靠岸一侧，留出入口
+      rail: [points[0], points[1], points[2], points[3]],
     });
   }
 
@@ -1457,6 +1819,7 @@ function buildWaterfront(
     }
   }
 
+  // 亲水平台栏杆跟着平台铺装走（基线与铺装同高），所以挂在平台计划里，由渲染侧按平台标高拉起来
   return {
     name: water.name ?? null,
     type: water.type ?? null,
@@ -1466,7 +1829,45 @@ function buildWaterfront(
     enabled,
     reeds,
     platforms,
+    railings,
   };
+}
+
+/**
+ * 栏杆走向：把「连续可铺」的岸段串成折线（步道靠水一侧）。
+ * 只有一整圈都可铺时首尾相接，否则在断口处断开，栏杆不会横穿路口。
+ */
+function collectRailingRuns(
+  inner: readonly ParkPoint[],
+  enabled: readonly boolean[],
+  wanted: boolean,
+): ParkPoint[][] {
+  const runs: ParkPoint[][] = [];
+  const count = Math.min(inner.length, enabled.length);
+  if (!wanted || count < 3) return runs;
+  const passable = (index: number): boolean => enabled[index] && enabled[(index + 1) % count];
+  let start = -1;
+  for (let index = 0; index < count; index += 1) {
+    if (passable(index) && !passable((index - 1 + count) % count)) {
+      start = index;
+      break;
+    }
+  }
+  if (start < 0) start = passable(0) ? 0 : -1;
+  if (start < 0) return runs;
+  let run: ParkPoint[] = [];
+  for (let step = 0; step < count; step += 1) {
+    const index = (start + step) % count;
+    if (!passable(index)) {
+      if (run.length > 1 && polylineLength(run) >= 12) runs.push(run);
+      run = [];
+      continue;
+    }
+    if (run.length === 0) run.push(inner[index]);
+    run.push(inner[(index + 1) % count]);
+  }
+  if (run.length > 1 && polylineLength(run) >= 12) runs.push(run);
+  return runs;
 }
 
 /** 步道接驳：优先接园路，其次接 40m 内的外部道路 */
@@ -1503,7 +1904,8 @@ function buildWaterfrontConnectors(
     if (!best) {
       // 没有园路可接：接到最近的外部道路（环湖步道通常自带 footway）
       for (const candidate of candidates) {
-        for (const road of context.roads) {
+        // 道路线段走网格索引：江岸 700+ 个候选点 × 8000 条线段是切城超时的主要来源
+        for (const road of nearbyRoadSegments(context.roads, candidate.point, WALKWAY_TO_ROAD_MAX_M)) {
           const pair = closestSegmentPair(
             candidate.point,
             candidate.point,
@@ -1552,6 +1954,207 @@ function buildWaterfrontConnectors(
     connectors.push({ points: curve, width: 3.2 + rng() * 0.6, kind: 'connector' });
   }
   return connectors;
+}
+
+/* ----------------------------- 桥头衔接 ----------------------------- */
+
+/** 只有面积够大的水面才按「江」处理桥头（小水塘不接桥） */
+const BRIDGE_WATER_MIN_AREA = 20000;
+/** 参与桥头衔接的道路等级：主干 / 次干（支路桥没有桥头广场） */
+const BRIDGE_ROAD_CLASSES = new Set(['primary', 'secondary']);
+/** 桥梁跨越宽度下限（米）：低于此值视为路口压到水面，不做桥头 */
+const BRIDGE_MIN_SPAN_M = 40;
+/** 两端桥头去重距离（米）：同名道路常有正反两段 */
+const BRIDGE_HEAD_DEDUPE_M = 30;
+/** 桥头铺装半径（米） */
+const BRIDGE_HEAD_RADIUS_M = 6.2;
+/** 桥头到滨江步道的最大接驳距离（米） */
+const BRIDGE_HEAD_TO_WALKWAY_M = 110;
+
+/** 折线两端各沿切线延长 extra 米（桥面数据常常止于水面，要靠延长线找岸） */
+function extendPolyline(points: readonly ParkPoint[], extra: number): ParkPoint[] {
+  const copies = points.map((point) => ({ east: point.east, north: point.north }));
+  if (copies.length < 2) return copies;
+  const start = copies[0];
+  const second = copies[1];
+  const end = copies[copies.length - 1];
+  const previous = copies[copies.length - 2];
+  const startDirection = normalizeDirection(start.east - second.east, start.north - second.north);
+  const endDirection = normalizeDirection(end.east - previous.east, end.north - previous.north);
+  return [
+    { east: start.east + startDirection.east * extra, north: start.north + startDirection.north * extra },
+    ...copies,
+    { east: end.east + endDirection.east * extra, north: end.north + endDirection.north * extra },
+  ];
+}
+
+/** 两条线段的交点（不含平行 / 端点外的情形） */
+function segmentIntersection(
+  a0: ParkPoint,
+  a1: ParkPoint,
+  b0: ParkPoint,
+  b1: ParkPoint,
+): ParkPoint | null {
+  const rx = a1.east - a0.east;
+  const ry = a1.north - a0.north;
+  const sx = b1.east - b0.east;
+  const sy = b1.north - b0.north;
+  const denominator = rx * sy - ry * sx;
+  if (Math.abs(denominator) < 1e-9) return null;
+  const t = ((b0.east - a0.east) * sy - (b0.north - a0.north) * sx) / denominator;
+  const u = ((b0.east - a0.east) * ry - (b0.north - a0.north) * rx) / denominator;
+  if (t < 0 || t > 1 || u < 0 || u > 1) return null;
+  return { east: a0.east + rx * t, north: a0.north + ry * t };
+}
+
+/**
+ * 折线与闭合水面的交点，按路径顺序返回。
+ * 用线段求交而不是顶点内外翻转：桥面道路常是一条两点直线，两端都在岸上，
+ * 翻转法根本采不到中间的过江段（株洲大桥 / 天元大桥就是这样）。
+ */
+function ringCrossings(points: readonly ParkPoint[], ring: readonly ParkPoint[]): ParkPoint[] {
+  const crossings: ParkPoint[] = [];
+  if (points.length < 2 || ring.length < 3) return crossings;
+  for (let index = 0; index + 1 < points.length; index += 1) {
+    for (let edge = 0; edge < ring.length; edge += 1) {
+      const hit = segmentIntersection(
+        points[index],
+        points[index + 1],
+        ring[edge],
+        ring[(edge + 1) % ring.length],
+      );
+      if (!hit) continue;
+      // 经过岸线顶点时相邻两条边会撞出同一个交点，按 1m 去重
+      if (crossings.some((item) => Math.hypot(item.east - hit.east, item.north - hit.north) < 1)) continue;
+      crossings.push(hit);
+      if (crossings.length >= 4) return crossings;
+    }
+  }
+  return crossings;
+}
+
+/**
+ * 桥头衔接：跨江主 / 次干桥的两端各补一块桥头铺装，并用一条接驳段连到最近的滨江步道点。
+ * 桥面本身是精模，这里只负责「桥头落地 + 步道接入」，不加任何新 draw call。
+ */
+function buildBridgeHeads(
+  roads: readonly RoadObstacle[],
+  waterRings: readonly ParkPoint[][],
+  waterfronts: readonly WaterfrontPlan[],
+  context: WaterfrontContext,
+  connectors: ParkPathPlan[],
+): BridgeHeadPlan[] {
+  const heads: BridgeHeadPlan[] = [];
+  const bigRings = waterRings.filter((ring) => ringArea(ring) >= BRIDGE_WATER_MIN_AREA);
+  if (bigRings.length === 0 || waterfronts.length === 0) return heads;
+
+  for (const road of roads) {
+    if (!road.name || !road.name.includes('桥')) continue;
+    if (!BRIDGE_ROAD_CLASSES.has(road.roadClass)) continue;
+    const path = flatToPoints(road.path);
+    if (path.length < 2) continue;
+    const extended = extendPolyline(path, 600);
+    for (const ring of bigRings) {
+      const crossings = ringCrossings(extended, ring);
+      if (crossings.length !== 2) continue;
+      const span = Math.hypot(
+        crossings[1].east - crossings[0].east,
+        crossings[1].north - crossings[0].north,
+      );
+      if (span < BRIDGE_MIN_SPAN_M) continue;
+      crossings.forEach((crossing, crossingIndex) => {
+        const other = crossings[1 - crossingIndex];
+        const outward = normalizeDirection(crossing.east - other.east, crossing.north - other.north);
+        const center = {
+          east: crossing.east + outward.east * (road.width / 2 + 3.4),
+          north: crossing.north + outward.north * (road.width / 2 + 3.4),
+        };
+        const duplicated = heads.some(
+          (head) =>
+            Math.hypot(head.center.east - center.east, head.center.north - center.north) < BRIDGE_HEAD_DEDUPE_M,
+        );
+        if (duplicated) return;
+        const rng = createRng(hashString(`bridge-head|${road.name}|${crossingIndex}|${Math.round(crossing.east)}`));
+        const points = makeCircle(center, BRIDGE_HEAD_RADIUS_M, 8, rng, 0.05);
+        // 桥头铺装必须整体落在岸上：不进水面、不压建筑、不出沙盘
+        const onLand = points.every((point) => {
+          if (Math.abs(point.east) > context.halfExtent - 10 || Math.abs(point.north) > context.halfExtent - 10) {
+            return false;
+          }
+          if (pointInAnyPolygon(point, context.waterRings)) return false;
+          // distanceToBuildings 在给定上限内返回最小距离（没有邻近建筑时返回上限值），这里用 >= 判定
+          return distanceToBuildings(point, context.buildings, 1.2) >= 1.2;
+        });
+        if (!onLand) return;
+
+        // 接驳段：桥头铺装 → 最近的滨江步道点
+        let best: { waterfront: WaterfrontPlan; index: number; distance: number } | null = null;
+        for (const waterfront of waterfronts) {
+          for (let index = 0; index < waterfront.inner.length; index += 1) {
+            if (!waterfront.enabled[index]) continue;
+            const target = waterfront.inner[index];
+            const distance = Math.hypot(target.east - center.east, target.north - center.north);
+            if (distance < 3 || distance > BRIDGE_HEAD_TO_WALKWAY_M) continue;
+            if (best && distance >= best.distance) continue;
+            best = { waterfront, index, distance };
+          }
+        }
+        let railingPlan: WaterRailingPlan | null = null;
+        if (best) {
+          const target = best.waterfront.inner[best.index];
+          const curve = hermiteCurve(
+            center,
+            outward,
+            target,
+            tangentAtIndex(best.waterfront.inner, best.index),
+            6,
+            0.32,
+          );
+          const clear = curve.every(
+            (point, index) =>
+              index === 0 ||
+              index === curve.length - 1 ||
+              isWaterfrontPointClear(point, context, {
+                allowWater: false,
+                buildingMargin: 0,
+                skipRoads: true,
+              }),
+          );
+          if (clear) {
+            connectors.push({ points: curve, width: 3.4, kind: 'connector' });
+            // 桥头临水一侧（铺装靠水半圈顶点）拉栏杆
+            const waterSide: number[] = [];
+            points.forEach((point, index) => {
+              const along =
+                (point.east - center.east) * outward.east + (point.north - center.north) * outward.north;
+              if (along < -BRIDGE_HEAD_RADIUS_M * 0.25) waterSide.push(index);
+            });
+            if (waterSide.length > 1) {
+              // 取连续弧：从最大缺口之后开始，避免折线横跨铺装
+              const sides = points.length;
+              let startAt = 0;
+              let largestGap = -1;
+              for (let index = 0; index < waterSide.length; index += 1) {
+                const gap =
+                  (waterSide[(index + 1) % waterSide.length] - waterSide[index] + sides) % sides;
+                if (gap > largestGap) {
+                  largestGap = gap;
+                  startAt = (index + 1) % waterSide.length;
+                }
+              }
+              const ordered = waterSide
+                .slice(startAt)
+                .concat(waterSide.slice(0, startAt))
+                .map((index) => points[index]);
+              railingPlan = { points: ordered, offset: BRIDGE_HEAD_OFFSET_M };
+            }
+          }
+        }
+        heads.push({ name: road.name ?? '', center, points, railing: railingPlan });
+      });
+    }
+  }
+  return heads;
 }
 
 
@@ -1624,8 +2227,8 @@ function buildForkBranch(
     // 终点落在公园边界上，pointInPolygon 不可靠：改用「离边界 < 0.5m」判定
     const onBoundary = index === curve.length - 1 && distanceToRing(point, mainRing) < 0.5;
     if (!onBoundary && !pointInPolygon(point, mainRing)) return false;
-    if (waterRings.some((ring) => pointInPolygon(point, ring))) return false;
-    if (buildings.length > 0 && distanceToBuildings(point, buildings) < TREE_BUILDING_MARGIN) return false;
+    if (pointInAnyPolygon(point, waterRings)) return false;
+    if (buildings.length > 0 && distanceToBuildings(point, buildings, TREE_BUILDING_MARGIN) < TREE_BUILDING_MARGIN) return false;
     if (!isRoadClear(point, roads, 1.0)) return false;
     return true;
   });
@@ -1963,6 +2566,14 @@ export function buildParkLayout(
     waterfrontContext,
     createRng(hashString(`water-connector|${options.cityId}`)),
   );
+  // 桥头：跨江桥两端补铺装，并把桥头接进滨江步道（接驳段写回 connectors）
+  const bridgeHeads = buildBridgeHeads(
+    options.roads ?? [],
+    waterRings,
+    waterfronts,
+    waterfrontContext,
+    connectors,
+  );
 
   let walkwayMeters = 0;
   let platformTotal = 0;
@@ -1978,6 +2589,25 @@ export function buildParkLayout(
     reedTotal += waterfront.reeds.length;
   }
 
+  let railingCount = 0;
+  let railingMeters = 0;
+  for (const waterfront of waterfronts) {
+    for (const run of waterfront.railings) {
+      railingCount += 1;
+      railingMeters += polylineLength(run.points);
+    }
+    for (const platform of waterfront.platforms) {
+      if (platform.rail.length < 2) continue;
+      railingCount += 1;
+      railingMeters += polylineLength(platform.rail);
+    }
+  }
+  for (const head of bridgeHeads) {
+    if (!head.railing || head.railing.points.length < 2) continue;
+    railingCount += 1;
+    railingMeters += polylineLength(head.railing.points);
+  }
+
   const speciesCounts = [0, 0, 0, 0, 0];
   for (const park of parks) {
     for (const tree of park.trees) speciesCounts[tree.species] += 1;
@@ -1991,6 +2621,7 @@ export function buildParkLayout(
     revetments,
     waterfronts,
     connectors,
+    bridgeHeads,
     shrubs,
     treeCount: treeTotal,
     shrubCount,
@@ -2002,8 +2633,14 @@ export function buildParkLayout(
     walkwayMeters,
     reedCount: reedTotal,
     platformCount: platformTotal,
+    railingCount,
+    railingMeters,
     signature: hashString(
-      [...signatureParts, ...waterfronts.map((item) => `${item.name ?? 'water'}:${item.enabled.filter(Boolean).length}`)]
+      [
+        ...signatureParts,
+        ...waterfronts.map((item) => `${item.name ?? 'water'}:${item.enabled.filter(Boolean).length}`),
+        `bridge:${bridgeHeads.length}:rail:${Math.round(railingMeters)}`,
+      ]
         .join('|'),
     ).toString(16),
   };

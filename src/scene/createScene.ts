@@ -294,6 +294,9 @@ const EMPTY_PARK_STATS: ParkDetailStats = {
   reeds: 0,
   platforms: 0,
   connectors: 0,
+  railings: 0,
+  railingMeters: 0,
+  bridgeHeads: 0,
   signature: '',
   visible: false,
 };
@@ -960,6 +963,8 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
       path: road.path,
       width: roadWidthForClass(road.class),
       roadClass: road.class,
+      // 桥名用于桥头与滨江步道的衔接（M10）
+      name: road.name ?? null,
     }));
     const water = (waterData?.areas ?? [])
       .filter((area) => Array.isArray(area.ring) && area.ring.length >= 6)
