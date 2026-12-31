@@ -1,0 +1,147 @@
+{
+  "tag": "local",
+  "base": "http://127.0.0.1:4173/webGL-3D-demo",
+  "frozenNowMs": 100000,
+  "results": [
+    {
+      "shot": "zhuzhou-shennonghu-platform-130",
+      "city": "zhuzhou",
+      "requestedDistance": 130,
+      "actualDistance": 130,
+      "file": "zhuzhou-shennonghu-platform-130.png",
+      "drawCalls": 26,
+      "triangles": 273040,
+      "markingsTriangles": 6466,
+      "markingsVisible": true,
+      "markingsDrawCalls": 1,
+      "parkFlatTriangles": 61896,
+      "parksSignature": "ec960c6e",
+      "cameraDistance": 130
+    },
+    {
+      "shot": "zhuzhou-tianyuan-bridge-240",
+      "city": "zhuzhou",
+      "requestedDistance": 240,
+      "actualDistance": 240,
+      "file": "zhuzhou-tianyuan-bridge-240.png",
+      "drawCalls": 27,
+      "triangles": 276638,
+      "markingsTriangles": 6466,
+      "markingsVisible": true,
+      "markingsDrawCalls": 1,
+      "parkFlatTriangles": 61896,
+      "parksSignature": "ec960c6e",
+      "cameraDistance": 240
+    },
+    {
+      "shot": "changsha-juzizhou-bridge-280",
+      "city": "changsha",
+      "requestedDistance": 280,
+      "actualDistance": 280,
+      "file": "changsha-juzizhou-bridge-280.png",
+      "drawCalls": 27,
+      "triangles": 278804,
+      "markingsTriangles": 13568,
+      "markingsVisible": true,
+      "markingsDrawCalls": 1,
+      "parkFlatTriangles": 43781,
+      "parksSignature": "ff81133",
+      "cameraDistance": 280
+    },
+    {
+      "shot": "changsha-xiangjiang-platform-200",
+      "city": "changsha",
+      "requestedDistance": 200,
+      "actualDistance": 200,
+      "file": "changsha-xiangjiang-platform-200.png",
+      "drawCalls": 27,
+      "triangles": 282409,
+      "markingsTriangles": 13568,
+      "markingsVisible": true,
+      "markingsDrawCalls": 1,
+      "parkFlatTriangles": 43781,
+      "parksSignature": "ff81133",
+      "cameraDistance": 200
+    },
+    {
+      "shot": "zhuzhou-display-panorama",
+      "city": "zhuzhou",
+      "file": "zhuzhou-display-panorama.png",
+      "drawCalls": 20,
+      "triangles": 146537,
+      "markingsTriangles": 6466,
+      "markingsVisible": false,
+      "markingsDrawCalls": 0,
+      "parkFlatTriangles": 61896,
+      "parksSignature": "ec960c6e",
+      "cameraDistance": 12068
+    },
+    {
+      "shot": "changsha-display-panorama",
+      "city": "changsha",
+      "file": "changsha-display-panorama.png",
+      "drawCalls": 19,
+      "triangles": 200130,
+      "markingsTriangles": 13568,
+      "markingsVisible": false,
+      "markingsDrawCalls": 0,
+      "parkFlatTriangles": 43781,
+      "parksSignature": "ff81133",
+      "cameraDistance": 12084
+    }
+  ],
+  "budget": [
+    {
+      "city": "zhuzhou",
+      "samples": [
+        {
+          "request": 500,
+          "distance": 500,
+          "drawCalls": 28,
+          "triangles": 279368,
+          "markingsTriangles": 6466,
+          "markingsVisible": true,
+          "parkFlatTriangles": 61896,
+          "parksSignature": "ec960c6e"
+        },
+        {
+          "request": 1300,
+          "distance": 1300,
+          "drawCalls": 26,
+          "triangles": 281702,
+          "markingsTriangles": 6466,
+          "markingsVisible": true,
+          "parkFlatTriangles": 61896,
+          "parksSignature": "ec960c6e"
+        }
+      ]
+    },
+    {
+      "city": "changsha",
+      "samples": [
+        {
+          "request": 500,
+          "distance": 500,
+          "drawCalls": 27,
+          "triangles": 318366,
+          "markingsTriangles": 13568,
+          "markingsVisible": true,
+          "parkFlatTriangles": 43781,
+          "parksSignature": "ff81133"
+        },
+        {
+          "request": 1300,
+          "distance": 1300,
+          "drawCalls": 25,
+          "triangles": 404263,
+          "markingsTriangles": 13568,
+          "markingsVisible": true,
+          "parkFlatTriangles": 43781,
+          "parksSignature": "ff81133"
+        }
+      ]
+    }
+  ],
+  "consoleErrors": [],
+  "consoleErrorCount": 0
+}
