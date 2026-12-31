@@ -88,6 +88,16 @@ import {
 import { loadOrBuildRoadNameAtlas } from './roadNameAtlas';
 import { RoadNameLayer, type RoadNameLayerStats } from './roadNameLayer';
 import { buildRoadRibbonGeometry } from './roadRibbon';
+import {
+  DISPLAY_ROAD_BASE_WIDTH,
+  DISPLAY_ROAD_CORE_WIDTH,
+  EMPTY_ROAD_MARKING_STATS,
+  buildRoadMarkingGeometry,
+  markingFadeForDistance,
+  markingMetricsForClass,
+  markingPatternGlsl,
+  type RoadMarkingStats,
+} from './roadMarkings';
 import { roadWidthForClass } from './roadWidth';
 import { selectRoadNameLabels } from './roadNames';
 import {
@@ -169,6 +179,23 @@ export interface LandmarkPick {
   kind: LandmarkKind;
 }
 
+/** 展示模式道路标线实时统计（1 个合并网格 / 1 个 draw call） */
+export interface DisplayMarkingStats extends RoadMarkingStats {
+  /** 本帧网格是否可见（>1500m 或未进入展示模式时为 false） */
+  visible: boolean;
+  /** 距离淡出后的不透明度 0–1 */
+  opacity: number;
+  /** 本帧 draw call（隐藏时为 0） */
+  drawCalls: number;
+}
+
+const EMPTY_DISPLAY_MARKING_STATS: DisplayMarkingStats = {
+  ...EMPTY_ROAD_MARKING_STATS,
+  visible: false,
+  opacity: 0,
+  drawCalls: 0,
+};
+
 /** 展示模式场景状态（HUD 隐藏时给脚本 / 冒烟读取） */
 export interface DisplaySceneState {
   active: boolean;
@@ -190,6 +217,8 @@ export interface DisplaySceneState {
   shadows: boolean;
   /** 展示模式道路带三角形数（描边 + 核心合并 1 个 draw call） */
   roadTriangles: number;
+  /** 展示模式道路标线：每城 1 个合并网格，1500m 外淡出隐藏 */
+  markings: DisplayMarkingStats;
   /** 地标聚焦状态（点击塔 / 桥后推近到 600m） */
   focus: LandmarkFocusState;
   /** 当前悬停的地标 id（仅展示模式） */
@@ -526,6 +555,8 @@ export interface SceneBundle {
   setDisplayMode(active: boolean): DisplaySceneState;
   /** 展示模式沿当前视线推拉到指定距离（QA / 录屏用），返回夹紧后的距离 */
   setDisplayDistance(distance: number): number;
+  /** QA / 截图专用：展示模式下对准任意 ENU 坐标，可近到 130m */
+  setDisplayView(east: number, north: number, distance: number): number;
   getDisplayState(): DisplaySceneState;
   /** 屏幕坐标拾取地标（复用现有 landmark mesh + faceIndex → 地标映射） */
   pickLandmark(clientX: number, clientY: number): LandmarkPick | null;
@@ -601,6 +632,10 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
     9000,
   );
   camera.position.set(620, SCENE_BASE_HEIGHT + 460, 760);
+  if (import.meta.env.DEV) {
+    // QA / 截图脚本（scripts/m9-shots.mjs）用它切换标线材质做前后对比；生产构建会被摇掉
+    (window as unknown as { __M9_SCENE__?: unknown }).__M9_SCENE__ = { scene, renderer, camera };
+  }
 
   const controls = new OrbitControls(camera, canvas);
   controls.enableDamping = true;
@@ -657,6 +692,8 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
 
   let displayActive = false;
   let displayDistance = 0;
+  /** QA / 截图：允许临时把展示机位推到 500m 以内（仅脚本调用，不改变交互缩放区间） */
+  let displayQaView = false;
   /** 近景细节相位（0 全景 → 1 近景），由相机距离驱动 */
   let displayDetailValue = 0;
   /** 展示模式默认机位 / 构图目标 / 地表目标，用于缩放时抬升目标点 */
@@ -668,6 +705,10 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
   let displayRoadMesh: THREE.Mesh | null = null;
   let displayRoadMaterial: THREE.MeshBasicMaterial | null = null;
   let displayRoadTriangles = 0;
+  /** 道路标线：每城 1 个合并网格 + 1 个材质，随相机距离淡出 */
+  let displayMarkingMesh: THREE.Mesh | null = null;
+  let displayMarkingMaterial: THREE.MeshBasicMaterial | null = null;
+  let displayMarkingStats: DisplayMarkingStats = EMPTY_DISPLAY_MARKING_STATS;
   /** 进入展示模式前的标准机位 / 控制参数，退出时逐项还原 */
   let displaySaved: {
     position: THREE.Vector3;
@@ -1128,6 +1169,98 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
   }
 
   /**
+   * 展示模式道路标线：车道线 / 双黄线 / 斑马线 / 停止线全部合并成 1 个网格。
+   * 虚线不按几何拆段，顶点只写 (弧长, 模式)，片元按 4m/6m、0.45m/0.6m 裁切，
+   * 因此两城都能稳定落在 30k 三角形预算内，也不新增纹理。
+   */
+  function rebuildDisplayMarkings(markingRoads: readonly RoadFeature[]): void {
+    if (displayMarkingMesh) {
+      scene.remove(displayMarkingMesh);
+      displayMarkingMesh.geometry.dispose();
+      displayMarkingMesh = null;
+    }
+    displayMarkingStats = EMPTY_DISPLAY_MARKING_STATS;
+    if (!displayActive || markingRoads.length === 0) return;
+
+    const white = new THREE.Color(DISPLAY.roadMarkingWhite);
+    const yellow = new THREE.Color(DISPLAY.roadMarkingYellow);
+    const data = buildRoadMarkingGeometry(markingRoads, {
+      heightAt: (east, north) => heightAt(east, -north),
+      metricsForClass: markingMetricsForClass,
+      white: [white.r, white.g, white.b],
+      yellow: [yellow.r, yellow.g, yellow.b],
+    });
+    if (data.triangles === 0) return;
+
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.BufferAttribute(data.positions, 3));
+    geometry.setAttribute('color', new THREE.BufferAttribute(data.colors, 3));
+    geometry.setAttribute('aMarking', new THREE.BufferAttribute(data.markings, 2));
+    geometry.setIndex(new THREE.BufferAttribute(data.indices, 1));
+    geometry.computeBoundingSphere();
+
+    if (!displayMarkingMaterial) {
+      displayMarkingMaterial = new THREE.MeshBasicMaterial({
+        vertexColors: true,
+        // 顶点绕序已保证朝上：单面渲染让整城标线只占 1 个 draw call
+        side: THREE.FrontSide,
+        transparent: true,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -4,
+        polygonOffsetUnits: -4,
+      });
+      displayMarkingMaterial.onBeforeCompile = (shader) => {
+        shader.vertexShader = shader.vertexShader
+          .replace(
+            '#include <common>',
+            '#include <common>\nattribute vec2 aMarking;\nvarying vec2 vMarking;',
+          )
+          .replace('#include <begin_vertex>', '#include <begin_vertex>\nvMarking = aMarking;');
+        shader.fragmentShader = shader.fragmentShader
+          .replace('#include <common>', '#include <common>\nvarying vec2 vMarking;')
+          .replace(
+            '#include <clipping_planes_fragment>',
+            `#include <clipping_planes_fragment>\n${markingPatternGlsl()}`,
+          );
+      };
+      displayMarkingMaterial.customProgramCacheKey = () => 'display-road-marking-v1';
+    }
+
+    displayMarkingMesh = new THREE.Mesh(geometry, displayMarkingMaterial);
+    displayMarkingMesh.name = 'display-road-markings';
+    displayMarkingMesh.matrixAutoUpdate = false;
+    // 道路带 renderOrder 1；标线在其上，仍然不写深度，建筑遮挡关系不变
+    displayMarkingMesh.renderOrder = 2;
+    scene.add(displayMarkingMesh);
+    displayMarkingStats = {
+      ...data.stats,
+      visible: false,
+      opacity: 0,
+      drawCalls: 0,
+    };
+    updateMarkingFade(displayDistance);
+  }
+
+  /** 按相机距离更新标线不透明度；>1500m 整组隐藏，draw call 回到 0 */
+  function updateMarkingFade(distance: number): void {
+    if (!displayMarkingMesh) {
+      displayMarkingStats = EMPTY_DISPLAY_MARKING_STATS;
+      return;
+    }
+    const opacity = markingFadeForDistance(distance);
+    const visible = opacity > 0.001;
+    if (displayMarkingMaterial) displayMarkingMaterial.opacity = opacity;
+    displayMarkingMesh.visible = visible;
+    displayMarkingStats = {
+      ...displayMarkingStats,
+      visible,
+      opacity,
+      drawCalls: visible ? 1 : 0,
+    };
+  }
+
+  /**
    * 展示模式道路带：奶油描边 + 暖橙核心合并在 1 个几何 / 1 个 draw call。
    * 标准模式不创建，退出时直接释放。
    */
@@ -1138,7 +1271,10 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
       displayRoadMesh = null;
     }
     displayRoadTriangles = 0;
-    if (!displayActive || roadsData.length === 0) return;
+    if (!displayActive || roadsData.length === 0) {
+      rebuildDisplayMarkings([]);
+      return;
+    }
 
     const casing = new THREE.Color(DISPLAY.roadCasing);
     const core = new THREE.Color(DISPLAY.roadCore);
@@ -1149,9 +1285,9 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
       heightAt,
       [
         // 奶油描边做成空心轮廓：核心下方不再压着整条描边，坡地 / 路口不会被奶油色穿透
-        { width: 26, innerWidth: 14.2, yOffset: 1.5, color: [casing.r, casing.g, casing.b] },
+        { width: DISPLAY_ROAD_BASE_WIDTH, innerWidth: 14.2, yOffset: 1.5, color: [casing.r, casing.g, casing.b] },
         // 核心比内空宽 0.4m，盖住描边内缘；道路网格不写深度，核心最后绘制必定盖住描边
-        { width: 14.6, yOffset: 2.1, color: [core.r, core.g, core.b] },
+        { width: DISPLAY_ROAD_CORE_WIDTH, yOffset: 2.1, color: [core.r, core.g, core.b] },
       ],
       // 起伏路段自适应细分，贴合地形三角面；平路保持整段，控制三角形预算
       {
@@ -1160,54 +1296,57 @@ export function createScene(canvas: HTMLCanvasElement): SceneBundle {
         widths: ribbonRoads.map((road) => roadWidthForClass(road.class)),
       },
     );
-    if (data.triangles === 0) return;
+    if (data.triangles > 0) {
+      const geometry = new THREE.BufferGeometry();
+      geometry.setAttribute('position', new THREE.BufferAttribute(data.positions, 3));
+      geometry.setAttribute('color', new THREE.BufferAttribute(data.colors, 3));
+      geometry.setIndex(new THREE.BufferAttribute(data.indices, 1));
+      geometry.computeBoundingSphere();
 
-    const geometry = new THREE.BufferGeometry();
-    geometry.setAttribute('position', new THREE.BufferAttribute(data.positions, 3));
-    geometry.setAttribute('color', new THREE.BufferAttribute(data.colors, 3));
-    geometry.setIndex(new THREE.BufferAttribute(data.indices, 1));
-    geometry.computeBoundingSphere();
-
-    if (!displayRoadMaterial) {
-      displayRoadMaterial = new THREE.MeshBasicMaterial({
-        vertexColors: true,
-        side: THREE.DoubleSide,
-        polygonOffset: true,
-        polygonOffsetFactor: -2,
-        polygonOffsetUnits: -2,
-        // 与地形一样进透明队列（renderOrder 1 在地形 / 公园之后）：
-        // 先画所有描边、再画所有核心，路口处核心稳定盖住描边；
-        // 不写深度，建筑仍能正常遮挡道路（建筑先绘制并写入深度）
-        transparent: true,
-        depthWrite: false,
-      });
-      // 道路带同样吃地面 AO：楼脚 / 树荫下的路面轻微压暗，避免路比地面更亮
-      displayRoadMaterial.onBeforeCompile = (shader) => {
-        Object.assign(shader.uniforms, displayRoadAO);
-        shader.vertexShader = shader.vertexShader
-          .replace('#include <common>', '#include <common>\nvarying vec3 vRoadAOWorld;')
-          .replace(
-            '#include <begin_vertex>',
-            '#include <begin_vertex>\nvRoadAOWorld = ( modelMatrix * vec4( transformed, 1.0 ) ).xyz;',
-          );
-        shader.fragmentShader = shader.fragmentShader
-          .replace(
-            '#include <common>',
-            `#include <common>\nvarying vec3 vRoadAOWorld;\n${GROUND_AO_GLSL}`,
-          )
-          .replace(
-            '#include <color_fragment>',
-            '#include <color_fragment>\ndiffuseColor.rgb *= bakedGroundAO( vRoadAOWorld.xz );',
-          );
-      };
-      displayRoadMaterial.customProgramCacheKey = () => 'display-road-ao-v1';
+      if (!displayRoadMaterial) {
+        displayRoadMaterial = new THREE.MeshBasicMaterial({
+          vertexColors: true,
+          // 道路带顶点绕序统一朝上：单面渲染省掉一次背面 pass，给标线腾出 +1 DC 预算
+          side: THREE.FrontSide,
+          polygonOffset: true,
+          polygonOffsetFactor: -2,
+          polygonOffsetUnits: -2,
+          // 与地形一样进透明队列（renderOrder 1 在地形 / 公园之后）：
+          // 先画所有描边、再画所有核心，路口处核心稳定盖住描边；
+          // 不写深度，建筑仍能正常遮挡道路（建筑先绘制并写入深度）
+          transparent: true,
+          depthWrite: false,
+        });
+        // 道路带同样吃地面 AO：楼脚 / 树荫下的路面轻微压暗，避免路比地面更亮
+        displayRoadMaterial.onBeforeCompile = (shader) => {
+          Object.assign(shader.uniforms, displayRoadAO);
+          shader.vertexShader = shader.vertexShader
+            .replace('#include <common>', '#include <common>\nvarying vec3 vRoadAOWorld;')
+            .replace(
+              '#include <begin_vertex>',
+              '#include <begin_vertex>\nvRoadAOWorld = ( modelMatrix * vec4( transformed, 1.0 ) ).xyz;',
+            );
+          shader.fragmentShader = shader.fragmentShader
+            .replace(
+              '#include <common>',
+              `#include <common>\nvarying vec3 vRoadAOWorld;\n${GROUND_AO_GLSL}`,
+            )
+            .replace(
+              '#include <color_fragment>',
+              '#include <color_fragment>\ndiffuseColor.rgb *= bakedGroundAO( vRoadAOWorld.xz );',
+            );
+        };
+        displayRoadMaterial.customProgramCacheKey = () => 'display-road-ao-v1';
+      }
+      displayRoadMesh = new THREE.Mesh(geometry, displayRoadMaterial);
+      displayRoadMesh.name = 'display-road-ribbons';
+      displayRoadMesh.matrixAutoUpdate = false;
+      displayRoadMesh.renderOrder = 1;
+      scene.add(displayRoadMesh);
+      displayRoadTriangles = data.triangles;
     }
-    displayRoadMesh = new THREE.Mesh(geometry, displayRoadMaterial);
-    displayRoadMesh.name = 'display-road-ribbons';
-    displayRoadMesh.matrixAutoUpdate = false;
-    displayRoadMesh.renderOrder = 1;
-    scene.add(displayRoadMesh);
-    displayRoadTriangles = data.triangles;
+
+    rebuildDisplayMarkings(ribbonRoads);
   }
 
   function rebuildAllLayers(): void {
@@ -3209,9 +3348,11 @@ ${FACADE_AO_GLSL}`,
     const distance = camera.position.distanceTo(controls.target);
     displayDistance = distance;
     // 聚焦时目标点由地标决定，不能再按缩放相位抬升 / 平移
-    if (!landmarkFocus) syncDisplayTarget(distance);
+    if (!landmarkFocus && !displayQaView) syncDisplayTarget(distance);
     const detail = displayDetail(distance);
     displayDetailValue = detail;
+    // 标线只在 500m 近景有意义：1000m 后开始淡出，1500m 外整组隐藏
+    updateMarkingFade(distance);
 
     // 近景微调光照：方向光增强、环境光降低，阴影 / 体块在特写下可读；全景 detail=0 完全不变
     sun.intensity =
@@ -3296,6 +3437,7 @@ ${FACADE_AO_GLSL}`,
    */
   function setDisplayDistance(distance: number): number {
     if (!displayActive) return camera.position.distanceTo(controls.target);
+    displayQaView = false;
     // QA / 基准的「全景 ↔ 近景」推拉以沙盘中心为目标，先退出地标聚焦
     cancelLandmarkFocus();
     const limits = displayDistanceLimits(displayBase?.distance ?? displayDistance);
@@ -3313,6 +3455,38 @@ ${FACADE_AO_GLSL}`,
       minDistance: limits.min,
       maxDistance: limits.max,
       clearance: 40,
+    });
+    updateDisplayZoom();
+    return camera.position.distanceTo(controls.target);
+  }
+
+  /**
+   * QA / 截图专用：展示模式下把机位对准任意 ENU 坐标，并允许近到 130m。
+   * 交互缩放区间保持 500m 起，只有这个入口短暂放宽，截图脚本结束后页面即销毁。
+   */
+  function setDisplayView(east: number, north: number, distance: number): number {
+    if (!displayActive) {
+      setView(east, north, distance);
+      return camera.position.distanceTo(controls.target);
+    }
+    cancelLandmarkFocus();
+    focusPoint = null;
+    displayQaView = true;
+    const direction = camera.position.clone().sub(controls.target);
+    if (direction.lengthSq() < 1e-6) direction.set(0.6, 0.8, 0.8);
+    direction.normalize();
+    const targetDistance = Math.max(60, Number.isFinite(distance) ? distance : 300);
+    const targetY = heightAt(east, -north) + 8;
+    controls.target.set(east, targetY, -north);
+    camera.position.copy(controls.target).addScaledVector(direction, targetDistance);
+    controls.minDistance = Math.min(500, targetDistance);
+    controls.maxDistance = Math.max(controls.maxDistance, targetDistance);
+    clearOrbitDamping();
+    lastClamp = applyCameraConstraints(camera.position, controls.target, heightAt, {
+      skipHorizontal: true,
+      minDistance: controls.minDistance,
+      maxDistance: controls.maxDistance,
+      clearance: 20,
     });
     updateDisplayZoom();
     return camera.position.distanceTo(controls.target);
@@ -3349,6 +3523,7 @@ ${FACADE_AO_GLSL}`,
         enablePan: controls.enablePan,
       };
       displayActive = true;
+      displayQaView = false;
       controls.enablePan = false;
       // 每次进入都从全景相位开始，避免沿用上次近景的云 / 阴影状态
       displayDetailValue = 0;
@@ -3376,6 +3551,7 @@ ${FACADE_AO_GLSL}`,
       markShadowDirty();
     } else {
       displayActive = false;
+      displayQaView = false;
       displayDetailValue = 0;
       displayShadowOn = false;
       displayBase = null;
@@ -3424,6 +3600,7 @@ ${FACADE_AO_GLSL}`,
       windows: displayWindowsOn,
       shadows: sun.castShadow,
       roadTriangles: displayRoadTriangles,
+      markings: displayMarkingStats,
       focus: getLandmarkFocus(),
       hover: hoveredLandmarkId,
     };
@@ -3614,6 +3791,14 @@ ${FACADE_AO_GLSL}`,
     }
     displayRoadMaterial?.dispose();
     displayRoadMaterial = null;
+    if (displayMarkingMesh) {
+      scene.remove(displayMarkingMesh);
+      displayMarkingMesh.geometry.dispose();
+      displayMarkingMesh = null;
+    }
+    displayMarkingMaterial?.dispose();
+    displayMarkingMaterial = null;
+    displayMarkingStats = EMPTY_DISPLAY_MARKING_STATS;
     if (roadNameLayer) {
       scene.remove(roadNameLayer.mesh);
       roadNameLayer.dispose();
@@ -3720,6 +3905,7 @@ ${FACADE_AO_GLSL}`,
     setView,
     setDisplayMode,
     setDisplayDistance,
+    setDisplayView,
     getDisplayState,
     pickLandmark,
     setLandmarkHover,

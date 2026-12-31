@@ -2186,8 +2186,9 @@ test('M7 公园景观：草坪分层 / 园路 / 乔木 / 广场 / 驳岸，预�
     expect(close.parks.visible).toBe(true);
     expect(close.display.detail).toBeGreaterThan(0.99);
     // M8 起 500m 还会出现屋顶设备 2 个批次（女儿墙并入近档几何，不增 DC）
-    // 全景隐藏 → 500m：+4 乔木 +1 灌木 +2 设备 = +7
-    expect(close.drawCalls - panorama.drawCalls).toBeLessThanOrEqual(7);
+    // M9 起 500m 多 1 个道路标线批次（1000m 内可见）
+    // 全景隐藏 → 500m：+4 乔木 +1 灌木 +2 设备 +1 标线 = +8
+    expect(close.drawCalls - panorama.drawCalls).toBeLessThanOrEqual(8);
     expect(close.triangles).toBeLessThanOrEqual(500_000);
     expect(close.parks.triangles).toBeLessThanOrEqual(130_000);
     expect(close.roofDetail.visible).toBe(true);
@@ -2218,9 +2219,10 @@ test('M7 公园景观：草坪分层 / 园路 / 乔木 / 广场 / 驳岸，预�
       revetments: close.parks.revetments,
     });
   }
-  expect(displayStats.zhuzhou.close - displayStats.zhuzhou.panorama).toBeLessThanOrEqual(7);
-  expect(displayStats.changsha.close - displayStats.changsha.panorama).toBeLessThanOrEqual(7);
-  // 相对上一轮（26 / 25）最多 +3：M8 屋顶设备 +2 个实例化批次
+  // M9 起 500m 多 1 个道路标线批次：相对全景 +8
+  expect(displayStats.zhuzhou.close - displayStats.zhuzhou.panorama).toBeLessThanOrEqual(8);
+  expect(displayStats.changsha.close - displayStats.changsha.panorama).toBeLessThanOrEqual(8);
+  // 绝对值仍不超过 28 / 27（M8 屋顶设备 +2、M9 标线 +1，道路带单面省 1）
   expect(displayStats.zhuzhou.close).toBeLessThanOrEqual(28);
   expect(displayStats.changsha.close).toBeLessThanOrEqual(27);
 
@@ -2332,9 +2334,9 @@ test('M8 屋顶细节：女儿墙 / 设备 / 1200m 显隐 / 预算与确定性',
     expect(close.lod.building.nearTriangles).toBeGreaterThan(0);
     expect(close.lod.building.nearTriangles).toBeLessThan(close.footprints.triangles);
     expect(close.lod.building.nearTriangles).toBeGreaterThan(close.footprints.triangles * 0.1);
-    // 预算：500m 处 +2 DC（≤ +3），新增三角形 ≤40k，整体 ≤500k
+    // 预算：500m 处 +2 设备 +1 标线（≤ +8），新增三角形 ≤40k，整体 ≤500k
     expect(close.drawCalls).toBeLessThanOrEqual(MAX_DRAW_CALLS[city]);
-    expect(close.drawCalls - panorama.drawCalls).toBeLessThanOrEqual(7);
+    expect(close.drawCalls - panorama.drawCalls).toBeLessThanOrEqual(8);
     expect(close.triangles - BASELINE_TRIANGLES[city]).toBeLessThanOrEqual(40_000);
     expect(close.triangles).toBeLessThanOrEqual(500_000);
     await page.screenshot({ path: resolve(OUT_DIR, `m8-display-500m-${city}.png`) });
@@ -2372,6 +2374,85 @@ test('M8 屋顶细节：女儿墙 / 设备 / 1200m 显隐 / 预算与确定性',
   await waitFrames(5);
   await page.addStyleTag({ content: '#hud,#label-layer,#detail-card{display:none!important}' });
   await page.screenshot({ path: resolve(OUT_DIR, 'm8-roof-130m.png') });
+
+  expect(consoleErrors).toEqual([]);
+});
+
+test('M9 道路标线：每城 1 个合并网格 / 1 DC、≤30k 三角形、1500m 后隐藏、重载确定', async ({
+  page,
+}) => {
+  const consoleErrors: string[] = [];
+  page.on('console', (message) => {
+    if (message.type() === 'error') consoleErrors.push(message.text());
+  });
+  page.on('pageerror', (error) => consoleErrors.push(`pageerror: ${error.message}`));
+
+  const waitFrames = async (count: number): Promise<void> => {
+    const start = await page.evaluate(() => window.__PERF_API__!.getReport().frames);
+    await page
+      .waitForFunction(
+        ([frames, need]) => window.__PERF_API__!.getReport().frames >= frames + need,
+        [start, count],
+        { timeout: 120_000 },
+      )
+      .catch(() => undefined);
+  };
+
+  const signatures: Record<string, string> = {};
+  for (const [city, limit] of [
+    ['zhuzhou', 28],
+    ['changsha', 27],
+  ] as const) {
+    await page.goto(`/?view=display&city=${city}&quality=high`);
+    await page.waitForFunction(() => window.__PERF_API__?.ready === true, undefined, {
+      timeout: 120_000,
+    });
+    await page.waitForTimeout(600);
+    await page.evaluate(() => window.__PERF_API__!.setDisplayDistance(500));
+    await waitFrames(6);
+    const closeup = await page.evaluate(() => window.__PERF_API__!.getReport());
+    const markings = closeup.display.markings;
+
+    // 500m 预算口径：相对 M8 基线 +1 DC，绝对值不超过 28 / 27
+    expect(closeup.drawCalls).toBeLessThanOrEqual(limit);
+    expect(markings.drawCalls).toBe(1);
+    expect(markings.visible).toBe(true);
+    expect(markings.opacity).toBe(1);
+    expect(markings.triangles).toBeGreaterThan(0);
+    expect(markings.triangles).toBeLessThanOrEqual(30_000);
+    expect(markings.crosswalks).toBeGreaterThan(0);
+    expect(markings.stopLines).toBeGreaterThan(0);
+    expect(markings.laneLines).toBeGreaterThan(0);
+    signatures[city] = JSON.stringify(markings);
+
+    // 1500m 后淡出隐藏，标线 draw call 归零
+    await page.evaluate(() => window.__PERF_API__!.setDisplayDistance(1500));
+    await waitFrames(6);
+    const far = await page.evaluate(() => window.__PERF_API__!.getReport());
+    expect(far.display.markings.visible).toBe(false);
+    expect(far.display.markings.opacity).toBe(0);
+    expect(far.display.markings.drawCalls).toBe(0);
+
+    // 重载后标线统计完全一致（确定性）
+    await page.goto(`/?view=display&city=${city}&quality=high`);
+    await page.waitForFunction(() => window.__PERF_API__?.ready === true, undefined, {
+      timeout: 120_000,
+    });
+    await page.waitForTimeout(600);
+    await page.evaluate(() => window.__PERF_API__!.setDisplayDistance(500));
+    await waitFrames(4);
+    const reloaded = await page.evaluate(
+      () => window.__PERF_API__!.getReport().display.markings,
+    );
+    expect(JSON.stringify(reloaded)).toBe(signatures[city]);
+  }
+
+  // 300m QA 机位：展示模式可低于 500m 取景，标线仍可见
+  await page.evaluate(() => window.__PERF_API__!.setDisplayView(505, 419, 300));
+  await waitFrames(4);
+  const near = await page.evaluate(() => window.__PERF_API__!.getReport());
+  expect(near.camera.distance).toBeLessThan(360);
+  expect(near.display.markings.visible).toBe(true);
 
   expect(consoleErrors).toEqual([]);
 });

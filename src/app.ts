@@ -1510,6 +1510,9 @@ export async function startApp(canvas: HTMLCanvasElement): Promise<AppHandle> {
     setDisplayDistance(distance: number): number {
       return sceneBundle.setDisplayDistance(distance);
     },
+    setDisplayView(east: number, north: number, distance: number): number {
+      return sceneBundle.setDisplayView(east, north, distance);
+    },
     isDisplayMode(): boolean {
       return displayActive;
     },
